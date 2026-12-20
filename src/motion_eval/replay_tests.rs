@@ -1,6 +1,83 @@
 use super::*;
 use openut_space::estimate::{Event, Params};
 
+#[test]
+fn role_swap_replaces_replay_references_before_removing_obsolete_owners() {
+    use crate::motion_record::{Vr, VrDevice};
+    let controller = |i, hand, x| {
+        VrDevice::new(i, DeviceClass::Controller, Some(hand), true, true, 200)
+            .with_pose([x, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0])
+    };
+    let mut context = Context::default();
+    let mut estimator = Estimator::default();
+    for (t, hands) in [
+        (10, [(Hand::Left, 0.1), (Hand::Right, 0.2)]),
+        (20, [(Hand::Right, 0.3), (Hand::Left, 0.4)]),
+    ] {
+        context.before_row(
+            &Row::Vr(Vr {
+                t,
+                dev: hands
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (hand, x))| controller(index as u32 + 1, hand, x))
+                    .collect(),
+            }),
+            &mut estimator,
+        );
+    }
+    for (id, x) in [(ReferenceId::Left, 0.4_f32), (ReferenceId::Right, 0.3_f32)] {
+        assert_eq!(context.references[&id].at_us, 20);
+        assert_eq!(context.references[&id].position.x, f64::from(x));
+    }
+}
+
+#[test]
+fn steamvr_disconnect_resets_all_replay_learning_including_tracker_references() {
+    use crate::motion_record::SteamVr;
+    use openut_space::estimate::Method;
+
+    let mut context = Context::default();
+    let mut estimator = Estimator::default();
+    estimator.set_method(Method::Ridge);
+    estimator.set_calibrated(true, 0);
+    for t in (0..=2_000_000).step_by(100_000) {
+        let mut sample = value(t, 2).sample;
+        sample.position = Vec3::new(0.0, 1.0, 0.0);
+        let refs = [
+            Reference {
+                id: ReferenceId::Hmd,
+                at_us: t,
+                position: Vec3::new(0.0, 1.7, 0.0),
+                rotation: Quat::IDENTITY,
+                valid: true,
+                worn: Some(true),
+            },
+            Reference {
+                id: ReferenceId::Tracker(2),
+                at_us: t,
+                position: Vec3::new(0.2, 1.0, 0.0),
+                rotation: Quat::IDENTITY,
+                valid: true,
+                worn: None,
+            },
+        ];
+        estimator.step(sample, &refs);
+    }
+    assert!(estimator.pair_status(1, ReferenceId::Tracker(2)).is_some());
+    assert!(estimator.ridge_status(1).unwrap().subsets[0].samples > 0);
+    context.before_row(
+        &Row::SteamVr(SteamVr {
+            t: 2_100_000,
+            event: SteamVrEvent::Disconnected,
+            cause: None,
+        }),
+        &mut estimator,
+    );
+    assert!(estimator.pair_status(1, ReferenceId::Tracker(2)).is_none());
+    assert!(estimator.ridge_status(1).is_none());
+}
+
 fn value(t: u64, status: i8) -> Converted {
     Converted {
         sample: TrackerSample {

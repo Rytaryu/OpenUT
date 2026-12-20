@@ -75,6 +75,32 @@ fn parsed(row: &Row) -> Row {
 }
 
 #[test]
+fn ridge_transitions_round_trip_without_losing_the_new_reasons() {
+    use openut_space::estimate::{Event, EventKind, Reason, ReferenceId};
+
+    for (reason, name) in [(Reason::Still, "still"), (Reason::Ood, "ood")] {
+        let row = Row::Est(
+            Event {
+                at_us: 100_000,
+                dev: 1,
+                kind: EventKind::Hold,
+                reference: Some(ReferenceId::Ridge),
+                score_mm: Some(12),
+                offset_mm: 34,
+                reason: Some(reason),
+            }
+            .into(),
+        );
+        let Row::Est(restored) = parsed(&row) else {
+            panic!("estimator transition was not preserved");
+        };
+        assert_eq!(restored.reason.as_deref(), Some(name));
+        assert_eq!(restored.reference.as_deref(), Some("ridge"));
+        assert_eq!(Row::Est(restored), row);
+    }
+}
+
+#[test]
 fn motion_wire_round_trips_every_row_and_nullable_variant() {
     let raw = sample();
     let sent = bridge();

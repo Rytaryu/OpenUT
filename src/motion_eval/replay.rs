@@ -77,6 +77,16 @@ fn finite(v: Vec3) -> bool {
     [v.x, v.y, v.z].into_iter().all(f64::is_finite)
 }
 
+fn reference_id(device: &crate::motion_record::VrDevice) -> Option<ReferenceId> {
+    match (device.c, device.hand) {
+        (DeviceClass::Hmd, _) => Some(ReferenceId::Hmd),
+        (DeviceClass::Controller, Some(Hand::Left)) => Some(ReferenceId::Left),
+        (DeviceClass::Controller, Some(Hand::Right)) => Some(ReferenceId::Right),
+        (DeviceClass::Tracker, _) => Some(ReferenceId::Vr(device.i)),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Converted {
     pub sample: TrackerSample,
@@ -108,21 +118,29 @@ impl Context {
         match row {
             Row::Header(header) => self.send_velocity = header.settings.send_velocity,
             Row::Vr(vr) => {
-                let mut current = BTreeMap::new();
+                let current: BTreeMap<_, _> = vr
+                    .dev
+                    .iter()
+                    .filter(|device| device.on)
+                    .filter_map(|device| reference_id(device).map(|id| (device.i, id)))
+                    .collect();
+                // Remove obsolete ownership before inserting new values. A
+                // left/right swap must not erase the other hand's new pose.
+                for (index, old) in &self.vr_indices {
+                    if current.get(index) != Some(old) {
+                        forgotten.push(*old);
+                        self.references.remove(old);
+                    }
+                }
                 for device in &vr.dev {
-                    let id = match (device.c, device.hand) {
-                        (DeviceClass::Hmd, _) => ReferenceId::Hmd,
-                        (DeviceClass::Controller, Some(Hand::Left)) => ReferenceId::Left,
-                        (DeviceClass::Controller, Some(Hand::Right)) => ReferenceId::Right,
-                        (DeviceClass::Tracker, _) => ReferenceId::Vr(device.i),
-                        _ => continue,
+                    let Some(id) = reference_id(device) else {
+                        continue;
                     };
                     if !device.on {
                         forgotten.push(id);
                         self.references.remove(&id);
                         continue;
                     }
-                    current.insert(device.i, id);
                     let pose = device
                         .p
                         .zip(device.q)
@@ -147,12 +165,6 @@ impl Context {
                         },
                     );
                 }
-                for (index, old) in &self.vr_indices {
-                    if current.get(index) != Some(old) {
-                        forgotten.push(*old);
-                        self.references.remove(old);
-                    }
-                }
                 self.vr_indices = current;
             }
             Row::SteamVr(event) if event.event == SteamVrEvent::Disconnected => {
@@ -168,8 +180,26 @@ impl Context {
 
     fn before_row(&mut self, row: &Row, estimator: &mut Estimator) {
         let t = row.t().unwrap_or(0);
+        let changed: Vec<_> = match row {
+            Row::Vr(vr) => self
+                .vr_indices
+                .iter()
+                .filter(|(index, old)| {
+                    vr.dev
+                        .iter()
+                        .find(|device| device.i == **index)
+                        .is_some_and(|device| reference_id(device) != Some(**old))
+                })
+                .map(|(_, id)| *id)
+                .collect(),
+            _ => Vec::new(),
+        };
         for id in self.observe_row(row) {
-            estimator.forget_reference(id, t);
+            if changed.contains(&id) {
+                estimator.forget_reference(id, t);
+            } else {
+                estimator.disconnect_reference(id, t);
+            }
         }
         match row {
             Row::Space(space) => {
@@ -198,7 +228,12 @@ impl Context {
                 }
                 self.previous_space = Some(normalized);
             }
-            Row::SteamVr(event) if event.event == SteamVrEvent::SpaceChanged => {
+            Row::SteamVr(event)
+                if matches!(
+                    event.event,
+                    SteamVrEvent::SpaceChanged | SteamVrEvent::Disconnected
+                ) =>
+            {
                 estimator.reset_all(Reason::SpaceChange, t);
             }
             _ => {}
@@ -417,6 +452,8 @@ fn reason_name(reason: Reason) -> &'static str {
         Reason::RefLost => "ref_lost",
         Reason::NoModel => "no_model",
         Reason::NotReady => "not_ready",
+        Reason::Still => "still",
+        Reason::Ood => "ood",
     }
 }
 

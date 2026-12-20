@@ -1,6 +1,7 @@
 use std::fmt;
 
-/// Provisional values from loss-estimation §11. Named fields match `--set`.
+/// Provisional values from loss-estimation §11 and loss-estimation-multi §9.
+/// Named fields match `--set`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
     pub sample_hz: f64,
@@ -32,6 +33,17 @@ pub struct Params {
     pub runaway_ref_speed_m_s: f64,
     pub runaway_end_s: f64,
     pub runaway_max_s: f64,
+    pub ridge_slots: usize,
+    pub ridge_mu: f64,
+    pub ridge_tau_s: f64,
+    pub ridge_solve_s: f64,
+    pub ridge_ready_samples: u64,
+    pub ridge_offset_tau_s: f64,
+    pub ridge_range_margin: f64,
+    pub turn_deg: f64,
+    pub ref_guard_hmd_m: f64,
+    pub ref_guard_jump_m: f64,
+    pub ref_guard_s: f64,
 }
 
 impl Default for Params {
@@ -66,6 +78,17 @@ impl Default for Params {
             runaway_ref_speed_m_s: 0.5,
             runaway_end_s: 1.0,
             runaway_max_s: 10.0,
+            ridge_slots: 4,
+            ridge_mu: 0.001,
+            ridge_tau_s: 1800.0,
+            ridge_solve_s: 10.0,
+            ridge_ready_samples: 600,
+            ridge_offset_tau_s: 3.0,
+            ridge_range_margin: 0.1,
+            turn_deg: 10.0,
+            ref_guard_hmd_m: 2.5,
+            ref_guard_jump_m: 0.2,
+            ref_guard_s: 5.0,
         }
     }
 }
@@ -98,6 +121,9 @@ impl Params {
             self.runaway_hold_s,
             self.runaway_end_s,
             self.runaway_max_s,
+            self.ridge_tau_s,
+            self.ridge_solve_s,
+            self.ref_guard_s,
         ];
         let nonnegative = [
             self.settle_s,
@@ -111,11 +137,21 @@ impl Params {
             self.runaway_m,
             self.runaway_sigma,
             self.runaway_ref_speed_m_s,
+            self.ridge_mu,
+            self.ridge_range_margin,
+            self.turn_deg,
+            self.ref_guard_hmd_m,
+            self.ref_guard_jump_m,
         ];
         if positive.into_iter().any(|v| !v.is_finite() || v <= 0.0)
             || nonnegative.into_iter().any(|v| !v.is_finite() || v < 0.0)
             || self.offset_tau_s.is_nan()
             || self.offset_tau_s < 0.0
+            || self.ridge_offset_tau_s.is_nan()
+            || self.ridge_offset_tau_s < 0.0
+            || !(1..=4).contains(&self.ridge_slots)
+            || self.ridge_ready_samples == 0
+            || self.turn_deg > 180.0
             || self.blend_min_s > self.blend_max_s
             || self.horizon_s[0] > self.horizon_s[1]
             || self.ready_samples == 0
@@ -139,12 +175,17 @@ impl Params {
                 a.trim().parse().map_err(|_| error())?,
                 b.trim().parse().map_err(|_| error())?,
             ];
-        } else if name == "ready_samples" || name == "ready_pairs" {
+        } else if name == "ridge_slots" {
+            next.ridge_slots = value.parse().map_err(|_| error())?;
+        } else if matches!(
+            name,
+            "ready_samples" | "ready_pairs" | "ridge_ready_samples"
+        ) {
             let v = value.parse().map_err(|_| error())?;
-            if name == "ready_samples" {
-                next.ready_samples = v;
-            } else {
-                next.ready_pairs = v;
+            match name {
+                "ready_samples" => next.ready_samples = v,
+                "ready_pairs" => next.ready_pairs = v,
+                _ => next.ridge_ready_samples = v,
             }
         } else {
             let v = value.parse().map_err(|_| error())?;
@@ -175,11 +216,112 @@ impl Params {
                 "runaway_ref_speed_m_s" => next.runaway_ref_speed_m_s = v,
                 "runaway_end_s" => next.runaway_end_s = v,
                 "runaway_max_s" => next.runaway_max_s = v,
+                "ridge_mu" => next.ridge_mu = v,
+                "ridge_tau_s" => next.ridge_tau_s = v,
+                "ridge_solve_s" => next.ridge_solve_s = v,
+                "ridge_offset_tau_s" => next.ridge_offset_tau_s = v,
+                "ridge_range_margin" => next.ridge_range_margin = v,
+                "turn_deg" => next.turn_deg = v,
+                "ref_guard_hmd_m" => next.ref_guard_hmd_m = v,
+                "ref_guard_jump_m" => next.ref_guard_jump_m = v,
+                "ref_guard_s" => next.ref_guard_s = v,
                 _ => return Err(error()),
             }
         }
         next.validate()?;
         *self = next;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Params;
+
+    #[test]
+    fn experimental_defaults_match_the_design() {
+        let params = Params::default();
+        assert_eq!(params.ridge_slots, 4);
+        assert_eq!(params.ridge_ready_samples, 600);
+        assert_eq!(params.ridge_mu, 0.001);
+        assert_eq!(params.ridge_tau_s, 1800.0);
+        assert_eq!(params.ridge_solve_s, 10.0);
+        assert_eq!(params.ridge_offset_tau_s, 3.0);
+        assert_eq!(params.ridge_range_margin, 0.1);
+        assert_eq!(params.turn_deg, 10.0);
+        assert_eq!(params.ref_guard_hmd_m, 2.5);
+        assert_eq!(params.ref_guard_jump_m, 0.2);
+        assert_eq!(params.ref_guard_s, 5.0);
+        assert!(params.validate().is_ok());
+    }
+
+    #[test]
+    fn experimental_parameter_setters_accept_evaluation_values() {
+        let mut params = Params::default();
+        for (name, value) in [
+            ("ridge_slots", "3"),
+            ("ridge_ready_samples", "300"),
+            ("ridge_mu", "0.0001"),
+            ("ridge_tau_s", "3600"),
+            ("ridge_solve_s", "5"),
+            ("ridge_offset_tau_s", "0"),
+            ("ridge_range_margin", "0.2"),
+            ("turn_deg", "20"),
+            ("ref_guard_hmd_m", "2.4"),
+            ("ref_guard_jump_m", "0.4"),
+            ("ref_guard_s", "2"),
+        ] {
+            assert!(params.set(name, value).is_ok(), "{name}");
+        }
+        assert_eq!(params.ridge_slots, 3);
+        assert_eq!(params.ridge_ready_samples, 300);
+        assert_eq!(params.ridge_mu, 0.0001);
+        assert_eq!(params.ridge_tau_s, 3600.0);
+        assert_eq!(params.ridge_solve_s, 5.0);
+        assert_eq!(params.ridge_offset_tau_s, 0.0);
+        assert_eq!(params.ridge_range_margin, 0.2);
+        assert_eq!(params.turn_deg, 20.0);
+        assert_eq!(params.ref_guard_hmd_m, 2.4);
+        assert_eq!(params.ref_guard_jump_m, 0.4);
+        assert_eq!(params.ref_guard_s, 2.0);
+    }
+
+    #[test]
+    fn invalid_experimental_updates_leave_every_parameter_unchanged() {
+        let mut params = Params::default();
+        for (name, value) in [
+            ("ridge_slots", "0"),
+            ("ridge_slots", "5"),
+            ("ridge_slots", "2.5"),
+            ("ridge_ready_samples", "0"),
+            ("ridge_ready_samples", "-1"),
+            ("ridge_mu", "-0.1"),
+            ("ridge_mu", "NaN"),
+            ("ridge_tau_s", "0"),
+            ("ridge_tau_s", "inf"),
+            ("ridge_solve_s", "-1"),
+            ("ridge_offset_tau_s", "NaN"),
+            ("ridge_offset_tau_s", "-inf"),
+            ("ridge_range_margin", "-0.1"),
+            ("turn_deg", "180.1"),
+            ("turn_deg", "NaN"),
+            ("ref_guard_hmd_m", "inf"),
+            ("ref_guard_jump_m", "-1"),
+            ("ref_guard_s", "0"),
+            ("unknown_ridge_parameter", "1"),
+        ] {
+            let before = params.clone();
+            assert!(params.set(name, value).is_err(), "{name}={value}");
+            assert_eq!(params, before, "{name}={value}");
+        }
+    }
+
+    #[test]
+    fn offset_infinity_remains_supported_for_deterministic_comparisons() {
+        let mut params = Params::default();
+        assert!(params.set("offset_tau_s", "inf").is_ok());
+        assert!(params.set("ridge_offset_tau_s", "inf").is_ok());
+        assert_eq!(params.offset_tau_s, f64::INFINITY);
+        assert_eq!(params.ridge_offset_tau_s, f64::INFINITY);
     }
 }

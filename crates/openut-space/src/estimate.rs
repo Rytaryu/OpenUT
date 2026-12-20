@@ -6,10 +6,26 @@
 mod engine;
 mod model;
 mod params;
+mod ridge;
 
 use crate::{Quat, Vec3};
 pub use engine::{Estimator, PairStatus, ScoreObservation, Statistics};
 pub use params::{ParameterError, Params};
+pub use ridge::{RidgeScoreObservation, RidgeStatus, RidgeSubsetStatus};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Method {
+    #[default]
+    Joint,
+    Ridge,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gate {
+    #[default]
+    Score,
+    Turn,
+}
 
 /// Stable session-local reference names; device names and serials are not used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,6 +35,8 @@ pub enum ReferenceId {
     Right,
     Tracker(u32),
     Vr(u32),
+    /// An estimator event name, never an input device or learned slot.
+    Ridge,
 }
 
 impl ReferenceId {
@@ -29,6 +47,7 @@ impl ReferenceId {
             Self::Right => "right".to_owned(),
             Self::Tracker(id) => format!("tracker:{id}"),
             Self::Vr(id) => format!("vr:{id}"),
+            Self::Ridge => "ridge".to_owned(),
         }
     }
 }
@@ -90,6 +109,8 @@ pub enum Reason {
     RefLost,
     NoModel,
     NotReady,
+    Still,
+    Ood,
 }
 
 /// Coordinate-free event metadata for the motion recorder and offline reports.

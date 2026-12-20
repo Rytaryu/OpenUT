@@ -1,11 +1,16 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use super::model::{self, Observation, Pair};
+use super::ridge::{self, Candidate, Frame, Ridge};
 use super::{
-    EstimateOutput, Event, EventKind, Offset, Params, Phase, Reason, Reference, ReferenceId,
-    TrackerSample, base_status, finite, seconds,
+    EstimateOutput, Event, EventKind, Gate, Method, Offset, Params, Phase, Reason, Reference,
+    ReferenceId, RidgeStatus, TrackerSample, base_status, finite, seconds,
 };
 use crate::{Quat, Vec3};
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Statistics {
@@ -14,6 +19,7 @@ pub struct Statistics {
     pub invalid_references: u64,
     pub backwards: u64,
     pub clamped: u64,
+    pub guarded_references: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,6 +53,17 @@ struct Frozen {
     offset: Offset,
     at_us: u64,
 }
+#[derive(Clone, Debug)]
+struct FrozenRidge {
+    model: ridge::Frozen,
+    offset: Offset,
+    at_us: u64,
+}
+#[derive(Clone, Debug, Default)]
+struct ReferenceGuard {
+    previous: Option<(u64, u64, Vec3)>,
+    excluded_until: u64,
+}
 #[derive(Clone, Copy, Debug)]
 struct Blend {
     at_us: u64,
@@ -59,6 +76,7 @@ struct Pending {
     previous: Option<Vec3>,
     eligible: bool,
     snapshot: bool,
+    referenceable: bool,
 }
 #[derive(Clone, Debug)]
 struct History {
@@ -77,6 +95,12 @@ struct Tracker {
     tracked_since: Option<u64>,
     sample_bucket: Option<u64>,
     active: Option<Frozen>,
+    ridge: Option<Ridge>,
+    ridge_active: Option<FrozenRidge>,
+    ridge_ever_used: bool,
+    loss_rotation: Option<Quat>,
+    turned: bool,
+    hold_reason: Option<Reason>,
     blend: Option<Blend>,
     pending: Option<Pending>,
     history: VecDeque<History>,
@@ -95,6 +119,12 @@ impl Default for Tracker {
             tracked_since: None,
             sample_bucket: None,
             active: None,
+            ridge: None,
+            ridge_active: None,
+            ridge_ever_used: false,
+            loss_rotation: None,
+            turned: false,
+            hold_reason: None,
             blend: None,
             pending: None,
             history: VecDeque::new(),
@@ -113,6 +143,9 @@ pub struct Estimator {
     calibrated: bool,
     runaway: bool,
     report_tracked: bool,
+    method: Method,
+    gate: Gate,
+    guards: BTreeMap<u32, ReferenceGuard>,
     floor: Option<f64>,
     trackers: BTreeMap<u32, Tracker>,
     statistics: Statistics,
@@ -137,6 +170,28 @@ impl Estimator {
     pub fn set_report_tracked(&mut self, enabled: bool) {
         self.report_tracked = enabled;
     }
+    pub fn set_method(&mut self, method: Method) {
+        self.method = method;
+        if method == Method::Joint {
+            self.guards.clear();
+            for tracker in self.trackers.values_mut() {
+                tracker.ridge = None;
+                tracker.ridge_active = None;
+            }
+        }
+    }
+    pub fn set_gate(&mut self, gate: Gate) {
+        self.gate = gate;
+    }
+    pub fn ridge_status(&self, dev: u32) -> Option<RidgeStatus> {
+        Some(
+            self.trackers
+                .get(&dev)?
+                .ridge
+                .as_ref()?
+                .status(&self.params),
+        )
+    }
 
     /// Changes calibration availability and discards all dependent learning.
     pub fn set_calibrated(&mut self, available: bool, at_us: u64) -> Vec<Event> {
@@ -147,6 +202,7 @@ impl Estimator {
         self.reset_all(Reason::Calibration, at_us)
     }
     pub fn reset_all(&mut self, reason: Reason, at_us: u64) -> Vec<Event> {
+        self.guards.clear();
         if matches!(reason, Reason::Calibration | Reason::SpaceChange) {
             self.floor = None;
         }
@@ -157,6 +213,7 @@ impl Estimator {
     }
     /// A reconnect resets this tracker and every pair which used it as a reference.
     pub fn reset_tracker(&mut self, dev: u32, reason: Reason, at_us: u64) -> Vec<Event> {
+        self.guards.remove(&dev);
         let mut events = Vec::new();
         if let Some(t) = self.trackers.get_mut(&dev) {
             events.push(reset(t, dev, reason, at_us));
@@ -164,8 +221,34 @@ impl Estimator {
         events.extend(self.forget_reference(ReferenceId::Tracker(dev), at_us));
         events
     }
-    /// Call on disconnect, device-kind/role changes, not on a transient stale pose.
+    /// A disconnect clears this tracker while other ridge models retain its
+    /// fixed slot and learned subsets until it actually reconnects.
+    pub fn disconnect_tracker(&mut self, dev: u32, at_us: u64) -> Vec<Event> {
+        self.guards.remove(&dev);
+        let mut events = Vec::new();
+        if let Some(tracker) = self.trackers.get_mut(&dev) {
+            events.push(reset(tracker, dev, Reason::Reconnect, at_us));
+        }
+        events.extend(self.disconnect_reference(ReferenceId::Tracker(dev), at_us));
+        events
+    }
+    /// Invalidates learning on a device-kind/role change or tracker reconnect.
     pub fn forget_reference(&mut self, id: ReferenceId, at_us: u64) -> Vec<Event> {
+        for tracker in self.trackers.values_mut() {
+            if let Some(ridge) = &mut tracker.ridge
+                && let Some(bit) = ridge.invalidate_reference(id)
+                && tracker
+                    .ridge_active
+                    .as_ref()
+                    .is_some_and(|active| active.model.mask & bit != 0)
+            {
+                tracker.ridge_active = None;
+            }
+        }
+        self.disconnect_reference(id, at_us)
+    }
+    /// A temporarily disconnected reference retains ridge slots and learning.
+    pub fn disconnect_reference(&mut self, id: ReferenceId, at_us: u64) -> Vec<Event> {
         let mut events = Vec::new();
         for (&dev, t) in &mut self.trackers {
             if t.pairs.remove(&id).is_some() {
@@ -257,6 +340,7 @@ impl Estimator {
         } else {
             Vec::new()
         };
+        let ridge_refs = guarded(&refs, &self.guards, sample.at_us);
         let t = self.trackers.entry(sample.dev).or_default();
         t.pending = None;
         if t.last_at.is_some_and(|last| sample.at_us < last) {
@@ -264,6 +348,9 @@ impl Estimator {
             interrupt_runaway(t);
             for pair in t.pairs.values_mut() {
                 pair.interrupt();
+            }
+            if let Some(ridge) = &mut t.ridge {
+                ridge.interrupt();
             }
             return fallback(t, sample, false);
         }
@@ -276,11 +363,42 @@ impl Estimator {
             for pair in t.pairs.values_mut() {
                 pair.interrupt();
             }
+            if let Some(ridge) = &mut t.ridge {
+                ridge.interrupt();
+            }
             return fallback(t, sample, true);
         }
         let previous = t.last_position;
         let previous_phase = t.phase;
         let status = base_status(sample.status);
+        if status == 4 && t.loss_rotation.is_none() {
+            t.loss_rotation = sample.rotation.normalized();
+            t.turned = false;
+        } else if status == 2 {
+            t.loss_rotation = None;
+            t.turned = false;
+        }
+        if status == 4
+            && self.gate == Gate::Turn
+            && !t.turned
+            && let (Some(initial), Some(current)) = (t.loss_rotation, sample.rotation.normalized())
+        {
+            let dot = (initial.w * current.w
+                + initial.x * current.x
+                + initial.y * current.y
+                + initial.z * current.z)
+                .abs()
+                .clamp(0.0, 1.0);
+            // Compare cosines to retain the exact threshold at 10 degrees.
+            t.turned = dot <= (self.params.turn_deg.to_radians() * 0.5).cos();
+        }
+        let frame = if self.method == Method::Ridge && self.calibrated {
+            t.ridge
+                .get_or_insert_with(Ridge::new)
+                .frame(&sample, &ridge_refs, &self.params)
+        } else {
+            None
+        };
         let dt = t
             .last_at
             .map_or(0.0, |last| seconds(sample.at_us.saturating_sub(last)));
@@ -343,10 +461,36 @@ impl Estimator {
         }
         if status == 4 || (status == 2 && t.phase == Phase::Runaway) {
             let was_runaway = t.phase == Phase::Runaway;
-            let active_available = t
+            let mut active_available = t
                 .active
                 .as_ref()
                 .is_some_and(|a| refs.contains_key(&a.reference));
+            if status == 4
+                && let Some(active) = &t.ridge_active
+            {
+                active_available = frame.as_ref().is_some_and(|frame| {
+                    frame.mask & active.model.mask == active.model.mask
+                        && active.model.in_range(frame, &self.params)
+                });
+                // Returning references only replace an active ridge with a
+                // larger available subset, never with a different pair.
+                if active_available
+                    && let (Some(ridge), Some(frame)) = (&t.ridge, &frame)
+                    && let Candidate::Available(next) =
+                        ridge.candidate(frame, self.gate == Gate::Turn, &self.params)
+                    && next.mask.count_ones() > active.model.mask.count_ones()
+                {
+                    connect_ridge(
+                        t,
+                        &sample,
+                        frame,
+                        next,
+                        &self.params,
+                        EventKind::Switch,
+                        &mut events,
+                    );
+                }
+            }
             if !active_available || !matches!(t.phase, Phase::Estimating | Phase::Runaway) {
                 let kind = match t.phase {
                     Phase::Holding => EventKind::Resume,
@@ -354,12 +498,59 @@ impl Estimator {
                     _ => EventKind::Start,
                 };
                 if self.calibrated {
-                    connect(t, &sample, &refs, &self.params, kind, &mut events);
+                    if status == 4 && (self.method == Method::Ridge || self.gate == Gate::Turn) {
+                        connect_experimental(
+                            t,
+                            &sample,
+                            &refs,
+                            frame.as_ref(),
+                            &self.params,
+                            self.gate,
+                            kind,
+                            &mut events,
+                        );
+                    } else {
+                        connect(t, &sample, &refs, &self.params, kind, &mut events);
+                    }
                 } else {
                     hold(t, &sample, Reason::NotReady, &mut events);
                 }
             }
-            if let Some(a) = &t.active {
+            if let (Some(a), Some(frame)) = (&t.ridge_active, &frame) {
+                if let (Some(prediction), Some(reference)) =
+                    (a.model.predict(frame), refs.get(&ReferenceId::Hmd))
+                {
+                    let mut ridge_params = self.params.clone();
+                    ridge_params.offset_tau_s = ridge_params.ridge_offset_tau_s;
+                    position = prediction
+                        + a.offset
+                            .value(seconds(sample.at_us.saturating_sub(a.at_us)), &ridge_params);
+                    if sample.at_us == a.at_us
+                        && let Some(last) = previous
+                    {
+                        position = last;
+                    }
+                    let before = position;
+                    if let Some(height) = self.floor {
+                        position.y = position.y.max(height - self.params.floor_margin_m);
+                    }
+                    if (position - reference.position).norm() > self.params.ref_max_m {
+                        position = reference.position
+                            + limited(position - reference.position, self.params.ref_max_m);
+                    }
+                    if let Some(last) = previous
+                        && (position - last).norm() > self.params.max_speed_m_s * dt
+                    {
+                        position = last + limited(position - last, self.params.max_speed_m_s * dt);
+                    }
+                    clamped = position != before;
+                    t.phase = Phase::Estimating;
+                    state = u8::from(!self.report_tracked);
+                } else {
+                    position = previous.unwrap_or(sample.position);
+                    state = if previous.is_some() { 1 } else { 2 };
+                }
+            } else if let Some(a) = &t.active {
                 if let Some(reference) = refs.get(&a.reference) {
                     if was_runaway && status == 4 {
                         events.push(event(
@@ -422,6 +613,7 @@ impl Estimator {
                     t.phase = Phase::Tracking;
                     t.blend = None;
                     t.active = None;
+                    t.ridge_active = None;
                     events.push(event(
                         sample.dev,
                         sample.at_us,
@@ -466,6 +658,7 @@ impl Estimator {
             previous,
             eligible,
             snapshot: previous_phase == Phase::Tracking && t.last_status == 2,
+            referenceable: status == 2 && t.phase == Phase::Tracking && state == 0,
         });
         t.last_position = if state < 2 { Some(position) } else { previous };
         t.last_at = Some(sample.at_us);
@@ -494,9 +687,20 @@ impl Estimator {
         let Some(pending) = t.pending.take() else {
             return Vec::new();
         };
+        if pending.sample == sample && pending.referenceable && self.method == Method::Ridge {
+            let guard = self.guards.entry(sample.dev).or_default();
+            let excluded = guard.observe(&sample, refs.get(&ReferenceId::Hmd), &self.params);
+            if excluded {
+                self.statistics.guarded_references =
+                    self.statistics.guarded_references.saturating_add(1);
+            }
+        }
         if pending.sample != sample || !pending.eligible {
             for pair in t.pairs.values_mut() {
                 pair.interrupt();
+            }
+            if let Some(ridge) = &mut t.ridge {
+                ridge.interrupt();
             }
             return Vec::new();
         }
@@ -537,6 +741,35 @@ impl Estimator {
                 ));
             }
         }
+        if let Some(ridge) = &mut t.ridge {
+            let ridge_refs = guarded(&refs, &self.guards, sample.at_us);
+            if let Some(frame) = ridge.frame(&normalized, &ridge_refs, &self.params) {
+                if ridge.observe(
+                    &frame,
+                    &normalized,
+                    pending.previous.filter(|_| pending.snapshot),
+                    &self.params,
+                ) == Observation::Reset
+                {
+                    t.ridge_active = None;
+                    // Until ridge is selected, even event output must match
+                    // the unchanged joint estimator (LE-10(2)/(3)).
+                    if t.ridge_ever_used {
+                        events.push(event(
+                            sample.dev,
+                            sample.at_us,
+                            EventKind::Reset,
+                            Some(ReferenceId::Ridge),
+                            None,
+                            0.0,
+                            Some(Reason::Outlier),
+                        ));
+                    }
+                }
+            } else {
+                ridge.interrupt();
+            }
+        }
         events
     }
     /// Offline helper. Runtime callers should use `prepare`, send, then `learn`.
@@ -555,7 +788,7 @@ fn available(
 ) -> (BTreeMap<ReferenceId, Reference>, u64) {
     let mut latest = BTreeMap::new();
     for r in references {
-        if r.id == ReferenceId::Tracker(dev) || r.at_us > at_us {
+        if r.id == ReferenceId::Tracker(dev) || r.id == ReferenceId::Ridge || r.at_us > at_us {
             continue;
         }
         if latest
@@ -581,6 +814,52 @@ fn available(
         good
     });
     (latest, invalid_references)
+}
+impl ReferenceGuard {
+    fn observe(
+        &mut self,
+        sample: &TrackerSample,
+        hmd: Option<&Reference>,
+        params: &Params,
+    ) -> bool {
+        let bucket = (seconds(sample.at_us) * params.sample_hz).floor() as u64;
+        let far =
+            hmd.is_some_and(|hmd| (sample.position - hmd.position).norm() > params.ref_guard_hmd_m);
+        let jump = self.previous.is_some_and(|(old_bucket, at, position)| {
+            bucket > old_bucket
+                && sample.at_us >= at
+                && sample.at_us - at <= 200_000
+                && (sample.position - position).norm() > params.ref_guard_jump_m
+        });
+        if self
+            .previous
+            .is_none_or(|(old_bucket, at, _)| bucket > old_bucket && sample.at_us >= at)
+        {
+            self.previous = Some((bucket, sample.at_us, sample.position));
+        }
+        if far || jump {
+            self.excluded_until = sample
+                .at_us
+                .saturating_add((params.ref_guard_s * 1_000_000.0) as u64);
+            true
+        } else {
+            false
+        }
+    }
+}
+fn guarded(
+    references: &BTreeMap<ReferenceId, Reference>,
+    guards: &BTreeMap<u32, ReferenceGuard>,
+    at_us: u64,
+) -> BTreeMap<ReferenceId, Reference> {
+    references
+        .iter()
+        .filter(|(id, _)| match id {
+            ReferenceId::Tracker(dev) => guards.get(dev).is_none_or(|g| at_us >= g.excluded_until),
+            _ => true,
+        })
+        .map(|(&id, &reference)| (id, reference))
+        .collect()
 }
 fn limited(v: Vec3, max: f64) -> Vec3 {
     let length = v.norm();
@@ -618,6 +897,12 @@ fn event(
 }
 fn reset(t: &mut Tracker, dev: u32, reason: Reason, at_us: u64) -> Event {
     t.pairs.clear();
+    t.ridge = None;
+    t.ridge_active = None;
+    t.ridge_ever_used = false;
+    t.loss_rotation = None;
+    t.turned = false;
+    t.hold_reason = None;
     t.sample_bucket = None;
     t.tracked_since = None;
     t.active = None;
@@ -693,8 +978,29 @@ fn hold(t: &mut Tracker, sample: &TrackerSample, reason: Reason, events: &mut Ve
         ));
     }
     t.phase = Phase::Holding;
+    t.hold_reason = Some(reason);
     t.active = None;
+    t.ridge_active = None;
     t.blend = None;
+}
+fn experimental_hold(
+    t: &mut Tracker,
+    sample: &TrackerSample,
+    reason: Reason,
+    events: &mut Vec<Event>,
+) {
+    if t.phase == Phase::Holding && t.hold_reason != Some(reason) {
+        events.push(event(
+            sample.dev,
+            sample.at_us,
+            EventKind::Hold,
+            None,
+            None,
+            0.0,
+            Some(reason),
+        ));
+    }
+    hold(t, sample, reason, events);
 }
 fn connect(
     t: &mut Tracker,
@@ -745,6 +1051,151 @@ fn connect(
         hold(t, sample, reason, events);
     }
 }
+fn connect_ridge(
+    t: &mut Tracker,
+    sample: &TrackerSample,
+    frame: &Frame,
+    model: ridge::Frozen,
+    params: &Params,
+    kind: EventKind,
+    events: &mut Vec<Event>,
+) {
+    let Some(prediction) = model.predict(frame) else {
+        hold(t, sample, Reason::NoModel, events);
+        return;
+    };
+    let initial = t.last_position.unwrap_or(sample.position) - prediction;
+    let offset = Offset::new(initial, model.sigma, params);
+    let score = model.score;
+    t.active = None;
+    t.ridge_active = Some(FrozenRidge {
+        model,
+        offset,
+        at_us: sample.at_us,
+    });
+    t.ridge_ever_used = true;
+    t.blend = None;
+    t.phase = Phase::Estimating;
+    events.push(event(
+        sample.dev,
+        sample.at_us,
+        kind,
+        Some(ReferenceId::Ridge),
+        score,
+        initial.norm(),
+        None,
+    ));
+}
+#[allow(clippy::too_many_arguments)]
+fn connect_experimental(
+    t: &mut Tracker,
+    sample: &TrackerSample,
+    refs: &BTreeMap<ReferenceId, Reference>,
+    frame: Option<&Frame>,
+    params: &Params,
+    gate: Gate,
+    kind: EventKind,
+    events: &mut Vec<Event>,
+) {
+    let candidate = t
+        .ridge
+        .as_ref()
+        .zip(frame)
+        .map_or(Candidate::Unavailable, |(ridge, frame)| {
+            ridge.candidate(frame, gate == Gate::Turn, params)
+        });
+    connect_candidate(
+        t, sample, refs, frame, params, gate, kind, candidate, events,
+    );
+}
+#[allow(clippy::too_many_arguments)]
+fn connect_candidate(
+    t: &mut Tracker,
+    sample: &TrackerSample,
+    refs: &BTreeMap<ReferenceId, Reference>,
+    frame: Option<&Frame>,
+    params: &Params,
+    gate: Gate,
+    kind: EventKind,
+    candidate: Candidate,
+    events: &mut Vec<Event>,
+) {
+    if gate == Gate::Turn && !t.turned {
+        if !matches!(candidate, Candidate::Unavailable) || best_pair(t, refs, params).is_some() {
+            experimental_hold(t, sample, Reason::Still, events);
+        } else {
+            connect(t, sample, refs, params, kind, events);
+        }
+        return;
+    }
+    match candidate {
+        Candidate::OutOfRange if gate == Gate::Turn => {
+            experimental_hold(t, sample, Reason::Ood, events);
+            return;
+        }
+        Candidate::Available(model) => {
+            let beats_joint = best_pair(t, refs, params).is_none_or(|(_, pair)| {
+                model
+                    .score
+                    .zip(pair.score())
+                    .is_some_and(|(ridge, joint)| ridge < joint)
+            });
+            let beats_hold = model
+                .score
+                .zip(model.hold_score)
+                .is_some_and(|(ridge, hold)| ridge < hold);
+            if (gate == Gate::Turn || beats_joint && beats_hold)
+                && let Some(frame) = frame
+            {
+                connect_ridge(t, sample, frame, model, params, kind, events);
+                return;
+            }
+        }
+        _ => {}
+    }
+    let had_ridge = t.ridge_active.take().is_some();
+    if gate == Gate::Score {
+        connect(t, sample, refs, params, kind, events);
+        return;
+    }
+    // Turn gating deliberately ignores the hold score after the first turn.
+    let selection =
+        best_pair(t, refs, params).map(|(id, pair)| (id, pair.theta(), pair.sigma(), pair.score()));
+    if let Some((id, theta, sigma, score)) = selection {
+        let prediction = model::predict(
+            theta,
+            &refs[&id],
+            sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
+        );
+        let initial = t.last_position.unwrap_or(sample.position) - prediction;
+        t.active = Some(Frozen {
+            reference: id,
+            theta,
+            offset: Offset::new(initial, sigma, params),
+            at_us: sample.at_us,
+        });
+        t.blend = None;
+        t.phase = Phase::Estimating;
+        events.push(event(
+            sample.dev,
+            sample.at_us,
+            kind,
+            Some(id),
+            score,
+            initial.norm(),
+            None,
+        ));
+    } else {
+        let reason = if had_ridge || t.active.is_some() {
+            Reason::RefLost
+        } else if t.pairs.values().any(|pair| pair.samples() > 0) {
+            Reason::NoModel
+        } else {
+            Reason::NotReady
+        };
+        hold(t, sample, reason, events);
+    }
+}
 fn begin_blend(t: &mut Tracker, sample: &TrackerSample, params: &Params, events: &mut Vec<Event>) {
     let delta = t.last_position.unwrap_or(sample.position) - sample.position;
     t.runaway_start = None;
@@ -754,6 +1205,7 @@ fn begin_blend(t: &mut Tracker, sample: &TrackerSample, params: &Params, events:
         t.phase = Phase::Tracking;
         t.blend = None;
         t.active = None;
+        t.ridge_active = None;
         events.push(event(
             sample.dev,
             sample.at_us,
@@ -775,7 +1227,10 @@ fn begin_blend(t: &mut Tracker, sample: &TrackerSample, params: &Params, events:
             sample.dev,
             sample.at_us,
             EventKind::Recover,
-            t.active.as_ref().map(|a| a.reference),
+            t.ridge_active
+                .as_ref()
+                .map(|_| ReferenceId::Ridge)
+                .or_else(|| t.active.as_ref().map(|a| a.reference)),
             None,
             delta.norm(),
             None,
