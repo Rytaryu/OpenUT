@@ -41,6 +41,9 @@ pub struct Params {
     pub ridge_offset_tau_s: f64,
     pub ridge_range_margin: f64,
     pub turn_deg: f64,
+    pub turn_select: f64,
+    pub turn_ood: f64,
+    pub resume_fix: f64,
     pub ref_guard_hmd_m: f64,
     pub ref_guard_jump_m: f64,
     pub ref_guard_s: f64,
@@ -86,6 +89,9 @@ impl Default for Params {
             ridge_offset_tau_s: 3.0,
             ridge_range_margin: 0.1,
             turn_deg: 10.0,
+            turn_select: 0.0,
+            turn_ood: 0.0,
+            resume_fix: 0.0,
             ref_guard_hmd_m: 2.5,
             ref_guard_jump_m: 0.2,
             ref_guard_s: 5.0,
@@ -151,6 +157,9 @@ impl Params {
             || self.ridge_offset_tau_s < 0.0
             || !(1..=4).contains(&self.ridge_slots)
             || self.ridge_ready_samples == 0
+            || [self.turn_select, self.turn_ood, self.resume_fix]
+                .into_iter()
+                .any(|value| value != 0.0 && value != 1.0)
             || self.turn_deg > 180.0
             || self.blend_min_s > self.blend_max_s
             || self.horizon_s[0] > self.horizon_s[1]
@@ -222,6 +231,9 @@ impl Params {
                 "ridge_offset_tau_s" => next.ridge_offset_tau_s = v,
                 "ridge_range_margin" => next.ridge_range_margin = v,
                 "turn_deg" => next.turn_deg = v,
+                "turn_select" => next.turn_select = v,
+                "turn_ood" => next.turn_ood = v,
+                "resume_fix" => next.resume_fix = v,
                 "ref_guard_hmd_m" => next.ref_guard_hmd_m = v,
                 "ref_guard_jump_m" => next.ref_guard_jump_m = v,
                 "ref_guard_s" => next.ref_guard_s = v,
@@ -249,6 +261,9 @@ mod tests {
         assert_eq!(params.ridge_offset_tau_s, 3.0);
         assert_eq!(params.ridge_range_margin, 0.1);
         assert_eq!(params.turn_deg, 10.0);
+        assert_eq!(params.turn_select, 0.0);
+        assert_eq!(params.turn_ood, 0.0);
+        assert_eq!(params.resume_fix, 0.0);
         assert_eq!(params.ref_guard_hmd_m, 2.5);
         assert_eq!(params.ref_guard_jump_m, 0.2);
         assert_eq!(params.ref_guard_s, 5.0);
@@ -313,6 +328,30 @@ mod tests {
             let before = params.clone();
             assert!(params.set(name, value).is_err(), "{name}={value}");
             assert_eq!(params, before, "{name}={value}");
+        }
+    }
+
+    #[test]
+    fn turn_experiment_switches_accept_only_binary_values_atomically() {
+        for name in ["turn_select", "turn_ood", "resume_fix"] {
+            let mut params = Params::default();
+            for value in ["1", "0", "1.0", "0.0"] {
+                params.set(name, value).unwrap();
+            }
+            for value in ["2", "0.5", "-1", "-0.5", "NaN", "inf", "-inf"] {
+                let before = params.clone();
+                assert!(params.set(name, value).is_err(), "{name}={value}");
+                assert_eq!(params, before, "{name}={value}");
+            }
+            for invalid in [2.0, 0.5, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut direct = Params::default();
+                match name {
+                    "turn_select" => direct.turn_select = invalid,
+                    "turn_ood" => direct.turn_ood = invalid,
+                    _ => direct.resume_fix = invalid,
+                }
+                assert!(direct.validate().is_err(), "{name}={invalid}");
+            }
         }
     }
 

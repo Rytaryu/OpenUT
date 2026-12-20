@@ -142,6 +142,38 @@ fn parameters_are_validated_without_echoing_operands() {
 }
 
 #[test]
+fn turn_experiment_parameters_are_available_only_as_binary_evaluation_values() {
+    for flags in 0..8 {
+        let settings = [
+            format!("turn_select={}", flags & 1),
+            format!("turn_ood={}", (flags >> 1) & 1),
+            format!("resume_fix={}", (flags >> 2) & 1),
+        ];
+        let mut args = vec![OsString::from("input.jsonl")];
+        for setting in &settings {
+            args.extend([OsString::from("--set"), OsString::from(setting)]);
+        }
+        let options = parse_args(args.into_iter()).unwrap().unwrap();
+        assert_eq!(options.params.turn_select, f64::from(flags & 1));
+        assert_eq!(options.params.turn_ood, f64::from((flags >> 1) & 1));
+        assert_eq!(options.params.resume_fix, f64::from((flags >> 2) & 1));
+    }
+    for name in ["turn_select", "turn_ood", "resume_fix"] {
+        for value in ["2", "0.5", "-1", "NaN", "inf", "-inf"] {
+            let setting = format!("{name}={value}");
+            let error = parse_args(
+                ["private-path", "--set", &setting]
+                    .map(OsString::from)
+                    .into_iter(),
+            )
+            .unwrap_err();
+            assert!(!error.contains("private-path"));
+            assert!(!error.contains(&setting));
+        }
+    }
+}
+
+#[test]
 fn grouping_boundaries_use_the_longer_and_faster_bucket() {
     assert_eq!(replay::duration_group(999_999), "<1s");
     assert_eq!(replay::duration_group(1_000_000), "1-5s");
