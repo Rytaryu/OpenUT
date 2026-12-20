@@ -126,6 +126,16 @@ impl RuntimeEstimate {
     pub(super) fn reset_tracker(&mut self, dev: u32, at_us: u64) {
         let events = self.engine.reset_tracker(dev, Reason::Reconnect, at_us);
         self.events(events);
+        self.clear_tracker_state(dev);
+    }
+
+    pub(super) fn disconnect_tracker(&mut self, dev: u32, at_us: u64) {
+        let events = self.engine.disconnect_tracker(dev, at_us);
+        self.events(events);
+        self.clear_tracker_state(dev);
+    }
+
+    fn clear_tracker_state(&mut self, dev: u32) {
         self.references.remove(&ReferenceId::Tracker(dev));
         self.trackers.remove(&dev);
         if self
@@ -192,10 +202,14 @@ impl RuntimeEstimate {
             .devices
             .iter()
             .filter(|(i, id)| devices.get(i) != Some(id))
-            .map(|(_, id)| *id)
+            .map(|(i, id)| (*id, vr.dev.iter().any(|device| device.i == *i)))
             .collect();
-        for id in lost {
-            let events = self.engine.forget_reference(id, vr.t);
+        for (id, changed) in lost {
+            let events = if changed {
+                self.engine.forget_reference(id, vr.t)
+            } else {
+                self.engine.disconnect_reference(id, vr.t)
+            };
             self.events(events);
             self.references.remove(&id);
         }
@@ -214,7 +228,7 @@ impl RuntimeEstimate {
             if !device.on {
                 // Connectivity is independent of pose validity: an invalid
                 // frame immediately before disconnect must still discard fit.
-                let events = self.engine.forget_reference(id, vr.t);
+                let events = self.engine.disconnect_reference(id, vr.t);
                 self.events(events);
             }
             self.insert_reference(Reference {
@@ -393,6 +407,8 @@ fn reason_name(reason: Reason) -> &'static str {
         Reason::RefLost => "ref_lost",
         Reason::NoModel => "no_model",
         Reason::NotReady => "not_ready",
+        Reason::Still => "still",
+        Reason::Ood => "ood",
     }
 }
 
@@ -492,6 +508,140 @@ mod tests {
 mod roster_tests {
     use super::*;
     use crate::motion_record::VrDevice;
+
+    #[test]
+    fn tracker_departure_keeps_dependent_ridge_learning_until_reconnect() {
+        let mut adapter = RuntimeEstimate::new(EstimateSettings::default());
+        adapter
+            .engine
+            .set_method(openut_space::estimate::Method::Ridge);
+        adapter.calibrated(true, 0);
+        for t in (0..=2_000_000).step_by(100_000) {
+            adapter.reference_snapshot(Vr {
+                t,
+                dev: vec![
+                    VrDevice::new(0, DeviceClass::Hmd, None, true, true, 200)
+                        .with_pose([0.0, 1.7, 0.0], [1.0, 0.0, 0.0, 0.0]),
+                ],
+            });
+            for device in [1, 0] {
+                let mut pose = BridgePose {
+                    device,
+                    state: TrackingState::Tracked,
+                    age_us: 0,
+                    position: [if device == 0 { 0.2 } else { -0.2 }, 1.0, 0.0],
+                    rotation: [1.0, 0.0, 0.0, 0.0],
+                    velocity: [0.0; 3],
+                    angular_velocity: [0.0; 3],
+                };
+                adapter.prepare(t, 2, &mut pose);
+                adapter.learn_after_send();
+            }
+        }
+        let before = adapter.engine.ridge_status(0).unwrap();
+        let bit = 1
+            << before
+                .slots
+                .iter()
+                .position(|id| *id == ReferenceId::Tracker(1))
+                .unwrap();
+        assert!(
+            before
+                .subsets
+                .iter()
+                .any(|subset| subset.mask & bit != 0 && subset.samples > 0)
+        );
+        assert!(adapter.engine.ridge_status(1).is_some());
+        adapter.disconnect_tracker(1, 2_100_000);
+        assert!(adapter.engine.ridge_status(1).is_none());
+        assert_eq!(adapter.engine.ridge_status(0).unwrap(), before);
+        assert!(!adapter.references.contains_key(&ReferenceId::Tracker(1)));
+        adapter.reset_tracker(1, 2_200_000);
+        let reconnected = adapter.engine.ridge_status(0).unwrap();
+        assert_eq!(reconnected.slots, before.slots);
+        for (old, new) in before.subsets.iter().zip(&reconnected.subsets) {
+            if old.mask & bit == 0 {
+                assert_eq!(new, old);
+            } else {
+                assert_eq!(new.samples, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn disconnect_retains_ridge_learning_but_kind_change_resets_dependent_subsets() {
+        let mut adapter = RuntimeEstimate::new(EstimateSettings::default());
+        adapter
+            .engine
+            .set_method(openut_space::estimate::Method::Ridge);
+        adapter.calibrated(true, 0);
+        let snapshot = |t, left_class, right_on| Vr {
+            t,
+            dev: vec![
+                VrDevice::new(0, DeviceClass::Hmd, None, true, true, 200)
+                    .with_pose([0.0, 1.7, 0.0], [1.0, 0.0, 0.0, 0.0]),
+                VrDevice::new(1, left_class, Some(Hand::Left), true, true, 200)
+                    .with_pose([-0.3, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0]),
+                VrDevice::new(
+                    2,
+                    DeviceClass::Controller,
+                    Some(Hand::Right),
+                    right_on,
+                    true,
+                    200,
+                )
+                .with_pose([0.3, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0]),
+            ],
+        };
+        let mut pose = BridgePose {
+            device: 0,
+            state: TrackingState::Tracked,
+            age_us: 0,
+            position: [0.2, 1.0, 0.0],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+        };
+        for t in (0..=2_000_000).step_by(100_000) {
+            adapter.reference_snapshot(snapshot(t, DeviceClass::Controller, true));
+            adapter.prepare(t, 2, &mut pose);
+            adapter.learn_after_send();
+        }
+        let before = adapter.engine.ridge_status(0).unwrap();
+        assert!(
+            before
+                .subsets
+                .iter()
+                .filter(|subset| usize::from(subset.mask) < 1 << before.slots.len())
+                .all(|subset| subset.samples > 0)
+        );
+        adapter.reference_snapshot(snapshot(2_100_000, DeviceClass::Controller, false));
+        adapter.prepare(2_100_000, 2, &mut pose);
+        let disconnected = adapter.engine.ridge_status(0).unwrap();
+        assert_eq!(disconnected.subsets, before.subsets);
+        assert_eq!(disconnected.slots, before.slots);
+        assert!(adapter.engine.pair_status(0, ReferenceId::Right).is_none());
+
+        adapter.reference_snapshot(snapshot(2_200_000, DeviceClass::Tracker, false));
+        adapter.prepare(2_200_000, 2, &mut pose);
+        let changed = adapter.engine.ridge_status(0).unwrap();
+        assert_eq!(&changed.slots[..before.slots.len()], before.slots);
+        let left_bit = 1
+            << before
+                .slots
+                .iter()
+                .position(|id| *id == ReferenceId::Left)
+                .unwrap();
+        for (old, new) in before.subsets.iter().zip(&changed.subsets) {
+            if old.mask & left_bit == 0 {
+                assert_eq!(new, old);
+            } else {
+                assert_eq!(new.samples, 0);
+                assert!(new.coefficients.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn role_changes_keep_the_new_snapshot_after_forgetting_old_owners() {
         let mut adapter = RuntimeEstimate::new(EstimateSettings::default());

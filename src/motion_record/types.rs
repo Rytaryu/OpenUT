@@ -210,6 +210,8 @@ impl From<openut_space::estimate::Event> for Est {
                     Reason::RefLost => "ref_lost",
                     Reason::NoModel => "no_model",
                     Reason::NotReady => "not_ready",
+                    Reason::Still => "still",
+                    Reason::Ood => "ood",
                 }
                 .to_owned()
             }),

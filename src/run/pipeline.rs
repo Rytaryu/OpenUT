@@ -1007,7 +1007,7 @@ impl Pipeline {
         if let Some(device) = self.connections.remove(&tracker.0).and_then(|c| c.device) {
             self.devices[usize::from(device)].reset_pose();
             if let Some(estimate) = &mut self.estimate {
-                estimate.reset_tracker(u32::from(device), self.table.now_us());
+                estimate.disconnect_tracker(u32::from(device), self.table.now_us());
             }
         }
     }
@@ -1190,7 +1190,7 @@ impl Pipeline {
                         if let Some(device) = connection.device.take() {
                             self.devices[usize::from(device)].reset_pose();
                             if let Some(estimate) = &mut self.estimate {
-                                estimate.reset_tracker(u32::from(device), self.table.now_us());
+                                estimate.disconnect_tracker(u32::from(device), self.table.now_us());
                             }
                         }
                     }

@@ -189,6 +189,8 @@ fn valid(row: &Row) -> bool {
                         "ref_lost",
                         "no_model",
                         "not_ready",
+                        "still",
+                        "ood",
                     ]
                     .contains(&reason)
                 })
