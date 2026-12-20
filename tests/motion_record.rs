@@ -179,6 +179,29 @@ fn motion_wire_round_trips_every_row_and_nullable_variant() {
 }
 
 #[test]
+fn motion_historical_headers_keep_rotation_only_and_explicit_tracked_round_trips() {
+    let mut tracked_header = header();
+    tracked_header.settings.estimate_report = openut::config::EstimateReport::Tracked;
+    let tracked = Row::Header(tracked_header);
+    assert_eq!(parsed(&tracked), tracked);
+
+    for omitted in [
+        &["estimate_report"][..],
+        &["estimate_mode", "estimate_report", "estimate_runaway"][..],
+    ] {
+        let mut historical = serde_json::to_value(&tracked).unwrap();
+        let settings = historical["settings"].as_object_mut().unwrap();
+        for field in omitted {
+            assert!(settings.remove(*field).is_some());
+        }
+        let bytes = serde_json::to_vec(&historical).unwrap();
+        let restored = parse_line(&bytes).unwrap();
+        assert_eq!(restored.unknown_fields, 0);
+        assert_eq!(restored.row, Some(Row::Header(header())));
+    }
+}
+
+#[test]
 fn motion_f32_serialization_preserves_original_type_and_all_finite_half_bits() {
     let mut raw = sample();
     for bits in 0..=u16::MAX {

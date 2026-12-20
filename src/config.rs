@@ -75,6 +75,7 @@ pub enum EstimateMode {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EstimateReport {
+    // Historical motion-record headers without this field used rotation-only.
     #[default]
     RotationOnly,
     Tracked,
@@ -91,7 +92,7 @@ impl Default for EstimateSettings {
     fn default() -> Self {
         Self {
             mode: EstimateMode::Estimate,
-            report: EstimateReport::default(),
+            report: EstimateReport::Tracked,
             runaway: false,
         }
     }
@@ -313,7 +314,7 @@ impl EstimateFile {
         (
             EstimateSettings {
                 mode: mode.unwrap_or(EstimateSettings::default().mode),
-                report: report.unwrap_or_default(),
+                report: report.unwrap_or(EstimateSettings::default().report),
                 runaway: runaway.unwrap_or_default(),
             },
             invalid.then_some(ConfigWarning::Estimate),

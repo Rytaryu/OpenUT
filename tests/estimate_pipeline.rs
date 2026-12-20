@@ -32,7 +32,7 @@ fn settings(report: EstimateReport) -> EstimateSettings {
     }
 }
 
-fn pipeline(report: EstimateReport, calibrated: bool) -> Pipeline {
+fn pipeline_with_settings(estimate: EstimateSettings, calibrated: bool) -> Pipeline {
     let mut pipeline = Pipeline::new(
         NonZeroU32::new(17).unwrap(),
         0,
@@ -43,7 +43,7 @@ fn pipeline(report: EstimateReport, calibrated: bool) -> Pipeline {
     .with_identify_wait_ms(0)
     .with_prediction(true, 0)
     .with_angular_velocity(AngularVelocity::Local)
-    .with_estimation(settings(report));
+    .with_estimation(estimate);
     if calibrated {
         pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
     }
@@ -151,7 +151,15 @@ fn train(
     calibrated: bool,
     learn: bool,
 ) -> (Pipeline, FakeBridge, BridgePose) {
-    let mut pipeline = pipeline(report, calibrated);
+    train_with_settings(settings(report), calibrated, learn)
+}
+
+fn train_with_settings(
+    estimate: EstimateSettings,
+    calibrated: bool,
+    learn: bool,
+) -> (Pipeline, FakeBridge, BridgePose) {
+    let mut pipeline = pipeline_with_settings(estimate, calibrated);
     let mut bridge = FakeBridge::default();
     let mut last = None;
     for i in 0..TRAIN_SAMPLES {
@@ -189,11 +197,17 @@ fn preparing_poses_does_not_learn_until_the_bridge_send_has_completed() {
 
 #[test]
 fn hmd_motion_moves_loss_output_with_zero_velocity_and_recovers_smoothly() {
-    for (report, expected_state) in [
-        (EstimateReport::RotationOnly, TrackingState::RotationOnly),
-        (EstimateReport::Tracked, TrackingState::Tracked),
+    for (estimate, expected_state) in [
+        (
+            settings(EstimateReport::RotationOnly),
+            TrackingState::RotationOnly,
+        ),
+        (
+            RunConfig::parse("").unwrap().estimate,
+            TrackingState::Tracked,
+        ),
     ] {
-        let (mut pipeline, mut bridge, last) = train(report, true, true);
+        let (mut pipeline, mut bridge, last) = train_with_settings(estimate, true, true);
         assert!(pipeline.estimate_counts().unwrap().ready_pairs >= 1);
         let (tracker, hmd) = body(299.9);
         let mut first = None;
@@ -271,6 +285,9 @@ fn hmd_motion_moves_loss_output_with_zero_velocity_and_recovers_smoothly() {
             tracked |= events.iter().any(|event| event.event == "tracked");
             assert_eq!(output.state, TrackingState::Tracked);
             assert_eq!(output.angular_velocity, last.angular_velocity);
+            if !tracked {
+                assert_eq!(output.velocity, [0.0; 3]);
+            }
             assert!(
                 (position(output) - position(previous)).norm() <= 0.041,
                 "recovery step jumped"
@@ -287,7 +304,8 @@ fn hmd_motion_moves_loss_output_with_zero_velocity_and_recovers_smoothly() {
 
 #[test]
 fn calibration_is_required_even_with_a_fresh_moving_hmd() {
-    let (mut pipeline, mut bridge, last) = train(EstimateReport::RotationOnly, false, true);
+    let (mut pipeline, mut bridge, last) =
+        train_with_settings(RunConfig::parse("").unwrap().estimate, false, true);
     assert_eq!(pipeline.estimate_counts().unwrap().ready_pairs, 0);
     let (tracker, hmd) = body(299.9);
     for i in 0..101 {
@@ -415,63 +433,100 @@ fn calibration_space_changes_and_reconnections_discard_learned_pairs() {
 
 #[test]
 fn an_estimated_tracker_is_never_a_reference_even_when_reported_as_tracked() {
-    let mut pipeline = pipeline(EstimateReport::Tracked, true);
-    let mut bridge = FakeBridge::default();
-    for i in 0..TRAIN_SAMPLES {
-        let at = i * 100_000;
+    // Both trackers share the head joint but have independent body rotations.
+    // A tracked A is therefore a usable reference for B; an estimated A must
+    // never teach or supply that same pair even though its wire state is 0.
+    let second_tracker = |t: f64, head: Pose| {
+        let rotation = Quat::yaw(0.65 * (t * 0.17).sin()) * rx(0.55 * (t * 0.29).sin());
+        Pose {
+            position: head.position
+                + head.rotation.rotate(Vec3::new(0.0, -0.10, 0.08))
+                + rotation.rotate(Vec3::new(0.15, -0.18, 0.12)),
+            rotation,
+        }
+    };
+    for estimated_reference in [false, true] {
+        let (mut pipeline, mut bridge, _) =
+            train_with_settings(RunConfig::parse("").unwrap().estimate, true, true);
+        assert_eq!(pipeline.estimate_counts().unwrap().ready_pairs, 1);
+        for i in 0..TRAIN_SAMPLES {
+            let at = 300_000_000 + i * 100_000;
+            let (tracker, hmd) = body(at as f64 / 1_000_000.0);
+            pipeline.observe_vr_references(vr(at, hmd));
+            let (a, _) = send(
+                &mut pipeline,
+                &mut bridge,
+                at,
+                event(
+                    'A',
+                    i as u8,
+                    if estimated_reference { 4 } else { 2 },
+                    tracker,
+                ),
+                true,
+            );
+            assert_eq!(a.state, TrackingState::Tracked);
+            let (b, _) = send(
+                &mut pipeline,
+                &mut bridge,
+                at + 1,
+                event(
+                    'B',
+                    i as u8,
+                    2,
+                    second_tracker(at as f64 / 1_000_000.0, hmd),
+                ),
+                true,
+            );
+            assert_eq!(b.state, TrackingState::Tracked);
+        }
+        let counts = pipeline.estimate_counts().unwrap();
+        if estimated_reference {
+            assert!(counts.starts > 0);
+            assert_eq!(counts.ready_pairs, 2, "only A/HMD and B/HMD may learn");
+        } else {
+            assert!(
+                counts.ready_pairs > 2,
+                "tracked A must teach the positive-control pair"
+            );
+        }
+        let at = 600_010_000;
         let (tracker, hmd) = body(at as f64 / 1_000_000.0);
         pipeline.observe_vr_references(vr(at, hmd));
-        send(
+        let (a, _) = send(
             &mut pipeline,
             &mut bridge,
             at,
-            event('A', i as u8, 2, tracker),
+            event('A', 0, if estimated_reference { 4 } else { 2 }, tracker),
             true,
         );
-        send(
+        assert_eq!(a.state, TrackingState::Tracked);
+        pipeline.observe_vr_references(Vr {
+            t: at + 1,
+            dev: Vec::new(),
+        });
+        let (b, events) = send(
             &mut pipeline,
             &mut bridge,
             at + 1,
-            event(
-                'B',
-                i as u8,
-                2,
-                Pose {
-                    position: tracker.position + Vec3::new(0.05, 0.0, 0.0),
-                    ..tracker
-                },
-            ),
+            event('B', 0, 4, second_tracker(at as f64 / 1_000_000.0, hmd)),
             true,
         );
+        if estimated_reference {
+            assert_eq!(b.state, TrackingState::RotationOnly);
+            assert!(events.iter().any(|event| event.event == "hold"));
+            assert!(
+                !events.iter().any(|event| event.event == "start"
+                    || event.reference.as_deref() == Some("tracker:0"))
+            );
+        } else {
+            assert_eq!(b.state, TrackingState::Tracked);
+            assert!(
+                events.iter().any(|event| event.event == "start"
+                    && event.reference.as_deref() == Some("tracker:0"))
+            );
+        }
     }
-    let (tracker, hmd) = body(299.9);
-    pipeline.observe_vr_references(vr(300_010_000, hmd));
-    let (estimated, _) = send(
-        &mut pipeline,
-        &mut bridge,
-        300_010_000,
-        event('A', 0, 4, tracker),
-        true,
-    );
-    assert_eq!(estimated.state, TrackingState::Tracked);
-    pipeline.observe_vr_references(Vr {
-        t: 300_010_001,
-        dev: Vec::new(),
-    });
-    let (held, events) = send(
-        &mut pipeline,
-        &mut bridge,
-        300_010_001,
-        event('B', 0, 4, tracker),
-        true,
-    );
-    assert_eq!(held.state, TrackingState::RotationOnly);
-    assert!(events.iter().any(|event| event.event == "hold"));
-    assert!(
-        !events
-            .iter()
-            .any(|event| event.event == "start" || event.reference.as_deref() == Some("tracker:0"))
-    );
 }
 
 fn default_wire(config: RunConfig) -> Vec<String> {
@@ -532,5 +587,42 @@ fn explicit_hold_matches_the_pre_change_wire_golden() {
         RunConfig::parse("[record]\nmotion = false\n[estimate]\nmode = 'hold'\n").unwrap(),
     ] {
         assert_eq!(default_wire(config), golden);
+    }
+}
+
+#[test]
+fn default_report_keeps_untrained_loss_and_state_three_rotation_only() {
+    let mut pipeline = pipeline_with_settings(RunConfig::parse("").unwrap().estimate, true);
+    let mut bridge = FakeBridge::default();
+    let (tracker, hmd) = body(0.0);
+    pipeline.observe_vr_references(vr(0, hmd));
+    let (invalid, _) = send(
+        &mut pipeline,
+        &mut bridge,
+        0,
+        event('A', 0, 4, tracker),
+        true,
+    );
+    assert_eq!(invalid.state, TrackingState::Invalid);
+    let (tracked, _) = send(
+        &mut pipeline,
+        &mut bridge,
+        10_000,
+        event('A', 1, 2, tracker),
+        true,
+    );
+    let mut moved = tracker;
+    moved.position.x += 2.0;
+    for (i, status) in [4, 3].into_iter().enumerate() {
+        let (held, _) = send(
+            &mut pipeline,
+            &mut bridge,
+            20_000 + i as u64 * 10_000,
+            event('A', i as u8 + 2, status, moved),
+            true,
+        );
+        assert_eq!(held.state, TrackingState::RotationOnly);
+        assert_eq!(held.position, tracked.position);
+        assert_eq!(held.velocity, [0.0; 3]);
     }
 }
