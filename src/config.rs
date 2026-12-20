@@ -81,11 +81,47 @@ pub enum EstimateReport {
     Tracked,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimateMethod {
+    #[default]
+    Joint,
+    Ridge,
+}
+
+impl From<EstimateMethod> for openut_space::estimate::Method {
+    fn from(method: EstimateMethod) -> Self {
+        match method {
+            EstimateMethod::Joint => Self::Joint,
+            EstimateMethod::Ridge => Self::Ridge,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimateGate {
+    #[default]
+    Score,
+    Turn,
+}
+
+impl From<EstimateGate> for openut_space::estimate::Gate {
+    fn from(gate: EstimateGate) -> Self {
+        match gate {
+            EstimateGate::Score => Self::Score,
+            EstimateGate::Turn => Self::Turn,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EstimateSettings {
     pub mode: EstimateMode,
     pub report: EstimateReport,
     pub runaway: bool,
+    pub method: EstimateMethod,
+    pub gate: EstimateGate,
 }
 
 impl Default for EstimateSettings {
@@ -94,6 +130,8 @@ impl Default for EstimateSettings {
             mode: EstimateMode::Estimate,
             report: EstimateReport::Tracked,
             runaway: false,
+            method: EstimateMethod::Joint,
+            gate: EstimateGate::Score,
         }
     }
 }
@@ -197,7 +235,7 @@ impl ConfigWarning {
                 "record.motion は true または false にしてください。false を使います。"
             }
             Self::Estimate => {
-                "estimate.mode は 'hold' か 'estimate'、report は 'rotation_only' か 'tracked'、runaway は true または false にしてください。不正な項目には既定値を使います。"
+                "estimate.mode は 'hold' か 'estimate'、report は 'rotation_only' か 'tracked'、runaway は true または false、method は 'joint' か 'ridge'、gate は 'score' か 'turn' にしてください。不正な項目には既定値を使います。"
             }
             Self::AxisMap => {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
@@ -285,6 +323,8 @@ struct EstimateFile {
     mode: Option<Value>,
     report: Option<Value>,
     runaway: Option<Value>,
+    method: Option<Value>,
+    gate: Option<Value>,
 }
 
 impl EstimateFile {
@@ -308,14 +348,36 @@ impl EstimateFile {
                 _ => None,
             });
         let runaway = self.runaway.as_ref().and_then(Value::as_bool);
+        let method = self
+            .method
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(|value| match value {
+                "joint" => Some(EstimateMethod::Joint),
+                "ridge" => Some(EstimateMethod::Ridge),
+                _ => None,
+            });
+        let gate = self
+            .gate
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(|value| match value {
+                "score" => Some(EstimateGate::Score),
+                "turn" => Some(EstimateGate::Turn),
+                _ => None,
+            });
         let invalid = (self.mode.is_some() && mode.is_none())
             || (self.report.is_some() && report.is_none())
-            || (self.runaway.is_some() && runaway.is_none());
+            || (self.runaway.is_some() && runaway.is_none())
+            || (self.method.is_some() && method.is_none())
+            || (self.gate.is_some() && gate.is_none());
         (
             EstimateSettings {
                 mode: mode.unwrap_or(EstimateSettings::default().mode),
                 report: report.unwrap_or(EstimateSettings::default().report),
                 runaway: runaway.unwrap_or_default(),
+                method: method.unwrap_or_default(),
+                gate: gate.unwrap_or_default(),
             },
             invalid.then_some(ConfigWarning::Estimate),
         )

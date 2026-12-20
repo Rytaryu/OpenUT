@@ -29,6 +29,7 @@ fn settings(report: EstimateReport) -> EstimateSettings {
         mode: EstimateMode::Estimate,
         report,
         runaway: false,
+        ..EstimateSettings::default()
     }
 }
 

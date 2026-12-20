@@ -86,6 +86,8 @@ mod tests {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
         for original in [
+            "[estimate]\nmode='hold'\nmethod='ridge' # experiment\ngate='turn'\n",
+            "estimate = { mode='hold', method='ridge', gate='turn' }\n",
             "# heading\n[record]\nmotion=true\n[estimate]\nreport='tracked'\nmode = 'hold' # keep\nrunaway=true\n[unknown]\nz=3\na=[1,2]\n",
             "[\"estimate\"] # keep\n'モード'='private'\n'mode' = 'hold'\nreport='tracked'\n",
             "estimate.mode='hold'\nestimate.report='tracked'\n[record]\nmotion=true\n",
@@ -126,6 +128,7 @@ mod tests {
             "",
             "# only a comment",
             "[record]\nmotion=true\n",
+            "[estimate]\nmethod='ridge'\ngate='turn'\n",
             "[estimate]\nreport='tracked'\nrunaway=true\n[record]\nmotion=true\n",
             "['estimate'] # comment without a final newline",
             "[estimate]\r\nreport='tracked'\r\n[record]\r\nmotion=true\r\n",
@@ -217,6 +220,93 @@ mod tests {
             RunConfig::read(Some(&path)).0.estimate.mode,
             EstimateMode::Hold
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+    use crate::config::{ConfigWarning, EstimateGate, EstimateMethod};
+
+    #[test]
+    fn experimental_method_and_gate_parse_independently_with_one_private_warning() {
+        for (method, expected_method) in [
+            ("joint", EstimateMethod::Joint),
+            ("ridge", EstimateMethod::Ridge),
+        ] {
+            for (gate, expected_gate) in
+                [("score", EstimateGate::Score), ("turn", EstimateGate::Turn)]
+            {
+                let (config, warning) = RunConfig::parse_with_warning(&format!(
+                    "[estimate]\nmethod='{method}'\ngate='{gate}'"
+                ))
+                .unwrap();
+                assert_eq!(config.estimate.method, expected_method);
+                assert_eq!(config.estimate.gate, expected_gate);
+                assert_eq!(warning, None);
+            }
+        }
+        for invalid in ["'private-invalid-value'", "1", "true", "[]", "{}", "1.5"] {
+            for name in ["method", "gate"] {
+                let valid = if name == "method" {
+                    "gate='turn'"
+                } else {
+                    "method='ridge'"
+                };
+                let (config, warning) = RunConfig::parse_with_warning(&format!("[bridge]\nport=12345\n[estimate]\nmode='hold'\nreport='rotation_only'\nrunaway=true\n{valid}\n{name}={invalid}")).unwrap();
+                assert_eq!(config.port, 12345);
+                assert_eq!(config.estimate.mode, EstimateMode::Hold);
+                assert!(config.estimate.runaway);
+                assert_eq!(
+                    config.estimate.method,
+                    if name == "method" {
+                        EstimateMethod::Joint
+                    } else {
+                        EstimateMethod::Ridge
+                    }
+                );
+                assert_eq!(
+                    config.estimate.gate,
+                    if name == "gate" {
+                        EstimateGate::Score
+                    } else {
+                        EstimateGate::Turn
+                    }
+                );
+                assert_eq!(warning, Some(ConfigWarning::Estimate));
+                assert!(!warning.unwrap().message().contains("private-invalid-value"));
+            }
+        }
+        let (config, warning) =
+            RunConfig::parse_with_warning("[estimate]\nmethod='bad'\ngate='bad'").unwrap();
+        assert_eq!(config.estimate, crate::config::EstimateSettings::default());
+        assert_eq!(warning, Some(ConfigWarning::Estimate));
+    }
+
+    #[test]
+    fn switching_mode_preserves_method_gate_comments_and_experimental_values() -> io::Result<()> {
+        let directory = crate::paths::TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        let original =
+            "# experiment\n[estimate]\nmethod='ridge' # retained\ngate='turn'\nreport='tracked'\n";
+        fs::write(&path, original)?;
+        for mode in [
+            EstimateMode::Hold,
+            EstimateMode::Estimate,
+            EstimateMode::Hold,
+        ] {
+            RunConfig::save_estimate_mode(&path, mode)?;
+            let (config, warning) = RunConfig::read(Some(&path));
+            assert_eq!(warning, None);
+            assert_eq!(config.estimate.mode, mode);
+            assert_eq!(config.estimate.method, EstimateMethod::Ridge);
+            assert_eq!(config.estimate.gate, EstimateGate::Turn);
+            assert!(
+                fs::read_to_string(&path)?
+                    .contains("method='ridge' # retained\ngate='turn'\nreport='tracked'")
+            );
+        }
         Ok(())
     }
 }

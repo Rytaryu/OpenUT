@@ -36,6 +36,8 @@ pub use feature_scope::{
     FeatureSet, SelectedFeatures, enabled_features, operation_scope, prepare_options,
 };
 mod estimate;
+#[cfg(test)]
+mod estimate_config_tests;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod motion;
@@ -652,6 +654,8 @@ mod windows {
                             estimate_mode: config.estimate.mode,
                             estimate_report: config.estimate.report,
                             estimate_runaway: config.estimate.runaway,
+                            estimate_method: config.estimate.method,
+                            estimate_gate: config.estimate.gate,
                         };
                         match super::motion::MotionRecording::open(
                             &local,
@@ -2330,16 +2334,7 @@ mod windows {
                     pipeline_stats.identify_wait_poses, pipeline_stats.departing_poses,
                 );
                 if let Some(estimate) = pipeline.estimate_counts() {
-                    let _ = write!(
-                        line,
-                        " / 推定開始 {} 回、固定 {} 回、走り出し {} 回、復帰補間 {} 回、学習リセット {:?}、利用可能な組 {} 個",
-                        estimate.starts,
-                        estimate.holds,
-                        estimate.runaways,
-                        estimate.recoveries,
-                        estimate.resets,
-                        estimate.ready_pairs
-                    );
+                    let _ = write!(line, " / {estimate}");
                 }
                 for tracker in trackers {
                     let _ = write!(line, " / 受信状況　{tracker}");

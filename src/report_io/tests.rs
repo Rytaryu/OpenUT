@@ -58,6 +58,8 @@ fn report_zip_excludes_motion_record_names_and_synthetic_room_coordinates() -> i
                 estimate_mode: crate::config::EstimateMode::Hold,
                 estimate_report: crate::config::EstimateReport::RotationOnly,
                 estimate_runaway: false,
+                estimate_method: crate::config::EstimateMethod::Joint,
+                estimate_gate: crate::config::EstimateGate::Score,
             },
         )),
         Row::Pose(Pose {

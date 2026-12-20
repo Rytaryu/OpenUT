@@ -21,6 +21,8 @@ fn settings() -> Settings {
         estimate_mode: crate::config::EstimateMode::Hold,
         estimate_report: crate::config::EstimateReport::RotationOnly,
         estimate_runaway: false,
+        estimate_method: crate::config::EstimateMethod::Joint,
+        estimate_gate: crate::config::EstimateGate::Score,
     }
 }
 fn at(mono_us: u64) -> Stamp {

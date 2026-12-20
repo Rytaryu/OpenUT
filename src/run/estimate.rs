@@ -1,6 +1,7 @@
 //! Runtime adapter for the pure estimator; preparation and learning are separated.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 
 use openut_bridge::{Pose as BridgePose, TrackingState};
 use openut_space::estimate::{
@@ -35,6 +36,39 @@ pub struct Counts {
     pub recoveries: u64,
     pub resets: BTreeMap<&'static str, u64>,
     pub ready_pairs: u64,
+    pub ready_ridge_trackers: u64,
+    pub ridge_starts: u64,
+    pub ridge_switches: u64,
+    pub still_holds: u64,
+    pub still_resumes: u64,
+    pub ood_holds: u64,
+    pub reference_guard_jump: u64,
+    pub reference_guard_hmd: u64,
+    pub ignored_ridge_references: u64,
+}
+
+impl fmt::Display for Counts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "推定開始 {} 回、固定 {} 回、走り出し {} 回、復帰補間 {} 回、学習リセット {:?}、利用可能な組 {} 個 / リッジ準備完了 {} 台、リッジ回帰での推定開始 {} 回、組み合わせ変更 {} 回、静止による固定 {} 回、静止による固定からの推定開始 {} 回、学習範囲外による固定 {} 回、参照の急な移動による除外 {} 回、HMDからの距離による除外 {} 回、参照の枠の超過 {} 件",
+            self.starts,
+            self.holds,
+            self.runaways,
+            self.recoveries,
+            self.resets,
+            self.ready_pairs,
+            self.ready_ridge_trackers,
+            self.ridge_starts,
+            self.ridge_switches,
+            self.still_holds,
+            self.still_resumes,
+            self.ood_holds,
+            self.reference_guard_jump,
+            self.reference_guard_hmd,
+            self.ignored_ridge_references
+        )
+    }
 }
 
 pub(super) struct RuntimeEstimate {
@@ -46,6 +80,7 @@ pub(super) struct RuntimeEstimate {
     pending: Option<(TrackerSample, Vec<Reference>, Phase)>,
     events: Vec<Event>,
     counts: Counts,
+    still_holding: BTreeSet<u32>,
     #[cfg(test)]
     pub(super) learn_probe: Option<Box<dyn FnMut() + Send>>,
 }
@@ -55,6 +90,8 @@ impl RuntimeEstimate {
         let mut engine = Estimator::default();
         engine.set_report_tracked(settings.report == EstimateReport::Tracked);
         engine.set_runaway(settings.runaway);
+        engine.set_method(settings.method.into());
+        engine.set_gate(settings.gate.into());
         Self {
             engine,
             references: BTreeMap::new(),
@@ -64,6 +101,7 @@ impl RuntimeEstimate {
             pending: None,
             events: Vec::new(),
             counts: Counts::default(),
+            still_holding: BTreeSet::new(),
             #[cfg(test)]
             learn_probe: None,
         }
@@ -71,6 +109,36 @@ impl RuntimeEstimate {
 
     fn events(&mut self, events: Vec<Event>) {
         for event in &events {
+            match event.kind {
+                EventKind::Hold => {
+                    if event.reason == Some(Reason::Still) {
+                        self.counts.still_holds = self.counts.still_holds.saturating_add(1);
+                        self.still_holding.insert(event.dev);
+                    } else {
+                        self.still_holding.remove(&event.dev);
+                    }
+                    if event.reason == Some(Reason::Ood) {
+                        self.counts.ood_holds = self.counts.ood_holds.saturating_add(1);
+                    }
+                }
+                EventKind::Start | EventKind::Resume | EventKind::Switch => {
+                    if self.still_holding.remove(&event.dev) {
+                        self.counts.still_resumes = self.counts.still_resumes.saturating_add(1);
+                    }
+                    if event.reference == Some(ReferenceId::Ridge) {
+                        if event.kind == EventKind::Switch {
+                            self.counts.ridge_switches =
+                                self.counts.ridge_switches.saturating_add(1);
+                        } else {
+                            self.counts.ridge_starts = self.counts.ridge_starts.saturating_add(1);
+                        }
+                    }
+                }
+                EventKind::Reset | EventKind::Recover | EventKind::Tracked => {
+                    self.still_holding.remove(&event.dev);
+                }
+                _ => {}
+            }
             match event.kind {
                 EventKind::Start => self.counts.starts = self.counts.starts.saturating_add(1),
                 EventKind::Hold => self.counts.holds = self.counts.holds.saturating_add(1),
@@ -383,6 +451,27 @@ impl RuntimeEstimate {
                     .is_some_and(|pair| pair.ready)
             })
             .count() as u64;
+        counts.ready_ridge_trackers = self
+            .trackers
+            .keys()
+            .filter(|&&dev| {
+                self.engine.ridge_status(dev).is_some_and(|ridge| {
+                    self.engine
+                        .diagnostics(dev)
+                        .and_then(|status| status.ridge_available_mask)
+                        .is_some_and(|mask| {
+                            ridge
+                                .subsets
+                                .iter()
+                                .any(|subset| subset.mask == mask && subset.ready)
+                        })
+                })
+            })
+            .count() as u64;
+        let statistics = self.engine.statistics();
+        counts.reference_guard_jump = statistics.reference_guard_jump;
+        counts.reference_guard_hmd = statistics.reference_guard_hmd;
+        counts.ignored_ridge_references = statistics.ignored_ridge_references;
         counts
     }
 }
@@ -692,5 +781,120 @@ mod roster_tests {
                 .x,
             f64::from(0.3_f32)
         );
+    }
+}
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+    use crate::config::{EstimateGate, EstimateMethod};
+    use crate::motion_record::VrDevice;
+
+    fn reference(t: u64) -> Vr {
+        Vr {
+            t,
+            dev: vec![
+                VrDevice::new(0, DeviceClass::Hmd, None, true, true, 200)
+                    .with_pose([0.0, 1.7, 0.0], [1.0, 0.0, 0.0, 0.0]),
+            ],
+        }
+    }
+    fn sample() -> BridgePose {
+        BridgePose {
+            device: 0,
+            state: TrackingState::Tracked,
+            age_us: 0,
+            position: [0.2, 1.0, 0.0],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+        }
+    }
+
+    #[test]
+    fn all_configured_method_and_gate_pairs_reach_the_pure_estimator() {
+        for method in [EstimateMethod::Joint, EstimateMethod::Ridge] {
+            for gate in [EstimateGate::Score, EstimateGate::Turn] {
+                let mut runtime = RuntimeEstimate::new(EstimateSettings {
+                    method,
+                    gate,
+                    ..EstimateSettings::default()
+                });
+                runtime.calibrated(true, 0);
+                for tick in 0..1_200 {
+                    let at = tick * 100_000;
+                    runtime.reference_snapshot(reference(at));
+                    runtime.prepare(at, 2, &mut sample());
+                    runtime.learn_after_send();
+                }
+                assert!(runtime.counts().ready_pairs > 0);
+                assert_eq!(
+                    runtime.engine.ridge_status(0).is_some(),
+                    method == EstimateMethod::Ridge
+                );
+                assert_eq!(
+                    runtime.counts().ready_ridge_trackers,
+                    u64::from(method == EstimateMethod::Ridge)
+                );
+                runtime.take_events();
+                runtime.reference_snapshot(reference(120_000_000));
+                runtime.prepare(120_000_000, 4, &mut sample());
+                let events = runtime.take_events();
+                assert_eq!(
+                    events
+                        .iter()
+                        .any(|event| event.reason.as_deref() == Some("still")),
+                    gate == EstimateGate::Turn
+                );
+                if gate == EstimateGate::Turn {
+                    assert_eq!(runtime.counts().still_holds, 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ridge_counters_follow_transitions_and_only_format_aggregate_values() {
+        let mut runtime = RuntimeEstimate::new(EstimateSettings::default());
+        let make = |kind, reason, reference| Event {
+            at_us: 1,
+            dev: 7,
+            kind,
+            reason,
+            reference,
+            score_mm: Some(123),
+            offset_mm: 1_234_567,
+        };
+        runtime.events(vec![
+            make(EventKind::Hold, Some(Reason::Still), None),
+            make(EventKind::Resume, None, Some(ReferenceId::Ridge)),
+            make(EventKind::Switch, None, Some(ReferenceId::Ridge)),
+            make(EventKind::Hold, Some(Reason::Ood), Some(ReferenceId::Ridge)),
+            make(EventKind::Resume, None, Some(ReferenceId::Ridge)),
+        ]);
+        let counts = runtime.counts();
+        assert_eq!(counts.still_holds, 1);
+        assert_eq!(counts.still_resumes, 1);
+        assert_eq!(counts.ridge_starts, 2);
+        assert_eq!(counts.ridge_switches, 1);
+        assert_eq!(counts.ood_holds, 1);
+        let line = counts.to_string();
+        for expected in [
+            "リッジ準備完了 0 台",
+            "リッジ回帰での推定開始 2 回",
+            "組み合わせ変更 1 回",
+            "静止による固定 1 回",
+            "静止による固定からの推定開始 1 回",
+            "学習範囲外による固定 1 回",
+            "参照の急な移動による除外 0 回",
+            "HMDからの距離による除外 0 回",
+            "参照の枠の超過 0 件",
+        ] {
+            assert!(line.contains(expected), "{line}");
+        }
+        assert!(!line.contains("1234567"));
+        assert!(!line.contains("tracker:7"));
+        assert!(!line.contains("position"));
+        assert!(!line.contains("rotation"));
     }
 }

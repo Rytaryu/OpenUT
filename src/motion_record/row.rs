@@ -78,6 +78,8 @@ const SETTINGS: &[&str] = &[
     "estimate_mode",
     "estimate_report",
     "estimate_runaway",
+    "estimate_method",
+    "estimate_gate",
 ];
 const VR_DEVICE: &[&str] = &["i", "c", "hand", "on", "ok", "r", "p", "q", "worn"];
 
@@ -250,5 +252,80 @@ mod setting_tests {
             crate::config::EstimateSettings::default().mode,
             EstimateMode::Estimate
         );
+    }
+}
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+    use crate::config::{EstimateGate, EstimateMethod};
+    use crate::motion_record::{Header, Settings};
+
+    #[test]
+    fn experimental_header_and_events_round_trip_through_the_mr1_reader() {
+        let settings = Settings {
+            send_velocity: true,
+            angular_velocity: crate::motion_record::AngularVelocity::Local,
+            extra_prediction_ms: 0,
+            stop_horizon_ms: 0,
+            estimate_mode: crate::config::EstimateMode::Estimate,
+            estimate_report: crate::config::EstimateReport::Tracked,
+            estimate_runaway: false,
+            estimate_method: EstimateMethod::Ridge,
+            estimate_gate: EstimateGate::Turn,
+        };
+        let header = Row::Header(Header::new(
+            "test",
+            "synthetic-session".into(),
+            0,
+            None,
+            settings,
+        ));
+        let line = serde_json::to_vec(&header).unwrap();
+        let parsed = parse_line(&line).unwrap();
+        assert_eq!(parsed.row, Some(header));
+        assert_eq!(parsed.unknown_fields, 0);
+        let value: Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(value["settings"]["estimate_method"], "ridge");
+        assert_eq!(value["settings"]["estimate_gate"], "turn");
+        for reason in [
+            None,
+            Some(openut_space::estimate::Reason::Still),
+            Some(openut_space::estimate::Reason::Ood),
+        ] {
+            let row = Row::Est(
+                openut_space::estimate::Event {
+                    at_us: 10,
+                    dev: 0,
+                    kind: openut_space::estimate::EventKind::Hold,
+                    reference: Some(openut_space::estimate::ReferenceId::Ridge),
+                    score_mm: Some(12),
+                    offset_mm: 3,
+                    reason,
+                }
+                .into(),
+            );
+            let bytes = serde_json::to_vec(&row).unwrap();
+            assert_eq!(parse_line(&bytes).unwrap().row, Some(row.clone()));
+            let mut recording = line.clone();
+            recording.push(b'\n');
+            recording.extend_from_slice(&bytes);
+            recording.push(b'\n');
+            let mut reader =
+                crate::motion_record::Reader::from_reader(std::io::Cursor::new(recording)).unwrap();
+            assert!(matches!(
+                reader.next().unwrap().unwrap().row,
+                Row::Header(_)
+            ));
+            assert_eq!(reader.next().unwrap().unwrap().row, row);
+            assert_eq!(reader.stats().unknown_fields, 0);
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["ref"], "ridge");
+            assert!(value.get("position").is_none());
+            assert!(value.get("rotation").is_none());
+        }
+        let historical: Settings = serde_json::from_str(r#"{"send_velocity":false,"angular_velocity":"off","extra_prediction_ms":0,"stop_horizon_ms":0}"#).unwrap();
+        assert_eq!(historical.estimate_method, EstimateMethod::Joint);
+        assert_eq!(historical.estimate_gate, EstimateGate::Score);
     }
 }
