@@ -2,6 +2,98 @@ use super::*;
 use openut_space::estimate::{Event, Params};
 
 #[test]
+fn together_hides_openut_inputs_and_boundary_references_before_the_target_row() {
+    use crate::motion_record::{BodyOrigin, Calibration, Pose, Space};
+    let transform = Space {
+        t: 0,
+        cause: SpaceCause::Start,
+        axis_map: "+x+y+z".to_owned(),
+        calibration: Some(Calibration {
+            yaw_rad: 0.0,
+            translation: [0.0; 3],
+            scale: 1.0,
+        }),
+        body_rotation: "+x+y+z".to_owned(),
+        body_origin: BodyOrigin::Dongle,
+        origin_offset: [0.0; 3],
+    };
+    let pose = |dev, t| Pose {
+        t,
+        slot: 'A',
+        dev: Some(dev),
+        seq: 0,
+        st: 2,
+        fl: 0,
+        p: Some([0.1, 0.8, 0.0]),
+        q: Some([1.0, 0.0, 0.0, 0.0]),
+        v: Some([1.0, 0.0, 0.0]),
+        w: Some([0.0; 3]),
+        tt: 0,
+        out: None,
+    };
+    let mut context = Context {
+        send_velocity: true,
+        ..Context::default()
+    };
+    let mut trained = Estimator::default();
+    trained.set_calibrated(true, 0);
+    for dev in [1, 2] {
+        let value = context
+            .convert(&pose(dev, 0), Some(&transform), false)
+            .unwrap();
+        let output = trained.step(value.sample, &[]);
+        context.remember(Key('A', dev), value.sample, &output);
+    }
+    // Device 2's tracked row at the exact boundary is processed before device
+    // 1 opens its interval. Its just-updated reference must still disappear.
+    let boundary = pose(2, 100_000);
+    let value = context.convert(&boundary, Some(&transform), false).unwrap();
+    let output = trained.step(value.sample, &context.refs());
+    context.remember(Key('A', 2), value.sample, &output);
+    for id in [ReferenceId::Hmd, ReferenceId::Left, ReferenceId::Vr(7)] {
+        context.references.insert(
+            id,
+            Reference {
+                id,
+                at_us: boundary.t,
+                position: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                valid: true,
+                worn: None,
+            },
+        );
+    }
+    assert!(context.references[&ReferenceId::Tracker(2)].valid);
+    let mut source = context.fork(true);
+    let mut fork = trained.clone();
+    let mut inputs = Vec::new();
+    for dev in [1, 2] {
+        let value = source
+            .convert(&pose(dev, boundary.t), Some(&transform), true)
+            .unwrap();
+        let refs = source.refs();
+        inputs.push((value.sample, refs.clone()));
+        let result = fork.step(value.sample, &refs);
+        source.remember(Key('A', dev), value.sample, &result);
+    }
+    for (input, refs) in inputs {
+        assert_eq!(input.status, 4);
+        assert_eq!(input.state, 1);
+        assert_eq!(input.velocity, Vec3::ZERO);
+        assert!(
+            refs.iter()
+                .filter(|r| matches!(r.id, ReferenceId::Tracker(_)))
+                .all(|r| !r.valid)
+        );
+        assert!(
+            refs.iter()
+                .filter(|r| !matches!(r.id, ReferenceId::Tracker(_)))
+                .all(|r| r.valid)
+        );
+    }
+}
+
+#[test]
 fn role_swap_replaces_replay_references_before_removing_obsolete_owners() {
     use crate::motion_record::{Vr, VrDevice};
     let controller = |i, hand, x| {

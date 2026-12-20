@@ -20,6 +20,17 @@ pub struct Statistics {
     pub backwards: u64,
     pub clamped: u64,
     pub guarded_references: u64,
+    pub reference_guard_jump: u64,
+    pub reference_guard_hmd: u64,
+    pub ignored_ridge_references: u64,
+}
+
+/// Coordinate-free state from the most recently prepared/learned sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    pub ridge_active_mask: Option<u8>,
+    pub ridge_available_mask: Option<u8>,
+    pub turned: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +109,7 @@ struct Tracker {
     ridge: Option<Ridge>,
     ridge_active: Option<FrozenRidge>,
     ridge_ever_used: bool,
+    ridge_available_mask: Option<u8>,
     loss_rotation: Option<Quat>,
     turned: bool,
     hold_reason: Option<Reason>,
@@ -122,6 +134,7 @@ impl Default for Tracker {
             ridge: None,
             ridge_active: None,
             ridge_ever_used: false,
+            ridge_available_mask: None,
             loss_rotation: None,
             turned: false,
             hold_reason: None,
@@ -177,6 +190,7 @@ impl Estimator {
             for tracker in self.trackers.values_mut() {
                 tracker.ridge = None;
                 tracker.ridge_active = None;
+                tracker.ridge_available_mask = None;
             }
         }
     }
@@ -191,6 +205,18 @@ impl Estimator {
                 .as_ref()?
                 .status(&self.params),
         )
+    }
+
+    pub fn diagnostics(&self, dev: u32) -> Option<Diagnostics> {
+        let tracker = self.trackers.get(&dev)?;
+        Some(Diagnostics {
+            ridge_active_mask: tracker
+                .ridge_active
+                .as_ref()
+                .map(|active| active.model.mask),
+            ridge_available_mask: tracker.ridge_available_mask,
+            turned: tracker.turned,
+        })
     }
 
     /// Changes calibration availability and discards all dependent learning.
@@ -343,6 +369,7 @@ impl Estimator {
         let ridge_refs = guarded(&refs, &self.guards, sample.at_us);
         let t = self.trackers.entry(sample.dev).or_default();
         t.pending = None;
+        t.ridge_available_mask = None;
         if t.last_at.is_some_and(|last| sample.at_us < last) {
             self.statistics.backwards = self.statistics.backwards.saturating_add(1);
             interrupt_runaway(t);
@@ -395,12 +422,18 @@ impl Estimator {
             t.turned = dot <= (self.params.turn_deg.to_radians() * 0.5).cos() + 4.0 * f64::EPSILON;
         }
         let frame = if self.method == Method::Ridge && self.calibrated {
-            t.ridge
-                .get_or_insert_with(Ridge::new)
-                .frame(&sample, &ridge_refs, &self.params)
+            let ridge = t.ridge.get_or_insert_with(Ridge::new);
+            let before = ridge.ignored_references();
+            let frame = ridge.frame(&sample, &ridge_refs, &self.params);
+            self.statistics.ignored_ridge_references = self
+                .statistics
+                .ignored_ridge_references
+                .saturating_add(ridge.ignored_references().saturating_sub(before));
+            frame
         } else {
             None
         };
+        t.ridge_available_mask = frame.as_ref().map(|frame| frame.mask);
         let dt = t
             .last_at
             .map_or(0.0, |last| seconds(sample.at_us.saturating_sub(last)));
@@ -691,8 +724,16 @@ impl Estimator {
         };
         if pending.sample == sample && pending.referenceable && self.method == Method::Ridge {
             let guard = self.guards.entry(sample.dev).or_default();
-            let excluded = guard.observe(&sample, refs.get(&ReferenceId::Hmd), &self.params);
-            if excluded {
+            let (jump, far) = guard.observe(&sample, refs.get(&ReferenceId::Hmd), &self.params);
+            self.statistics.reference_guard_jump = self
+                .statistics
+                .reference_guard_jump
+                .saturating_add(u64::from(jump));
+            self.statistics.reference_guard_hmd = self
+                .statistics
+                .reference_guard_hmd
+                .saturating_add(u64::from(far));
+            if jump || far {
                 self.statistics.guarded_references =
                     self.statistics.guarded_references.saturating_add(1);
             }
@@ -745,7 +786,14 @@ impl Estimator {
         }
         if let Some(ridge) = &mut t.ridge {
             let ridge_refs = guarded(&refs, &self.guards, sample.at_us);
-            if let Some(frame) = ridge.frame(&normalized, &ridge_refs, &self.params) {
+            let before = ridge.ignored_references();
+            let frame = ridge.frame(&normalized, &ridge_refs, &self.params);
+            self.statistics.ignored_ridge_references = self
+                .statistics
+                .ignored_ridge_references
+                .saturating_add(ridge.ignored_references().saturating_sub(before));
+            t.ridge_available_mask = frame.as_ref().map(|frame| frame.mask);
+            if let Some(frame) = frame {
                 if ridge.observe(
                     &frame,
                     &normalized,
@@ -823,7 +871,7 @@ impl ReferenceGuard {
         sample: &TrackerSample,
         hmd: Option<&Reference>,
         params: &Params,
-    ) -> bool {
+    ) -> (bool, bool) {
         let bucket = (seconds(sample.at_us) * params.sample_hz).floor() as u64;
         let far =
             hmd.is_some_and(|hmd| (sample.position - hmd.position).norm() > params.ref_guard_hmd_m);
@@ -843,10 +891,8 @@ impl ReferenceGuard {
             self.excluded_until = sample
                 .at_us
                 .saturating_add((params.ref_guard_s * 1_000_000.0) as u64);
-            true
-        } else {
-            false
         }
+        (jump, far)
     }
 }
 fn guarded(
@@ -902,6 +948,7 @@ fn reset(t: &mut Tracker, dev: u32, reason: Reason, at_us: u64) -> Event {
     t.ridge = None;
     t.ridge_active = None;
     t.ridge_ever_used = false;
+    t.ridge_available_mask = None;
     t.loss_rotation = None;
     t.turned = false;
     t.hold_reason = None;

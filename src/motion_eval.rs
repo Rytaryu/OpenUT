@@ -1,5 +1,6 @@
 //! Coordinate-free, deterministic offline evaluation of motion recordings.
 
+mod comparison;
 mod replay;
 mod report;
 mod select;
@@ -9,15 +10,26 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 
-use openut_space::estimate::Params;
+use openut_space::estimate::{Gate, Method, Params};
 
 pub use report::Report;
 pub use select::{GridWindow, Rejected, select_windows};
 
-pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]...";
-pub const HELP: &str = "動きの記録を再生し、喪失中の位置推定と位置の固定を比較します。座標は出力せず、入力を書き換えません。PATHにはJSONL、gzipで圧縮した記録、またはセッションのフォルダーを指定します。複数のPATHは別々の記録として再生します。\n--json で集計結果をJSONで出力します。\n--set NAME=VALUE で推定の仮の値を変更します。";
+pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv]";
+pub const HELP: &str = "動きの記録を再生し、喪失中の位置推定と位置の固定を比較します。座標は出力せず、入力を書き換えません。PATHにはJSONL、gzipで圧縮した記録、またはセッションのフォルダーを指定します。複数のPATHは別々の記録として再生します。\n--json で集計結果をJSONで出力します。\n--set NAME=VALUE ですべての方式に共通の仮の値を指定します。\n--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]... で比較する方式を指定します。繰り返して指定できます。先頭の NAME には英数字と _ を使い、方式ごとに別の名前を付けます。METHOD は joint または ridge、gate は score または turn です。--variant 内の値を --set より優先します。\n--intervals で集計表の代わりに区間ごとの JSON Lines を出力します。\n--together で他の OpenUT トラッカーも同時に隠した評価を追加します。\n--cv で夜ごとの交差検証を行います。1つの PATH を1夜として扱います。PATH が3つ以上、--variant が2つ以上必要です。";
 const READ_ERROR: &str = "動きの記録を読めませんでした。";
 const WRITE_ERROR: &str = "評価結果を表示できませんでした。";
+const VARIANT_ERROR: &str = "比較する方式の名前、方式、設定値を確認できませんでした。openut motion eval --help で指定方法を確認してください。";
+
+#[derive(Clone, Debug)]
+pub struct Variant {
+    pub name: String,
+    pub method: Method,
+    pub gate: Gate,
+    pub params: Params,
+    pub runaway: bool,
+    pub overrides: BTreeMap<String, String>,
+}
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -26,6 +38,72 @@ pub struct Options {
     pub params: Params,
     pub runaway: bool,
     pub overrides: BTreeMap<String, String>,
+    pub variants: Vec<Variant>,
+    pub intervals: bool,
+    pub together: bool,
+    pub cv: bool,
+}
+
+impl Options {
+    fn comparison(&self) -> bool {
+        !self.variants.is_empty() || self.intervals || self.together || self.cv
+    }
+
+    fn default_variant(&self) -> Variant {
+        Variant {
+            name: "joint".to_owned(),
+            method: Method::Joint,
+            gate: Gate::Score,
+            params: self.params.clone(),
+            runaway: self.runaway,
+            overrides: self.overrides.clone(),
+        }
+    }
+}
+
+fn parse_variant(value: &str, options: &Options) -> Result<Variant, String> {
+    let error = || VARIANT_ERROR.to_owned();
+    let mut fields = value.split(',');
+    let (name, method) = fields
+        .next()
+        .and_then(|v| v.split_once('='))
+        .ok_or_else(error)?;
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return Err(error());
+    }
+    let mut variant = options.default_variant();
+    variant.name = name.to_owned();
+    variant.method = match method {
+        "joint" => Method::Joint,
+        "ridge" => Method::Ridge,
+        _ => return Err(error()),
+    };
+    let mut local = BTreeMap::new();
+    for field in fields {
+        let (name, value) = field.split_once('=').ok_or_else(error)?;
+        if local.insert(name.to_owned(), value.to_owned()).is_some() {
+            return Err(error());
+        }
+        match name {
+            "gate" => {
+                variant.gate = match value {
+                    "score" => Gate::Score,
+                    "turn" => Gate::Turn,
+                    _ => return Err(error()),
+                };
+            }
+            "runaway" => {
+                variant.runaway = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(error()),
+                };
+            }
+            _ => variant.params.set(name, value).map_err(|_| error())?,
+        }
+        variant.overrides.insert(name.to_owned(), value.to_owned());
+    }
+    Ok(variant)
 }
 
 pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
@@ -35,6 +113,10 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
         params: Params::default(),
         runaway: false,
         overrides: BTreeMap::new(),
+        variants: Vec::new(),
+        intervals: false,
+        together: false,
+        cv: false,
     };
     let args: Vec<_> = args.collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -42,6 +124,7 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
     }
     let mut args = args.into_iter();
     let mut operands = false;
+    let mut variants = Vec::new();
     while let Some(arg) = args.next() {
         if operands {
             if arg.is_empty() {
@@ -52,6 +135,15 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
             operands = true;
         } else if arg == "--json" && !options.json {
             options.json = true;
+        } else if arg == "--intervals" && !options.intervals {
+            options.intervals = true;
+        } else if arg == "--together" && !options.together {
+            options.together = true;
+        } else if arg == "--cv" && !options.cv {
+            options.cv = true;
+        } else if arg == "--variant" {
+            let value = args.next().ok_or_else(|| USAGE.to_owned())?;
+            variants.push(value.into_string().map_err(|_| VARIANT_ERROR.to_owned())?);
         } else if arg == "--set" {
             let value = args.next().ok_or_else(|| USAGE.to_owned())?;
             let value = value.to_str().ok_or_else(|| USAGE.to_owned())?;
@@ -81,6 +173,16 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
     if options.paths.is_empty() {
         return Err(USAGE.to_owned());
     }
+    for value in variants {
+        let variant = parse_variant(&value, &options)?;
+        if options.variants.iter().any(|v| v.name == variant.name) {
+            return Err(VARIANT_ERROR.to_owned());
+        }
+        options.variants.push(variant);
+    }
+    if options.cv && (options.paths.len() < 3 || options.variants.len() < 2) {
+        return Err("交差検証には3夜以上の記録と2つ以上の方式が必要です。".to_owned());
+    }
     Ok(Some(options))
 }
 
@@ -100,6 +202,25 @@ pub fn run_with_diagnostics(
     let Some(options) = parse_args(args)? else {
         return writeln!(out, "{USAGE}\n{HELP}").map_err(|_| WRITE_ERROR.to_owned());
     };
+    if options.comparison() {
+        let report = comparison::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
+        if report.skipped.unjoined_segments != 0 {
+            writeln!(
+                diagnostics,
+                "{}",
+                crate::motion_record::ReadError::HeaderMismatch
+            )
+            .map_err(|_| WRITE_ERROR.to_owned())?;
+        }
+        return if options.intervals {
+            comparison::write_intervals(&report, out)
+        } else if options.json {
+            comparison::write_json(&report, out)
+        } else {
+            comparison::write_text(&report, out)
+        }
+        .map_err(|_| WRITE_ERROR.to_owned());
+    }
     let report = evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
     if report.skipped.unjoined_segments != 0 {
         writeln!(

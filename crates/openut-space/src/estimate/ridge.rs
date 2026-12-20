@@ -537,6 +537,9 @@ impl Ridge {
         self.interrupt();
         Some(1 << slot)
     }
+    pub(super) fn ignored_references(&self) -> u64 {
+        self.ignored
+    }
     pub(super) fn status(&self, params: &Params) -> RidgeStatus {
         RidgeStatus {
             slots: self.slots.clone(),

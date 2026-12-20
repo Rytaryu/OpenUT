@@ -11,15 +11,20 @@ use crate::motion_record::{
 };
 use crate::run::pipeline::MAX_VELOCITY_M_S;
 
-use super::Options;
+use super::comparison::{IntervalSample, NightReplay, ReadySample, VariantReplay};
 use super::report::{
     Distribution, Errors, Horizon, ReadCounts, RealLoss, Report, Runaway, ScoreBin, Tracker,
     Tracking,
 };
 use super::select::{GridWindow, Rejected, base, select, spacing_us};
+use super::{Options, Variant};
 
 const SECOND: u64 = 1_000_000;
 const LENGTHS: [u64; 5] = [600_000, 3_000_000, 10_000_000, 30_000_000, 90_000_000];
+
+#[path = "replay_details.rs"]
+mod details;
+use details::{IntervalDetails, Learning};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key(pub char, pub u8);
@@ -178,8 +183,14 @@ impl Context {
         forgotten
     }
 
-    fn before_row(&mut self, row: &Row, estimator: &mut Estimator) {
+    fn before_row(&mut self, row: &Row, estimator: &mut Estimator) -> bool {
+        self.before_row_resets(row, estimator).0
+    }
+
+    fn before_row_resets(&mut self, row: &Row, estimator: &mut Estimator) -> (bool, Vec<u32>) {
         let t = row.t().unwrap_or(0);
+        let mut reset = false;
+        let mut discarded = Vec::new();
         let changed: Vec<_> = match row {
             Row::Vr(vr) => self
                 .vr_indices
@@ -195,11 +206,12 @@ impl Context {
             _ => Vec::new(),
         };
         for id in self.observe_row(row) {
-            if changed.contains(&id) {
-                estimator.forget_reference(id, t);
+            let events = if changed.contains(&id) {
+                estimator.forget_reference(id, t)
             } else {
-                estimator.disconnect_reference(id, t);
-            }
+                estimator.disconnect_reference(id, t)
+            };
+            discarded.extend(events.into_iter().map(|event| event.dev));
         }
         match row {
             Row::Space(space) => {
@@ -210,6 +222,14 @@ impl Context {
                     .previous_space
                     .as_ref()
                     .is_some_and(|last| last != &normalized);
+                reset = changed
+                    || self.previous_space.as_ref().is_some_and(|last| {
+                        last.calibration.is_some() != space.calibration.is_some()
+                    })
+                    || matches!(
+                        space.cause,
+                        SpaceCause::Calibration | SpaceCause::File | SpaceCause::SpaceChange
+                    );
                 estimator.set_calibrated(space.calibration.is_some(), t);
                 if changed
                     || matches!(
@@ -235,9 +255,13 @@ impl Context {
                 ) =>
             {
                 estimator.reset_all(Reason::SpaceChange, t);
+                reset = true;
             }
             _ => {}
         }
+        discarded.sort_unstable();
+        discarded.dedup();
+        (reset, discarded)
     }
 
     pub fn convert(
@@ -339,6 +363,20 @@ impl Context {
         self.references.values().copied().collect()
     }
 
+    fn fork(&self, together: bool) -> Self {
+        let mut fork = self.clone();
+        if together {
+            // All OpenUT references disappear at the selected boundary, even
+            // when their first masked row follows this target's row at t0.
+            for reference in fork.references.values_mut() {
+                if matches!(reference.id, ReferenceId::Tracker(_)) {
+                    reference.valid = false;
+                }
+            }
+        }
+        fork
+    }
+
     fn remember(&mut self, key: Key, sample: TrackerSample, output: &EstimateOutput) {
         self.references.insert(
             ReferenceId::Tracker(key.id()),
@@ -394,6 +432,7 @@ struct Interval {
     clamped: bool,
     switched: bool,
     fixing: bool,
+    details: Option<IntervalDetails>,
 }
 
 impl Interval {
@@ -454,6 +493,20 @@ fn reason_name(reason: Reason) -> &'static str {
         Reason::NotReady => "not_ready",
         Reason::Still => "still",
         Reason::Ood => "ood",
+    }
+}
+
+fn model_sigma(estimator: &Estimator, dev: u32, id: ReferenceId) -> Option<f64> {
+    if id == ReferenceId::Ridge {
+        let mask = estimator.diagnostics(dev)?.ridge_active_mask?;
+        estimator
+            .ridge_status(dev)?
+            .subsets
+            .iter()
+            .find(|s| s.mask == mask)
+            .map(|s| s.sigma_m)
+    } else {
+        estimator.pair_status(dev, id).map(|pair| pair.sigma_m)
     }
 }
 
@@ -557,10 +610,15 @@ impl Artificial {
     }
 }
 
-fn new_estimator(options: &Options) -> Result<Estimator, ReadError> {
+fn new_estimator(options: &Options, variant: Option<&Variant>) -> Result<Estimator, ReadError> {
     let mut estimator =
-        Estimator::new(options.params.clone()).map_err(|_| ReadError::InvalidInput)?;
-    estimator.set_runaway(options.runaway);
+        Estimator::new(variant.map_or_else(|| options.params.clone(), |v| v.params.clone()))
+            .map_err(|_| ReadError::InvalidInput)?;
+    estimator.set_runaway(variant.map_or(options.runaway, |v| v.runaway));
+    if let Some(variant) = variant {
+        estimator.set_method(variant.method);
+        estimator.set_gate(variant.gate);
+    }
     Ok(estimator)
 }
 
@@ -568,6 +626,16 @@ fn artificial(
     path: &Path,
     length: u64,
     options: &Options,
+) -> Result<(BTreeMap<Key, Artificial>, crate::motion_record::ReadStats), ReadError> {
+    artificial_replay(path, length, options, None, false)
+}
+
+fn artificial_replay(
+    path: &Path,
+    length: u64,
+    options: &Options,
+    variant: Option<&Variant>,
+    together: bool,
 ) -> Result<(BTreeMap<Key, Artificial>, crate::motion_record::ReadStats), ReadError> {
     let selected = select(path, length)?;
     let mut windows: BTreeMap<_, VecDeque<_>> = selected
@@ -590,8 +658,9 @@ fn artificial(
         })
         .collect();
     let mut active: BTreeMap<Key, (GridWindow, Interval, Estimator, Context)> = BTreeMap::new();
-    let mut estimator = new_estimator(options)?;
+    let mut estimator = new_estimator(options, variant)?;
     let mut context = Context::default();
+    let mut learning = Learning::default();
     let mut reader = Reader::open(path)?;
     for record in reader.by_ref() {
         let record = match record {
@@ -600,13 +669,17 @@ fn artificial(
             Err(error) => return Err(error),
         };
         let t = record.row.t().unwrap_or(0);
+        learning.origin(record.row.t());
         let completed: Vec<_> = active
             .iter()
             .filter(|(_, (window, _, _, _))| t >= window.end_us)
             .map(|(key, _)| *key)
             .collect();
         for key in completed {
-            if let Some((_, mut interval, _, _)) = active.remove(&key) {
+            if let Some((_, mut interval, fork, _)) = active.remove(&key) {
+                if let Some(details) = &mut interval.details {
+                    details.finish(&fork);
+                }
                 interval.finish(length);
                 result.entry(key).or_default().intervals.push(interval);
             }
@@ -629,10 +702,21 @@ fn artificial(
                     active.insert(
                         key,
                         (
-                            window,
-                            Interval::default(),
+                            window.clone(),
+                            Interval {
+                                details: variant.map(|_| {
+                                    IntervalDetails::new(
+                                        window.start_us,
+                                        length,
+                                        learning.start(key),
+                                        learning.origin_us(),
+                                        estimator.statistics().guarded_references,
+                                    )
+                                }),
+                                ..Interval::default()
+                            },
                             estimator.clone(),
-                            context.clone(),
+                            context.fork(together),
                         ),
                     );
                 }
@@ -640,39 +724,57 @@ fn artificial(
         }
         for (target, (window, interval, fork, source)) in &mut active {
             source.before_row(&record.row, fork);
+            if variant.is_some() {
+                Learning::reconnect(&record.row, fork);
+            }
             if let Row::Pose(pose) = &record.row
                 && let Some(dev) = pose.dev
             {
                 let key = Key(pose.slot, dev);
-                let masked = key == *target;
+                let masked = key == *target || together;
                 if let Some(value) = source.convert(pose, record.space.as_deref(), masked) {
                     let output = fork.step(value.sample, &source.refs());
-                    if masked {
+                    if key == *target {
                         interval.add(
                             &output,
                             &value,
                             pose.t.saturating_sub(window.start_us),
                             fork,
                         );
+                        if let Some(details) = &mut interval.details {
+                            details.add(&output, &value, fork);
+                        }
                     }
                     source.remember(key, value.sample, &output);
                 }
             }
         }
-        context.before_row(&record.row, &mut estimator);
+        let (reset, discarded) = context.before_row_resets(&record.row, &mut estimator);
+        if variant.is_some() {
+            learning.before_row(&record.row, reset, &mut estimator);
+            if !reset {
+                learning.models_discarded(&discarded, t);
+            }
+        }
         if let Row::Pose(pose) = &record.row
             && let Some(dev) = pose.dev
         {
             let key = Key(pose.slot, dev);
             if let Some(value) = context.convert(pose, record.space.as_deref(), false) {
                 let output = estimator.step(value.sample, &context.refs());
+                if variant.is_some() {
+                    learning.reset_events(key, &value.sample, &output);
+                }
                 context.remember(key, value.sample, &output);
             }
         }
     }
     // A valid selected interval is complete at EOF even when the final line is
     // exactly the endpoint and contains no next pose for this particular device.
-    for (key, (_, mut interval, _, _)) in active {
+    for (key, (_, mut interval, fork, _)) in active {
+        if let Some(details) = &mut interval.details {
+            details.finish(&fork);
+        }
         interval.finish(length);
         result.entry(key).or_default().intervals.push(interval);
     }
@@ -887,12 +989,12 @@ impl ActualTracker {
                     if event.kind == EventKind::Start {
                         let threshold = event
                             .reference
-                            .and_then(|id| estimator.pair_status(value.sample.dev, id))
-                            .map_or(estimator.params().start_m, |p| {
+                            .and_then(|id| model_sigma(estimator, value.sample.dev, id))
+                            .map_or(estimator.params().start_m, |sigma_m| {
                                 estimator
                                     .params()
                                     .start_m
-                                    .max(estimator.params().start_sigma * p.sigma_m)
+                                    .max(estimator.params().start_sigma * sigma_m)
                             });
                         loss.runaway |= event.offset_mm as f64 / 1000.0 > threshold;
                     }
@@ -967,8 +1069,17 @@ impl ActualTracker {
 }
 
 fn actual(path: &Path, options: &Options) -> Result<BTreeMap<Key, ActualTracker>, ReadError> {
+    actual_replay(path, options, None).map(|(trackers, _)| trackers)
+}
+
+fn actual_replay(
+    path: &Path,
+    options: &Options,
+    variant: Option<&Variant>,
+) -> Result<(BTreeMap<Key, ActualTracker>, Vec<ReadySample>), ReadError> {
     let mut context = Context::default();
-    let mut estimator = new_estimator(options)?;
+    let mut estimator = new_estimator(options, variant)?;
+    let mut learning = Learning::default();
     let mut reader = Reader::open(path)?;
     let mut trackers: BTreeMap<Key, ActualTracker> = BTreeMap::new();
     for record in reader.by_ref() {
@@ -977,7 +1088,14 @@ fn actual(path: &Path, options: &Options) -> Result<BTreeMap<Key, ActualTracker>
             Err(ReadError::HeaderMismatch) => break,
             Err(error) => return Err(error),
         };
-        context.before_row(&record.row, &mut estimator);
+        learning.origin(record.row.t());
+        let (reset, discarded) = context.before_row_resets(&record.row, &mut estimator);
+        if variant.is_some() {
+            learning.before_row(&record.row, reset, &mut estimator);
+            if !reset {
+                learning.models_discarded(&discarded, record.row.t().unwrap_or(0));
+            }
+        }
         let Row::Pose(pose) = &record.row else {
             continue;
         };
@@ -988,6 +1106,9 @@ fn actual(path: &Path, options: &Options) -> Result<BTreeMap<Key, ActualTracker>
             continue;
         };
         let output = estimator.step(value.sample, &context.refs());
+        if variant.is_some() {
+            learning.after_pose(key, &value.sample, &output, &estimator, &context.refs());
+        }
         trackers
             .entry(key)
             .or_default()
@@ -997,7 +1118,7 @@ fn actual(path: &Path, options: &Options) -> Result<BTreeMap<Key, ActualTracker>
     for tracker in trackers.values_mut() {
         tracker.complete();
     }
-    Ok(trackers)
+    Ok((trackers, learning.finish()))
 }
 
 fn merge_actual(target: &mut ActualTracker, source: ActualTracker) {
@@ -1018,6 +1139,14 @@ fn merge_actual(target: &mut ActualTracker, source: ActualTracker) {
 }
 
 pub(super) fn evaluate(options: &Options) -> Result<Report, ReadError> {
+    evaluate_configured(options, None, false).map(|(report, _, _)| report)
+}
+
+fn evaluate_configured(
+    options: &Options,
+    variant: Option<&Variant>,
+    together: bool,
+) -> Result<(Report, Vec<IntervalSample>, Vec<ReadySample>), ReadError> {
     let mut report = Report {
         recordings: options.paths.len() as u64,
         overrides: options.overrides.clone(),
@@ -1027,9 +1156,15 @@ pub(super) fn evaluate(options: &Options) -> Result<Report, ReadError> {
     };
     let mut artificial_all: BTreeMap<(Key, u64), Artificial> = BTreeMap::new();
     let mut actual_all: BTreeMap<Key, ActualTracker> = BTreeMap::new();
+    let mut intervals = Vec::new();
+    let mut readiness = Vec::new();
     for path in &options.paths {
         for (index, length) in LENGTHS.into_iter().enumerate() {
-            let (trackers, stats) = artificial(path, length, options)?;
+            let (trackers, stats) = if variant.is_some() {
+                artificial_replay(path, length, options, variant, together)?
+            } else {
+                artificial(path, length, options)?
+            };
             if index == 0 {
                 let count: &mut ReadCounts = &mut report.skipped;
                 count.malformed_lines += stats.malformed_lines;
@@ -1050,7 +1185,14 @@ pub(super) fn evaluate(options: &Options) -> Result<Report, ReadError> {
                 target.intervals.extend(tracker.intervals);
             }
         }
-        for (key, tracker) in actual(path, options)? {
+        let actual = if variant.is_some() {
+            let (actual, ready) = actual_replay(path, options, variant)?;
+            readiness.extend(ready);
+            actual
+        } else {
+            actual(path, options)?
+        };
+        for (key, tracker) in actual {
             merge_actual(actual_all.entry(key).or_default(), tracker);
         }
     }
@@ -1064,6 +1206,13 @@ pub(super) fn evaluate(options: &Options) -> Result<Report, ReadError> {
     report.combined = combined_actual.report();
     let mut combined: BTreeMap<u64, Artificial> = BTreeMap::new();
     for ((key, length), value) in artificial_all {
+        for interval in &value.intervals {
+            if let Some(details) = &interval.details
+                && interval.estimate.count > 0
+            {
+                intervals.push(details.report(key, interval));
+            }
+        }
         let name = format!("{:.1}", length as f64 / SECOND as f64);
         report
             .trackers
@@ -1084,7 +1233,31 @@ pub(super) fn evaluate(options: &Options) -> Result<Report, ReadError> {
             value.report(),
         );
     }
-    Ok(report)
+    intervals.sort_by(|a, b| {
+        (&a.tracker, a.length_us, a.start_us).cmp(&(&b.tracker, b.length_us, b.start_us))
+    });
+    Ok((report, intervals, readiness))
+}
+
+pub(super) fn evaluate_variant(
+    options: &Options,
+    variant: &Variant,
+    together: bool,
+) -> Result<VariantReplay, ReadError> {
+    let mut nights = Vec::new();
+    for (index, path) in options.paths.iter().enumerate() {
+        let mut one = options.clone();
+        one.paths = vec![path.clone()];
+        one.overrides = variant.overrides.clone();
+        let (report, intervals, readiness) = evaluate_configured(&one, Some(variant), together)?;
+        nights.push(NightReplay {
+            night: index + 1,
+            report,
+            intervals,
+            readiness,
+        });
+    }
+    Ok(VariantReplay { nights })
 }
 
 #[cfg(test)]
