@@ -154,3 +154,95 @@ fn rejected_ridge_candidates_preserve_the_winning_joint_connection_and_replay() 
         }
     }
 }
+
+#[test]
+fn guard_diagnostics_separate_jump_and_hmd_checks_and_survive_model_resets() {
+    let mut estimator = Estimator::new(Params {
+        settle_s: 0.0,
+        ..Params::default()
+    })
+    .unwrap();
+    estimator.set_method(Method::Ridge);
+    estimator.set_calibrated(true, 0);
+    for (at_us, position) in [
+        (0, Vec3::new(0.0, 1.0, 0.0)),
+        (100_000, Vec3::new(0.5, 1.0, 0.0)),
+        (200_000, Vec3::new(3.0, 1.0, 0.0)),
+    ] {
+        let (mut sample, mut hmd) = input(at_us, 2);
+        sample.position = position;
+        hmd.position = Vec3::new(0.0, 1.7, 0.0);
+        estimator.step(sample, &[hmd]);
+    }
+    assert_eq!(estimator.statistics().guarded_references, 2);
+    assert_eq!(estimator.statistics().reference_guard_jump, 2);
+    assert_eq!(estimator.statistics().reference_guard_hmd, 1);
+    estimator.reset_all(Reason::Calibration, 300_000);
+    assert_eq!(estimator.statistics().guarded_references, 2);
+    assert_eq!(estimator.diagnostics(1), Some(Diagnostics::default()));
+}
+
+#[test]
+fn diagnostics_report_the_exact_available_subset_and_turn_without_coordinates() {
+    let mut estimator = Estimator::default();
+    estimator.set_method(Method::Ridge);
+    estimator.set_gate(Gate::Turn);
+    estimator.set_calibrated(true, 0);
+    let (sample, hmd) = input(0, 2);
+    let reference = Reference {
+        id: ReferenceId::Left,
+        ..hmd
+    };
+    estimator.step(sample, &[hmd, reference]);
+    assert_eq!(
+        estimator.diagnostics(1).unwrap().ridge_available_mask,
+        Some(1)
+    );
+    let (mut lost, hmd) = input(100_000, 4);
+    estimator.prepare(lost, &[hmd]);
+    assert_eq!(
+        estimator.diagnostics(1).unwrap().ridge_available_mask,
+        Some(0)
+    );
+    assert!(!estimator.diagnostics(1).unwrap().turned);
+    lost.at_us = 200_000;
+    lost.rotation = Quat::new((0.2_f64).cos(), (0.2_f64).sin(), 0.0, 0.0);
+    estimator.prepare(
+        lost,
+        &[Reference {
+            at_us: lost.at_us,
+            ..hmd
+        }],
+    );
+    assert!(estimator.diagnostics(1).unwrap().turned);
+    estimator.reset_all(Reason::SpaceChange, 300_000);
+    assert_eq!(estimator.diagnostics(1), Some(Diagnostics::default()));
+}
+
+#[test]
+fn ignored_reference_diagnostics_count_each_overflow_once_per_model_lifetime() {
+    let mut estimator = Estimator::default();
+    estimator.set_method(Method::Ridge);
+    estimator.set_calibrated(true, 0);
+    for tick in 0..3 {
+        let (sample, hmd) = input(tick * 100_000, 2);
+        let references: Vec<_> = std::iter::once(hmd)
+            .chain((0..5).map(|id| Reference {
+                id: ReferenceId::Vr(id),
+                ..hmd
+            }))
+            .collect();
+        estimator.step(sample, &references);
+        assert_eq!(estimator.statistics().ignored_ridge_references, 1);
+    }
+    estimator.reset_all(Reason::Calibration, 300_000);
+    let (sample, hmd) = input(400_000, 2);
+    let references: Vec<_> = std::iter::once(hmd)
+        .chain((0..5).map(|id| Reference {
+            id: ReferenceId::Vr(id),
+            ..hmd
+        }))
+        .collect();
+    estimator.step(sample, &references);
+    assert_eq!(estimator.statistics().ignored_ridge_references, 2);
+}

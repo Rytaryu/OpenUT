@@ -97,7 +97,8 @@ fn estimate_settings_default_and_invalid_values_are_private_and_independent() {
         EstimateSettings {
             mode: EstimateMode::Estimate,
             report: EstimateReport::Tracked,
-            runaway: true
+            runaway: true,
+            ..EstimateSettings::default()
         }
     );
     assert_eq!(warning, None);

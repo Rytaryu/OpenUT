@@ -1790,3 +1790,87 @@ mod estimate_feed_tests {
         assert!(pipeline.estimate_counts().is_none());
     }
 }
+
+#[cfg(test)]
+mod experimental_mode_tests {
+    use super::*;
+    use crate::config::{EstimateGate, EstimateMethod, EstimateMode};
+    use crate::motion_record::{DeviceClass, Vr, VrDevice};
+    use openut_dongle::{decode::PoseSample, record::TrackerLabel};
+
+    fn feed(pipeline: &mut Pipeline, at: u64, x: f32) {
+        pipeline.observe_vr_references(Vr {
+            t: at,
+            dev: vec![
+                VrDevice::new(0, DeviceClass::Hmd, None, true, true, 200)
+                    .with_pose([0.0, 1.7, 0.0], [1.0, 0.0, 0.0, 0.0]),
+            ],
+        });
+        pipeline.apply_event(
+            at,
+            at,
+            &DongleEvent::Pose {
+                tracker: TrackerLabel('A'),
+                sample: PoseSample {
+                    sequence: 0,
+                    buttons_raw: 0,
+                    position_m: [x, 1.0, 0.0],
+                    rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
+                    velocity_m_s: [0.0; 3],
+                    angular_velocity_rad_s: [0.0; 3],
+                    unknown_34_35: [0; 2],
+                    tracking_status: 2,
+                    tracking_flags: 0,
+                    extra: vec![],
+                },
+            },
+        );
+        pipeline.learn_estimate_after_send();
+    }
+
+    #[test]
+    fn ui_off_drops_ridge_models_reference_guards_and_queued_updates() {
+        let mut config = RunConfig::default();
+        config.bridge.identify_wait_ms = 0;
+        config.body_origin = BodyOrigin::Dongle;
+        config.body_rotation = BodyRotation::IDENTITY;
+        config.estimate.method = EstimateMethod::Ridge;
+        config.estimate.gate = EstimateGate::Turn;
+        let mut pipeline = Pipeline::from_config(NonZeroU32::MIN, 0, config);
+        pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
+        for tick in 0..800 {
+            feed(&mut pipeline, tick * 100_000, 0.2);
+        }
+        assert!(pipeline.estimate_counts().unwrap().ready_ridge_trackers > 0);
+        feed(&mut pipeline, 80_000_000, 3.0);
+        let counts = pipeline.estimate_counts().unwrap();
+        assert!(counts.reference_guard_jump > 0);
+        assert!(counts.reference_guard_hmd > 0);
+        pipeline.observe_reference_space_change(90_000_000);
+        assert!(pipeline.set_estimate_mode(EstimateMode::Hold, 80_100_000));
+        assert!(pipeline.estimate_counts().is_none());
+        assert_eq!(pipeline.estimate_settings.method, EstimateMethod::Ridge);
+        assert_eq!(pipeline.estimate_settings.gate, EstimateGate::Turn);
+        assert!(pipeline.set_estimate_mode(EstimateMode::Estimate, 80_200_000));
+        assert_eq!(
+            pipeline.estimate_counts().unwrap(),
+            super::super::estimate::Counts::default()
+        );
+        // A first fresh sample must not jump from the dropped guard's position.
+        feed(&mut pipeline, 80_300_000, 0.5);
+        let counts = pipeline.estimate_counts().unwrap();
+        assert_eq!(counts.reference_guard_jump, 0);
+        assert_eq!(counts.reference_guard_hmd, 0);
+        assert_eq!(counts.ready_ridge_trackers, 0);
+        // The reset queued before switching off must not execute after re-enable.
+        feed(&mut pipeline, 90_000_000, 0.5);
+        assert_eq!(
+            pipeline
+                .estimate_counts()
+                .unwrap()
+                .resets
+                .get("space_change"),
+            None
+        );
+    }
+}

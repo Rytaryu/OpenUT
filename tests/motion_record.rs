@@ -20,6 +20,8 @@ fn header() -> Header {
             estimate_mode: openut::config::EstimateMode::Hold,
             estimate_report: openut::config::EstimateReport::RotationOnly,
             estimate_runaway: false,
+            estimate_method: openut::config::EstimateMethod::Joint,
+            estimate_gate: openut::config::EstimateGate::Score,
         },
     )
 }

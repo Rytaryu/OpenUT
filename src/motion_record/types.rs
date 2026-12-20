@@ -92,6 +92,10 @@ pub struct Settings {
     pub estimate_report: crate::config::EstimateReport,
     #[serde(default)]
     pub estimate_runaway: bool,
+    #[serde(default)]
+    pub estimate_method: crate::config::EstimateMethod,
+    #[serde(default)]
+    pub estimate_gate: crate::config::EstimateGate,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]

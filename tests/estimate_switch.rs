@@ -24,6 +24,7 @@ impl Session {
             mode: EstimateMode::Estimate,
             report,
             runaway: true,
+            ..EstimateSettings::default()
         })
     }
 
@@ -496,6 +497,8 @@ fn replay_recording(bytes: &[u8]) -> Vec<Vec<u8>> {
                     mode: header.settings.estimate_mode,
                     report: header.settings.estimate_report,
                     runaway: header.settings.estimate_runaway,
+                    method: header.settings.estimate_method,
+                    gate: header.settings.estimate_gate,
                 });
             }
             Row::Vr(vr) => session.pipeline.observe_vr_references(vr),
@@ -570,6 +573,8 @@ fn recorded_switch_wire(source: &str, expected_report: EstimateReport) -> Vec<Ve
                 estimate_mode: config.estimate.mode,
                 estimate_report: config.estimate.report,
                 estimate_runaway: config.estimate.runaway,
+                estimate_method: config.estimate.method,
+                estimate_gate: config.estimate.gate,
             },
         )),
         Row::Space(session.pipeline.motion_space(0, SpaceCause::Start)),

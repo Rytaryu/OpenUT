@@ -65,6 +65,7 @@ impl Session {
             mode,
             report: EstimateReport::RotationOnly,
             runaway,
+            ..EstimateSettings::default()
         });
         pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
         let sink = FakeSink::default();
