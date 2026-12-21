@@ -373,3 +373,43 @@ fn ui_and_estimator_replacements_recheck_the_original_snapshot_without_rereading
         b"changed after the one startup read"
     );
 }
+
+#[test]
+fn startup_hold_then_enable_keeps_history_inert_and_matches_a_pure_ridge_runtime() {
+    let directory = crate::paths::TestDirectory::new().unwrap();
+    let path = directory.0.join("estimate-prior.json");
+    let sentinel = b"invalid prior: enabling after startup hold must not read this";
+    fs::write(&path, sentinel).unwrap();
+    let before = directory_entries(&directory.0);
+    let hold = EstimateSettings {
+        mode: EstimateMode::Hold,
+        ..settings()
+    };
+    let (store, prior, notice) = EstimatePrior::start(hold, Some(path.clone()), 0);
+    assert!(prior.is_none());
+    assert!(notice.is_none());
+    let mut actual = pipeline(hold).with_estimate_prior(store, prior);
+    let mut expected = pipeline(hold);
+    assert!(actual.set_estimate_mode(EstimateMode::Estimate, 0));
+    assert!(expected.set_estimate_mode(EstimateMode::Estimate, 0));
+
+    for (epoch, start_us) in [0, 601_000_000].into_iter().enumerate() {
+        let loss_from = if epoch == 0 { u64::MAX - 200 } else { 100 };
+        let expected_trace = replay(&mut expected, start_us, 200, loss_from);
+        let actual_trace = replay(&mut actual, start_us, 200, loss_from);
+        assert_eq!(actual_trace.packets, expected_trace.packets);
+        assert_eq!(actual_trace.events, expected_trace.events);
+        assert_eq!(actual_trace.part_logs, expected_trace.part_logs);
+        let parts = actual.estimate_counts().unwrap().parts.unwrap();
+        assert_eq!(
+            (parts.torso, parts.left, parts.right),
+            (Some(0), Some(1), Some(2))
+        );
+        assert!(actual.take_estimate_prior_logs().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), sentinel);
+        assert_eq!(directory_entries(&directory.0), before);
+    }
+    assert!(actual.finish_estimate_prior(true).is_empty());
+    assert_eq!(fs::read(path).unwrap(), sentinel);
+    assert_eq!(directory_entries(&directory.0), before);
+}
