@@ -582,7 +582,7 @@ fn malformed_samples_and_failed_solve_preserve_previous_coefficients() {
     subset.gram.fill(0.0);
     subset.rhs.fill([0.0; 3]);
     subset.weight = 0.0;
-    assert!(!subset.solve(3_000_000, &params));
+    assert!(!subset.solve(3_000_000, &params, None));
     assert_eq!(subset.coefficients, coefficients);
     let mut bad_refs = rs;
     bad_refs.get_mut(&ReferenceId::Hmd).unwrap().rotation = Quat::new(0.0, 0.0, 0.0, 0.0);

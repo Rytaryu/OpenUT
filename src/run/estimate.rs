@@ -6,7 +6,7 @@ use std::fmt;
 use openut_bridge::{Pose as BridgePose, TrackingState};
 use openut_space::estimate::{
     Estimator, Event, EventKind, LearningGuardStatistics, PartEvent, PartEventKind, PartStatus,
-    Phase, Reason, Reference, ReferenceId, TrackerSample,
+    Phase, PriorSnapshot, Reason, Reference, ReferenceId, TrackerSample,
 };
 use openut_space::{Quat, Vec3};
 
@@ -484,6 +484,39 @@ impl RuntimeEstimate {
 
     pub(super) fn take_part_events(&mut self) -> Vec<PartEvent> {
         self.engine.take_part_events()
+    }
+
+    pub(super) fn set_prior(&mut self, prior: PriorSnapshot) {
+        // The persistence boundary already validates the immutable startup data.
+        // A rejected snapshot is equivalent to starting without a prior.
+        let _ = self.engine.set_prior(prior);
+    }
+
+    pub(super) fn prior_snapshot(&self) -> PriorSnapshot {
+        self.engine.prior_snapshot()
+    }
+
+    pub(super) fn take_prior_logs(&mut self) -> Vec<String> {
+        self.engine
+            .take_prior_events()
+            .into_iter()
+            .map(|event| {
+                let part = match event.part {
+                    openut_space::estimate::Part::Torso => "胴",
+                    openut_space::estimate::Part::Left => "左足",
+                    openut_space::estimate::Part::Right => "右足",
+                };
+                let decision = if event.accepted {
+                    "使います"
+                } else {
+                    "使いません"
+                };
+                format!(
+                    "過去の推定の記録: {part}（誤差 {:.1} cm）。{decision}。",
+                    event.rmse_m * 100.0
+                )
+            })
+            .collect()
     }
 
     pub(super) fn take_part_events_for_replacement(&mut self, at_us: u64) -> Vec<PartEvent> {

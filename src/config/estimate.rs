@@ -82,11 +82,35 @@ mod tests {
     use crate::paths::TestDirectory;
 
     #[test]
+    fn history_defaults_to_true_and_recovers_only_its_invalid_value() {
+        assert!(EstimateSettings::default().history);
+        for text in ["", "[estimate]", "[estimate]\nmethod='ridge'"] {
+            assert!(RunConfig::parse(text).unwrap().estimate.history);
+        }
+        for enabled in [false, true] {
+            let text = format!("[estimate]\nhistory={enabled}\nmethod='ridge'\nreport='tracked'");
+            let (config, warning) = RunConfig::parse_with_warning(&text).unwrap();
+            assert_eq!(config.estimate.history, enabled);
+            assert_eq!(warning, None);
+        }
+        for invalid in ["'false'", "0", "[]", "{}"] {
+            let (config, warning) = RunConfig::parse_with_warning(&format!(
+                "[estimate]\nhistory={invalid}\nmethod='ridge'\nreport='rotation_only'"
+            ))
+            .unwrap();
+            assert!(config.estimate.history);
+            assert_eq!(config.estimate.method, crate::config::EstimateMethod::Ridge);
+            assert_eq!(config.estimate.report, EstimateReport::RotationOnly);
+            assert_eq!(warning, Some(ConfigWarning::Estimate));
+        }
+    }
+
+    #[test]
     fn mode_writes_preserve_every_other_byte_and_its_order() -> io::Result<()> {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
         for original in [
-            "[estimate]\nmode='hold'\nmethod='ridge' # experiment\ngate='turn'\n",
+            "[estimate]\nmode='hold'\nmethod='ridge' # experiment\ngate='turn'\nhistory=false\n",
             "estimate = { mode='hold', method='ridge', gate='turn' }\n",
             "# heading\n[record]\nmotion=true\n[estimate]\nreport='tracked'\nmode = 'hold' # keep\nrunaway=true\n[unknown]\nz=3\na=[1,2]\n",
             "[\"estimate\"] # keep\n'モード'='private'\n'mode' = 'hold'\nreport='tracked'\n",

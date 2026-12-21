@@ -178,6 +178,14 @@ fn report_zip_selects_only_app_logs_and_never_walks_other_private_directories() 
         "PRIVATE-TRACKER",
     )?;
     fs::write(directory.0.join("calibration.json"), "PRIVATE-CALIBRATION")?;
+    fs::write(
+        directory.0.join("estimate-prior.json"),
+        "PRIVATE-ESTIMATE-PRIOR",
+    )?;
+    fs::write(
+        directory.0.join("logs/estimate-prior.json"),
+        "PRIVATE-ESTIMATE-PRIOR-IN-LOGS",
+    )?;
     fs::create_dir(directory.0.join("updates"))?;
     fs::write(directory.0.join("updates/private.bin"), "PRIVATE-UPDATE")?;
     fs::write(
@@ -210,6 +218,7 @@ fn report_zip_selects_only_app_logs_and_never_walks_other_private_directories() 
         for private in [
             "PRIVATE-TRACKER",
             "PRIVATE-CALIBRATION",
+            "PRIVATE-ESTIMATE-PRIOR",
             "PRIVATE-UPDATE",
             "ab.exe",
             "\\\\AB\\",

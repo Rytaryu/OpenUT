@@ -283,6 +283,9 @@ pub struct Pipeline {
     estimate_settings: crate::config::EstimateSettings,
     pending_estimate_events: Vec<crate::motion_record::Est>,
     pending_part_events: Vec<openut_space::estimate::PartEvent>,
+    pending_prior_logs: Vec<String>,
+    estimate_prior: Option<super::estimate_prior::EstimatePrior>,
+    startup_prior: openut_space::estimate::PriorSnapshot,
 }
 
 impl Pipeline {
@@ -345,6 +348,9 @@ impl Pipeline {
             },
             pending_estimate_events: Vec::new(),
             pending_part_events: Vec::new(),
+            pending_prior_logs: Vec::new(),
+            estimate_prior: None,
+            startup_prior: openut_space::estimate::PriorSnapshot::default(),
         }
     }
 
@@ -352,11 +358,40 @@ impl Pipeline {
         if let Some(estimate) = &mut self.estimate {
             self.pending_part_events
                 .extend(estimate.take_part_events_for_replacement(self.table.now_us()));
+            self.pending_prior_logs.extend(estimate.take_prior_logs());
         }
         self.estimate_settings = settings;
         self.estimate = (settings.mode == crate::config::EstimateMode::Estimate)
             .then(|| super::estimate::RuntimeEstimate::new(settings));
+        self.apply_startup_prior();
         self
+    }
+
+    /// Attach data read before creating the runtime, never reopening its file.
+    #[cfg(any(windows, test))]
+    pub(super) fn with_estimate_prior(
+        mut self,
+        store: super::estimate_prior::EstimatePrior,
+        prior: Option<openut_space::estimate::PriorSnapshot>,
+    ) -> Self {
+        self.estimate_prior = Some(store);
+        self.startup_prior = prior.unwrap_or_default();
+        self.apply_startup_prior();
+        self
+    }
+
+    fn prior_enabled(&self) -> bool {
+        self.estimate_settings.history
+            && self.estimate_settings.method == crate::config::EstimateMethod::Ridge
+            && self.estimate_settings.mode == crate::config::EstimateMode::Estimate
+    }
+
+    fn apply_startup_prior(&mut self) {
+        if self.prior_enabled()
+            && let Some(estimate) = &mut self.estimate
+        {
+            estimate.set_prior(self.startup_prior.clone());
+        }
     }
 
     /// Apply a persisted UI choice before processing the next captured pose.
@@ -371,6 +406,7 @@ impl Pipeline {
                     self.pending_estimate_events.extend(estimate.take_events());
                     self.pending_part_events
                         .extend(estimate.take_part_events_for_replacement(at_us));
+                    self.pending_prior_logs.extend(estimate.take_prior_logs());
                 }
                 for (dev, device) in self.devices.iter_mut().enumerate() {
                     device.switched_hold = self
@@ -397,6 +433,7 @@ impl Pipeline {
                     device.switched_hold = None;
                 }
                 self.estimate = Some(estimate);
+                self.apply_startup_prior();
             }
         }
         true
@@ -453,6 +490,7 @@ impl Pipeline {
         if let Some(estimate) = &mut self.estimate {
             estimate.learn_after_send();
         }
+        self.save_estimate_prior_if_due();
     }
 
     #[cfg(any(windows, test))]
@@ -460,6 +498,60 @@ impl Pipeline {
         if let Some(estimate) = &mut self.estimate {
             estimate.learn_for_device(dev);
         }
+        self.save_estimate_prior_if_due();
+    }
+
+    fn save_estimate_prior_if_due(&mut self) {
+        if !self.prior_enabled() {
+            return;
+        }
+        let at = std::time::Duration::from_micros(self.table.now_us());
+        if let Some(store) = &mut self.estimate_prior
+            && store.due(at)
+            && let Some(estimate) = &self.estimate
+        {
+            store.snapshot(at, estimate.prior_snapshot());
+        }
+    }
+
+    /// Flush only a clean session; joining the writer happens after capture ends.
+    #[cfg(any(windows, test))]
+    pub(super) fn finish_estimate_prior(&mut self, clean: bool) -> Vec<String> {
+        let snapshot = if clean && self.prior_enabled() {
+            self.estimate
+                .as_ref()
+                .map(|estimate| estimate.prior_snapshot())
+                .unwrap_or_default()
+        } else {
+            openut_space::estimate::PriorSnapshot::default()
+        };
+        self.estimate_prior
+            .as_mut()
+            .map(|store| {
+                store
+                    .finish(snapshot)
+                    .into_iter()
+                    .map(|notice| notice.message().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn take_estimate_prior_logs(&mut self) -> Vec<String> {
+        let mut logs = std::mem::take(&mut self.pending_prior_logs);
+        if let Some(estimate) = &mut self.estimate {
+            logs.extend(estimate.take_prior_logs());
+        }
+        if let Some(store) = &mut self.estimate_prior {
+            logs.extend(
+                store
+                    .take_notices()
+                    .into_iter()
+                    .map(|notice| notice.message().to_owned()),
+            );
+        }
+        logs
     }
 
     pub fn take_estimate_events(&mut self) -> Vec<crate::motion_record::Est> {

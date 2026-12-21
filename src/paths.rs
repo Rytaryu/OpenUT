@@ -14,6 +14,7 @@ pub struct AppPaths {
     pub summary_dir: Option<PathBuf>,
     pub app_log_dir: Option<PathBuf>,
     pub tracker_names: Option<PathBuf>,
+    pub estimate_prior: Option<PathBuf>,
 }
 
 impl AppPaths {
@@ -49,6 +50,8 @@ impl AppPaths {
             summary_dir: data.as_ref().map(|root| root.join("summary")),
             app_log_dir: data.as_ref().map(|root| root.join("logs")),
             tracker_names: data.map(|root| root.join("tracker-names.json")),
+            estimate_prior: app_root(data_override, app_data)
+                .map(|root| root.join("estimate-prior.json")),
         }
     }
 }
@@ -325,6 +328,20 @@ mod tests {
             defaults.tracker_names,
             Some(Path::new("local").join("OpenUT/tracker-names.json"))
         );
+        assert_eq!(
+            defaults.estimate_prior,
+            Some(Path::new("roaming").join("OpenUT/estimate-prior.json"))
+        );
+        assert_eq!(
+            AppPaths::from_roots(
+                Some(Path::new("elsewhere/custom.toml")),
+                None,
+                roaming,
+                local
+            )
+            .estimate_prior,
+            defaults.estimate_prior
+        );
 
         let data = Some(Path::new("data"));
         let config = Some(Path::new("custom.toml"));
@@ -338,6 +355,10 @@ mod tests {
         assert_eq!(
             overrides.tracker_names,
             Some(Path::new("data").join("tracker-names.json"))
+        );
+        assert_eq!(
+            overrides.estimate_prior,
+            Some(Path::new("data").join("estimate-prior.json"))
         );
         assert_eq!(
             AppPaths::from_roots(None, data, None, None).config,
@@ -354,6 +375,7 @@ mod tests {
                 summary_dir: None,
                 app_log_dir: None,
                 tracker_names: None,
+                estimate_prior: None,
             }
         );
     }

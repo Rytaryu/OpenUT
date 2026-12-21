@@ -38,6 +38,10 @@ pub use feature_scope::{
 mod estimate;
 #[cfg(test)]
 mod estimate_config_tests;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod estimate_prior;
+#[cfg(test)]
+mod estimate_prior_tests;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod motion;
@@ -83,6 +87,9 @@ fn record_runtime_logs(
 #[cfg(any(windows, test))]
 fn record_estimate_part_logs(pipeline: &mut pipeline::Pipeline, mut record: impl FnMut(&str)) {
     for line in pipeline.take_estimate_part_logs() {
+        record(&line);
+    }
+    for line in pipeline.take_estimate_prior_logs() {
         record(&line);
     }
 }
@@ -296,6 +303,7 @@ mod windows {
         config: RunConfig,
         frequency: FrequencySettings,
         notice_duration: Option<Duration>,
+        prior_path: Option<PathBuf>,
     }
 
     pub fn start(options: super::RunOptions) -> Result<(), String> {
@@ -360,6 +368,7 @@ mod windows {
                 config,
                 frequency,
                 notice_duration,
+                prior_path: paths.estimate_prior,
             },
             features,
             TrackerNamesFile::new(paths.tracker_names),
@@ -395,6 +404,7 @@ mod windows {
             config,
             frequency,
             notice_duration,
+            prior_path,
         } = settings;
         let mut firmware_notices = crate::verified::FirmwareNotices::new(
             crate::verified::Verified::embedded()
@@ -618,13 +628,24 @@ mod windows {
         let calibration_origin = runtime_clock.0;
         let preparation_clock = runtime_clock;
         let startup_log = &mut *log;
+        let mut finished_pipeline = None;
         let result = capture_prepared(
             source,
             runtime_clock,
             &stop,
             on_overflow,
             || {
+                let (prior_store, prior, prior_notice) =
+                    super::estimate_prior::EstimatePrior::start(
+                        config.estimate,
+                        prior_path,
+                        u64::try_from(runtime_clock.now().wall_ms / 1_000).unwrap_or(0),
+                    );
+                if let Some(notice) = prior_notice {
+                    startup_log.write(format_args!("{}", notice.message()));
+                }
                 let mut pipeline = Pipeline::from_config(session_id(), 0, config)
+                    .with_estimate_prior(prior_store, prior)
                     .with_tracker_names(names, move |bytes| names_file.save(bytes));
                 let mut motion_recording = None;
                 let mut motion_open_error = None;
@@ -1715,9 +1736,17 @@ mod windows {
                             .map_err(console_error)?;
                     }
                 }
+                finished_pipeline = Some(pipeline);
                 result
             },
         );
+        // Capture joins its reader before reporting a read error or removal.
+        // Only that combined outcome can authorize the final session snapshot.
+        if let Some(mut pipeline) = finished_pipeline {
+            for notice in pipeline.finish_estimate_prior(result.is_ok()) {
+                log.write(format_args!("{notice}"));
+            }
+        }
         if let Some(writer) = &mut recording {
             writer.set_dropped_reports(recorded_dropped.load(Ordering::Relaxed));
         }
