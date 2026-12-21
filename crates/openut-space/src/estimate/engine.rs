@@ -1179,8 +1179,10 @@ fn connect_candidate(
     }
     match candidate {
         Candidate::OutOfRange if gate == Gate::Turn => {
-            experimental_hold(t, sample, Reason::Ood, events);
-            return;
+            if params.turn_ood == 0.0 || best_pair(t, refs, params).is_none() {
+                experimental_hold(t, sample, Reason::Ood, events);
+                return;
+            }
         }
         Candidate::Available(model) => {
             let beats_joint = best_pair(t, refs, params).is_none_or(|(_, pair)| {
@@ -1193,10 +1195,19 @@ fn connect_candidate(
                 .score
                 .zip(model.hold_score)
                 .is_some_and(|(ridge, hold)| ridge < hold);
-            if (gate == Gate::Turn || beats_joint && beats_hold)
-                && let Some(frame) = frame
-            {
+            let selected = match gate {
+                Gate::Turn => params.turn_select == 0.0 || beats_joint,
+                Gate::Score => beats_joint && beats_hold,
+            };
+            if selected && let Some(frame) = frame {
                 connect_ridge(t, sample, frame, model, params, kind, events);
+                if gate == Gate::Turn
+                    && kind == EventKind::Resume
+                    && params.resume_fix == 1.0
+                    && let Some(active) = &mut t.ridge_active
+                {
+                    active.offset.fixing = true;
+                }
                 return;
             }
         }
@@ -1217,10 +1228,14 @@ fn connect_candidate(
             sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
         );
         let initial = t.last_position.unwrap_or(sample.position) - prediction;
+        let mut offset = Offset::new(initial, sigma, params);
+        if kind == EventKind::Resume && params.resume_fix == 1.0 {
+            offset.fixing = true;
+        }
         t.active = Some(Frozen {
             reference: id,
             theta,
-            offset: Offset::new(initial, sigma, params),
+            offset,
             at_us: sample.at_us,
         });
         t.blend = None;

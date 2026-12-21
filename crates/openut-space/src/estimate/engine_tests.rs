@@ -155,6 +155,427 @@ fn rejected_ridge_candidates_preserve_the_winning_joint_connection_and_replay() 
     }
 }
 
+struct SelectorFixture {
+    estimator: Estimator,
+    sample: TrackerSample,
+    refs: BTreeMap<ReferenceId, Reference>,
+    frame: Frame,
+    model: ridge::Frozen,
+}
+
+fn selector_fixture() -> SelectorFixture {
+    let params = Params {
+        settle_s: 0.0,
+        ready_samples: 1,
+        ready_pairs: 1,
+        horizon_s: [0.1, 0.2],
+        ridge_ready_samples: 1,
+        ridge_solve_s: 0.1,
+        ..Params::default()
+    };
+    let mut estimator = Estimator::new(params.clone()).unwrap();
+    estimator.set_method(Method::Ridge);
+    estimator.set_calibrated(true, 0);
+    for tick in 0..100 {
+        let (sample, hmd) = input(tick * 100_000, 2);
+        estimator.step(sample, &[hmd]);
+    }
+    estimator.set_gate(Gate::Turn);
+    let (sample, hmd) = input(10_000_000, 4);
+    let refs = BTreeMap::from([(hmd.id, hmd)]);
+    let mut ridge = estimator.trackers[&1].ridge.as_ref().unwrap().clone();
+    let frame = ridge.frame(&sample, &refs, &params).unwrap();
+    let Candidate::Available(model) = ridge.candidate(&frame, true, &params) else {
+        panic!("the selector fixture must provide an in-range fitted ridge");
+    };
+    SelectorFixture {
+        estimator,
+        sample,
+        refs,
+        frame,
+        model,
+    }
+}
+
+#[test]
+fn turn_selection_compares_joint_scores_at_resume_and_reselection_without_hold_scores() {
+    let f = selector_fixture();
+    let params = Params {
+        turn_select: 1.0,
+        ..f.estimator.params.clone()
+    };
+    let original = &f.estimator.trackers[&1];
+    let (joint_id, pair) = best_pair(original, &f.refs, &params).unwrap();
+    let joint_score = pair.score().unwrap();
+    assert!(joint_score > 0.0);
+    for kind in [EventKind::Resume, EventKind::Switch] {
+        for (score, want_ridge) in [
+            (Some(joint_score * 0.5), true),
+            (Some(joint_score), false),
+            (Some(joint_score * 2.0), false),
+            (None, false),
+        ] {
+            let mut t = original.clone();
+            t.turned = true;
+            t.phase = if kind == EventKind::Resume {
+                Phase::Holding
+            } else {
+                Phase::Estimating
+            };
+            // Keep a real previously selected ridge during reselection. Vary
+            // only the next candidate's score, never its fitted coefficients.
+            connect_ridge(
+                &mut t,
+                &f.sample,
+                &f.frame,
+                f.model.clone(),
+                &params,
+                EventKind::Start,
+                &mut Vec::new(),
+            );
+            let previous = t.last_position.unwrap();
+            let mut model = f.model.clone();
+            model.score = score;
+            model.hold_score = Some(0.0); // Neither model can beat this hold.
+            let mut events = Vec::new();
+            connect_candidate(
+                &mut t,
+                &f.sample,
+                &f.refs,
+                Some(&f.frame),
+                &params,
+                Gate::Turn,
+                kind,
+                Candidate::Available(model.clone()),
+                &mut events,
+            );
+            let expected_id = if want_ridge {
+                ReferenceId::Ridge
+            } else {
+                joint_id
+            };
+            assert_eq!(t.phase, Phase::Estimating);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].kind, kind);
+            assert_eq!(events[0].reference, Some(expected_id));
+            let (prediction, offset) = if want_ridge {
+                let active = t.ridge_active.as_ref().unwrap();
+                (active.model.predict(&f.frame).unwrap(), active.offset)
+            } else {
+                let active = t.active.as_ref().unwrap();
+                (
+                    model::predict(active.theta, &f.refs[&active.reference], f.sample.rotation),
+                    active.offset,
+                )
+            };
+            vector_bits(offset.initial, previous - prediction);
+            // No ready joint means ridge is the only usable model, including
+            // before a ridge score exists.
+            let mut alone = original.clone();
+            alone.turned = true;
+            alone.pairs.clear();
+            let mut events = Vec::new();
+            connect_candidate(
+                &mut alone,
+                &f.sample,
+                &f.refs,
+                Some(&f.frame),
+                &params,
+                Gate::Turn,
+                kind,
+                Candidate::Available(model),
+                &mut events,
+            );
+            assert_eq!(events[0].reference, Some(ReferenceId::Ridge));
+        }
+    }
+}
+
+#[test]
+fn turn_ood_falls_back_continuously_and_keeps_the_joint_when_ridge_is_available_again() {
+    let f = selector_fixture();
+    let params = Params {
+        turn_ood: 1.0,
+        ..f.estimator.params.clone()
+    };
+    let mut t = f.estimator.trackers[&1].clone();
+    t.turned = true;
+    t.loss_rotation = Some(f.sample.rotation);
+    connect_ridge(
+        &mut t,
+        &f.sample,
+        &f.frame,
+        f.model.clone(),
+        &params,
+        EventKind::Start,
+        &mut Vec::new(),
+    );
+    let previous = t.last_position.unwrap();
+    let mut events = Vec::new();
+    connect_candidate(
+        &mut t,
+        &f.sample,
+        &f.refs,
+        Some(&f.frame),
+        &params,
+        Gate::Turn,
+        EventKind::Switch,
+        Candidate::OutOfRange,
+        &mut events,
+    );
+    let joint = t.active.as_ref().unwrap();
+    let selected = joint.reference;
+    let predicted = model::predict(joint.theta, &f.refs[&selected], f.sample.rotation);
+    vector_bits(joint.offset.initial, previous - predicted);
+    assert_eq!(events[0].kind, EventKind::Switch);
+    assert_eq!(events[0].reference, Some(selected));
+    assert!(t.ridge_active.is_none());
+    // The real prepare path must retain the joint even though the original
+    // fitted ridge is in range again. At the connection pose it is continuous.
+    let mut estimator = f.estimator.clone();
+    estimator.params = params;
+    estimator.trackers.insert(1, t.clone());
+    let references: Vec<_> = f.refs.values().copied().collect();
+    let output = estimator.prepare(f.sample, &references);
+    vector_bits(output.position, previous);
+    assert!(output.events.is_empty());
+    assert_eq!(
+        estimator.trackers[&1].active.as_ref().unwrap().reference,
+        selected
+    );
+    assert!(estimator.trackers[&1].ridge_active.is_none());
+    for value in [0.0, 1.0] {
+        let mut unavailable = t.clone();
+        unavailable.pairs.clear();
+        let mut params = estimator.params.clone();
+        params.turn_ood = value;
+        let mut events = Vec::new();
+        connect_candidate(
+            &mut unavailable,
+            &f.sample,
+            &f.refs,
+            Some(&f.frame),
+            &params,
+            Gate::Turn,
+            EventKind::Switch,
+            Candidate::OutOfRange,
+            &mut events,
+        );
+        assert_eq!(unavailable.phase, Phase::Holding);
+        assert_eq!(unavailable.hold_reason, Some(Reason::Ood));
+        assert_eq!(events.last().unwrap().reason, Some(Reason::Ood));
+        vector_bits(unavailable.last_position.unwrap(), previous);
+    }
+}
+
+#[test]
+fn resume_fix_uses_constant_speed_for_every_hold_reason_and_both_model_kinds() {
+    let f = selector_fixture();
+    let params = Params {
+        resume_fix: 1.0,
+        ..f.estimator.params.clone()
+    };
+    for ridge in [false, true] {
+        let prediction = if ridge {
+            f.model.predict(&f.frame).unwrap()
+        } else {
+            let (id, pair) = best_pair(&f.estimator.trackers[&1], &f.refs, &params).unwrap();
+            model::predict(pair.theta(), &f.refs[&id], f.sample.rotation)
+        };
+        for distance in [0.1, 0.8] {
+            for reason in [
+                Reason::Still,
+                Reason::Ood,
+                Reason::RefLost,
+                Reason::NoModel,
+                Reason::NotReady,
+            ] {
+                for kind in [EventKind::Resume, EventKind::Start, EventKind::Switch] {
+                    let mut t = f.estimator.trackers[&1].clone();
+                    t.turned = true;
+                    t.phase = Phase::Holding;
+                    t.hold_reason = Some(reason);
+                    t.last_position = Some(prediction + Vec3::new(distance, 0.0, 0.0));
+                    let previous = t.last_position.unwrap();
+                    let mut events = Vec::new();
+                    connect_candidate(
+                        &mut t,
+                        &f.sample,
+                        &f.refs,
+                        Some(&f.frame),
+                        &params,
+                        Gate::Turn,
+                        kind,
+                        if ridge {
+                            Candidate::Available(f.model.clone())
+                        } else {
+                            Candidate::Unavailable
+                        },
+                        &mut events,
+                    );
+                    let offset = if ridge {
+                        t.ridge_active.as_ref().unwrap().offset
+                    } else {
+                        t.active.as_ref().unwrap().offset
+                    };
+                    vector_bits(offset.initial, previous - prediction);
+                    vector_bits(offset.value(0.0, &params), offset.initial);
+                    assert_eq!(events[0].kind, kind);
+                    let legacy = Offset::new(
+                        offset.initial,
+                        if ridge {
+                            f.model.sigma
+                        } else {
+                            best_pair(&t, &f.refs, &params).unwrap().1.sigma()
+                        },
+                        &params,
+                    );
+                    if kind == EventKind::Resume {
+                        assert!(offset.fixing, "ridge={ridge} reason={reason:?}");
+                        for elapsed in [0.025, 0.05, 0.1, 0.4, 0.8, 1.0] {
+                            let expected =
+                                (offset.initial.norm() - params.fix_speed_m_s * elapsed).max(0.0);
+                            assert!(
+                                (offset.value(elapsed, &params).norm() - expected).abs() < 1e-14
+                            );
+                        }
+                    } else {
+                        assert_eq!(offset, legacy, "ridge={ridge} kind={kind:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn turn_experiment_flags_do_not_change_score_connections_or_pre_turn_still() {
+    let f = selector_fixture();
+    for gate in [Gate::Score, Gate::Turn] {
+        for candidate in [
+            Candidate::Available(f.model.clone()),
+            Candidate::OutOfRange,
+            Candidate::Unavailable,
+        ] {
+            let mut baseline = f.estimator.trackers[&1].clone();
+            baseline.turned = false;
+            baseline.phase = Phase::Holding;
+            let mut expected_events = Vec::new();
+            connect_candidate(
+                &mut baseline,
+                &f.sample,
+                &f.refs,
+                Some(&f.frame),
+                &f.estimator.params,
+                gate,
+                EventKind::Resume,
+                candidate.clone(),
+                &mut expected_events,
+            );
+            for bits in 0..8 {
+                let params = Params {
+                    turn_select: f64::from(bits & 1 != 0),
+                    turn_ood: f64::from(bits & 2 != 0),
+                    resume_fix: f64::from(bits & 4 != 0),
+                    ..f.estimator.params.clone()
+                };
+                let mut actual = f.estimator.trackers[&1].clone();
+                actual.turned = false;
+                actual.phase = Phase::Holding;
+                let mut events = Vec::new();
+                connect_candidate(
+                    &mut actual,
+                    &f.sample,
+                    &f.refs,
+                    Some(&f.frame),
+                    &params,
+                    gate,
+                    EventKind::Resume,
+                    candidate.clone(),
+                    &mut events,
+                );
+                assert_eq!(actual.phase, baseline.phase);
+                assert_eq!(actual.hold_reason, baseline.hold_reason);
+                assert_eq!(events, expected_events);
+                vector_bits(
+                    actual.last_position.unwrap(),
+                    baseline.last_position.unwrap(),
+                );
+                assert_eq!(
+                    actual.active.as_ref().map(|a| (a.reference, a.offset)),
+                    baseline.active.as_ref().map(|a| (a.reference, a.offset))
+                );
+                assert_eq!(
+                    actual.ridge_active.as_ref().map(|a| a.offset),
+                    baseline.ridge_active.as_ref().map(|a| a.offset)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn enabled_turn_experiments_handle_malformed_poses_time_reversal_and_unknown_references() {
+    let f = selector_fixture();
+    for method in [Method::Joint, Method::Ridge] {
+        let mut trained = f.estimator.clone();
+        trained.params.turn_select = 1.0;
+        trained.params.turn_ood = 1.0;
+        trained.params.resume_fix = 1.0;
+        trained.set_method(method);
+        for field in ["position", "velocity", "rotation", "backwards", "unknown"] {
+            let mut estimator = trained.clone();
+            let mut sample = f.sample;
+            let mut refs: Vec<_> = f.refs.values().copied().collect();
+            match field {
+                "position" => sample.position.x = f64::NAN,
+                "velocity" => sample.velocity.y = f64::INFINITY,
+                "rotation" => sample.rotation = Quat::new(f64::NAN, 0.0, 0.0, 0.0),
+                "backwards" => sample.at_us = 9_800_000,
+                _ => {
+                    refs.extend([
+                        Reference {
+                            id: ReferenceId::Vr(u32::MAX),
+                            ..refs[0]
+                        },
+                        Reference {
+                            id: ReferenceId::Tracker(u32::MAX),
+                            ..refs[0]
+                        },
+                        // The reserved event name must never become a device.
+                        Reference {
+                            id: ReferenceId::Ridge,
+                            ..refs[0]
+                        },
+                        Reference {
+                            id: ReferenceId::Vr(u32::MAX - 1),
+                            position: Vec3::new(f64::NAN, 0.0, 0.0),
+                            ..refs[0]
+                        },
+                    ]);
+                }
+            }
+            let output = estimator.step(sample, &refs);
+            assert!(finite(output.position), "{method:?} {field}");
+            assert!(finite(output.velocity), "{method:?} {field}");
+            assert!(output.rotation.normalized().is_some(), "{method:?} {field}");
+            assert!(output.state <= 2);
+            if field == "backwards" {
+                assert_eq!(estimator.statistics.backwards, 1);
+            } else if field == "unknown" {
+                assert_eq!(estimator.statistics.invalid_references, 1);
+                assert!(
+                    !estimator.trackers[&1]
+                        .pairs
+                        .contains_key(&ReferenceId::Ridge)
+                );
+            } else {
+                assert_eq!(estimator.statistics.nonfinite, 1);
+            }
+        }
+    }
+}
+
 #[test]
 fn guard_diagnostics_separate_jump_and_hmd_checks_and_survive_model_resets() {
     let mut estimator = Estimator::new(Params {

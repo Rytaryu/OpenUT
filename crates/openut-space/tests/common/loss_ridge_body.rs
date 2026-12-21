@@ -7,13 +7,31 @@
 //! thigh = 25deg*sin(phase), knee = 30deg*(1+sin(phase)); the other leg is half
 //! a cycle later. Sitting has horizontal thighs and vertical shins, while the
 //! pelvis lowers 0.45 m and pitches backward 10deg. The yaw changes slowly so
-//! the full scene also exercises HMD-relative coordinates.
+//! the full scene also exercises HMD-relative coordinates. Body B changes only
+//! the walking knee phase from sin to cos, as specified by LE-15.
 
 use super::{Quat, Reference, ReferenceId, TrackerSample, Vec3};
 
 pub const WAIST: u32 = 1;
 pub const LEFT_ANKLE: u32 = 2;
 pub const RIGHT_ANKLE: u32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyKind {
+    A,
+    #[allow(dead_code)] // Unit tests that reuse only the original fixture.
+    B,
+}
+
+impl BodyKind {
+    #[allow(dead_code)] // The unit-test include does not print comparison tables.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Body {
@@ -45,6 +63,10 @@ fn smooth(u: f64) -> f64 {
 }
 
 pub fn body(at_us: u64) -> Body {
+    body_kind(at_us, BodyKind::A)
+}
+
+pub fn body_kind(at_us: u64, kind: BodyKind) -> Body {
     let t = at_us as f64 / 1e6;
     let cycle = t.rem_euclid(60.0);
     let seated = if cycle < 25.0 {
@@ -90,7 +112,11 @@ pub fn body(at_us: u64) -> Body {
                 std::f64::consts::PI
             };
         let thigh_walk = 25.0_f64.to_radians() * phase.sin();
-        let knee_walk = 30.0_f64.to_radians() * (1.0 + phase.sin());
+        let knee_wave = match kind {
+            BodyKind::A => phase.sin(),
+            BodyKind::B => phase.cos(),
+        };
+        let knee_walk = 30.0_f64.to_radians() * (1.0 + knee_wave);
         let thigh = walking * thigh_walk + seated * std::f64::consts::FRAC_PI_2;
         let shin = walking * (thigh_walk - knee_walk);
         let hip = pelvis + facing.rotate(Vec3::new(lateral, 0.0, 0.0));

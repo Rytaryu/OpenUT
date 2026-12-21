@@ -27,39 +27,76 @@ fn assert_vector_bits(actual: Vec3, expected: Vec3) {
 fn assert_output_bits(actual: &EstimateOutput, expected: &EstimateOutput) {
     assert_vector_bits(actual.position, expected.position);
     assert_vector_bits(actual.velocity, expected.velocity);
+    for (actual, expected) in [
+        (actual.rotation.w, expected.rotation.w),
+        (actual.rotation.x, expected.rotation.x),
+        (actual.rotation.y, expected.rotation.y),
+        (actual.rotation.z, expected.rotation.z),
+    ] {
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
     assert_eq!(actual.state, expected.state);
     assert_eq!(actual.phase, expected.phase);
     assert_eq!(actual.events, expected.events);
     assert_eq!(actual.clamped, expected.clamped);
 }
 
-// Train exactly ten minutes, beginning twenty seconds into the analytic
-// cycle, so the immediately following 30-second loss contains sitting AND
-// standing up. These defaults and the fixture are never tuned to the metric.
-fn trained_ridge() -> Estimator {
-    static TRAINED: OnceLock<Estimator> = OnceLock::new();
-    TRAINED
-        .get_or_init(|| {
-            let mut estimator = configured(Method::Ridge, Gate::Turn);
-            for tick in 0..6000 {
-                let frame = leg::body(20_000_000 + tick * 100_000);
-                for sample in frame.samples {
-                    let refs = frame.references_for(sample.dev, &[]);
-                    let before = estimator.ridge_status(sample.dev).map_or(0, |s| s.solves);
-                    let output = estimator.prepare(sample, &refs);
-                    assert_vector_bits(output.position, sample.position);
-                    assert_eq!(output.state, sample.state);
-                    let prepared = estimator.ridge_status(sample.dev).map_or(0, |s| s.solves);
-                    assert_eq!(prepared, before, "prepare must not solve");
-                    estimator.learn(sample, &refs);
-                    let learned = estimator.ridge_status(sample.dev).unwrap();
-                    assert!(learned.solves - prepared <= 2);
-                    assert!(learned.last_solves <= 2);
-                }
+// Capture before each snapshot's first sample: the first has exactly 6000
+// training frames, and the remaining snapshots continue the same live model.
+// Body A and the defaults are preserved from LE-10; no metric tunes this input.
+fn trained_snapshots(kind: leg::BodyKind, experiments: bool) -> &'static [Estimator] {
+    static A: OnceLock<Vec<Estimator>> = OnceLock::new();
+    static B: OnceLock<Vec<Estimator>> = OnceLock::new();
+    static A_EXPERIMENTS: OnceLock<Vec<Estimator>> = OnceLock::new();
+    static B_EXPERIMENTS: OnceLock<Vec<Estimator>> = OnceLock::new();
+    let cache = match (kind, experiments) {
+        (leg::BodyKind::A, false) => &A,
+        (leg::BodyKind::B, false) => &B,
+        (leg::BodyKind::A, true) => &A_EXPERIMENTS,
+        (leg::BodyKind::B, true) => &B_EXPERIMENTS,
+    };
+    cache.get_or_init(|| {
+        let mut params = Params::default();
+        if experiments {
+            for name in ["turn_select", "turn_ood", "resume_fix"] {
+                params.set(name, "1").unwrap();
             }
-            estimator
-        })
-        .clone()
+        }
+        let mut estimator = Estimator::new(params).unwrap();
+        estimator.set_method(Method::Ridge);
+        estimator.set_gate(Gate::Turn);
+        estimator.set_calibrated(true, 0);
+        estimator.observe_floor(0.0);
+        let mut snapshots = Vec::new();
+        for tick in 0..=6500 {
+            if tick >= 6000 && tick % 100 == 0 {
+                snapshots.push(estimator.clone());
+            }
+            if tick == 6500 {
+                break;
+            }
+            let frame = leg::body_kind(20_000_000 + tick * 100_000, kind);
+            for sample in frame.samples {
+                let refs = frame.references_for(sample.dev, &[]);
+                let before = estimator.ridge_status(sample.dev).map_or(0, |s| s.solves);
+                let output = estimator.prepare(sample, &refs);
+                assert_vector_bits(output.position, sample.position);
+                assert_eq!(output.state, sample.state);
+                let prepared = estimator.ridge_status(sample.dev).map_or(0, |s| s.solves);
+                assert_eq!(prepared, before, "prepare must not solve");
+                estimator.learn(sample, &refs);
+                let learned = estimator.ridge_status(sample.dev).unwrap();
+                assert!(learned.solves - prepared <= 2);
+                assert!(learned.last_solves <= 2);
+            }
+        }
+        assert_eq!(snapshots.len(), 6);
+        snapshots
+    })
+}
+
+fn trained_ridge() -> Estimator {
+    trained_snapshots(leg::BodyKind::A, false)[0].clone()
 }
 
 fn constant_sample(at_us: u64, status: i8, rotation: Quat) -> TrackerSample {
@@ -188,65 +225,260 @@ fn every_method_and_gate_preserves_tracked_position_and_state_bits() {
     }
 }
 
-#[test]
-fn simultaneous_ankle_loss_replay_is_deterministic_and_reports_fixed_fixture_metric() {
-    for both in [false, true] {
-        let mut ridge = trained_ridge();
-        let mut repeated = ridge.clone();
-        let mut joint = ridge.clone();
-        joint.set_method(Method::Joint);
-        joint.set_gate(Gate::Score);
-        let lost: &[u32] = if both {
-            &[leg::LEFT_ANKLE, leg::RIGHT_ANKLE]
-        } else {
-            &[leg::RIGHT_ANKLE]
-        };
-        let mut ridge_error = [0.0; 2];
-        let mut joint_error = [0.0; 2];
-        let mut count = [0_u64; 2];
-        let mut selected = [false; 2];
-        for tick in 0..3000 {
-            let frame = leg::body(620_000_000 + tick * 10_000);
-            for (index, &dev) in [leg::LEFT_ANKLE, leg::RIGHT_ANKLE].iter().enumerate() {
-                if !lost.contains(&dev) {
-                    continue;
-                }
-                let truth = frame.samples[(dev - 1) as usize];
-                let input = TrackerSample {
-                    status: 4,
-                    state: 1,
-                    ..truth
-                };
-                let refs = frame.references_for(dev, lost);
-                let out = ridge.step(input, &refs);
-                assert_output_bits(&out, &repeated.step(input, &refs));
-                let baseline = joint.step(input, &refs);
-                selected[index] |= out
-                    .events
-                    .iter()
-                    .any(|e| e.reference == Some(ReferenceId::Ridge));
-                ridge_error[index] += (out.position - truth.position).norm();
-                joint_error[index] += (baseline.position - truth.position).norm();
-                count[index] += 1;
-            }
+fn experimental_invariance_replay(method: Method, gate: Gate, flags: u8) -> Vec<EstimateOutput> {
+    let mut params = Params {
+        settle_s: 0.0,
+        ready_samples: 20,
+        ready_pairs: 10,
+        ridge_ready_samples: 20,
+        ridge_solve_s: 1.0,
+        horizon_s: [0.1, 0.3],
+        ..Params::default()
+    };
+    for (bit, name) in ["turn_select", "turn_ood", "resume_fix"].iter().enumerate() {
+        params
+            .set(name, if flags & (1 << bit) == 0 { "0" } else { "1" })
+            .unwrap();
+    }
+    let mut estimator = Estimator::new(params).unwrap();
+    estimator.set_method(method);
+    estimator.set_gate(gate);
+    estimator.set_calibrated(true, 0);
+    estimator.observe_floor(0.0);
+    let mut outputs = Vec::new();
+    for tick in 0..180 {
+        let (mut sample, mut refs) = linear_scene(tick * 100_000);
+        if tick >= 100 && !(130..140).contains(&tick) {
+            sample.status = 4;
+            sample.state = 1;
+            // The loss orientation remains below the turn threshold. Score
+            // gating still exercises prediction, reference loss and resumption.
+            sample.rotation = leg::rx(if tick % 2 == 0 {
+                0.0
+            } else {
+                9.9_f64.to_radians()
+            });
         }
-        for (index, &dev) in [leg::LEFT_ANKLE, leg::RIGHT_ANKLE].iter().enumerate() {
-            if count[index] == 0 {
-                continue;
+        if (115..120).contains(&tick) || (155..160).contains(&tick) {
+            refs.clear();
+        }
+        outputs.push(estimator.step(sample, &refs));
+    }
+    outputs
+}
+
+#[test]
+fn all_experimental_flags_preserve_score_output_and_pre_turn_still_output_bits() {
+    for method in [Method::Joint, Method::Ridge] {
+        for gate in [Gate::Score, Gate::Turn] {
+            let expected = experimental_invariance_replay(method, gate, 0);
+            assert!(expected.iter().skip(100).any(|out| {
+                out.phase
+                    == if gate == Gate::Score {
+                        Phase::Estimating
+                    } else {
+                        Phase::Holding
+                    }
+            }));
+            if gate == Gate::Turn {
+                assert!(expected.iter().any(|out| out.events.iter().any(|event| {
+                    event.kind == EventKind::Hold && event.reason == Some(Reason::Still)
+                })));
             }
-            assert!(selected[index], "ridge was never selected for {dev}");
-            let ridge_mean = ridge_error[index] / count[index] as f64;
-            let joint_mean = joint_error[index] / count[index] as f64;
-            // LE-10(13) explicitly allows a design follow-up if this provisional
-            // goal fails. Keep the physical fixture and defaults unchanged and
-            // report the actual result, rather than making that goal a fake pass.
-            println!(
-                "LE10(13) both={both} tracker={dev} ridge_mean_m={ridge_mean:.12} joint_mean_m={joint_mean:.12} half_goal={}",
-                ridge_mean <= joint_mean * 0.5
-            );
-            assert!(ridge_mean.is_finite() && joint_mean.is_finite());
+            for flags in 1..8 {
+                let actual = experimental_invariance_replay(method, gate, flags);
+                for (actual, expected) in actual.iter().zip(&expected) {
+                    assert_output_bits(actual, expected);
+                }
+            }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct ReplayVariant {
+    name: &'static str,
+    method: Method,
+    gate: Gate,
+    experiments: bool,
+}
+
+const SCORE_VARIANTS: [ReplayVariant; 2] = [
+    ReplayVariant {
+        name: "joint",
+        method: Method::Joint,
+        gate: Gate::Score,
+        experiments: false,
+    },
+    ReplayVariant {
+        name: "ridge",
+        method: Method::Ridge,
+        gate: Gate::Score,
+        experiments: false,
+    },
+];
+const TURN_VARIANTS: [ReplayVariant; 3] = [
+    ReplayVariant {
+        name: "joint,gate=turn",
+        method: Method::Joint,
+        gate: Gate::Turn,
+        experiments: false,
+    },
+    ReplayVariant {
+        name: "ridge,gate=turn",
+        method: Method::Ridge,
+        gate: Gate::Turn,
+        experiments: false,
+    },
+    ReplayVariant {
+        name: "ridge,gate=turn,turn_select=1,turn_ood=1,resume_fix=1",
+        method: Method::Ridge,
+        gate: Gate::Turn,
+        experiments: true,
+    },
+];
+
+#[derive(Clone, Copy, Default)]
+struct ReplayMetric {
+    mean_m: [f64; 2],
+    selected_ridge: bool,
+}
+
+fn replay_leg_loss(
+    kind: leg::BodyKind,
+    start: usize,
+    both: bool,
+    variant: ReplayVariant,
+) -> ReplayMetric {
+    let mut estimator = trained_snapshots(kind, variant.experiments)[start].clone();
+    estimator.set_method(variant.method);
+    estimator.set_gate(variant.gate);
+    let mut repeated = estimator.clone();
+    let lost: &[u32] = if both {
+        &[leg::LEFT_ANKLE, leg::RIGHT_ANKLE]
+    } else {
+        &[leg::RIGHT_ANKLE]
+    };
+    let mut errors = [0.0; 2];
+    let mut count = [0_u64; 2];
+    let mut selected_ridge = false;
+    let start_us = 620_000_000 + start as u64 * 10_000_000;
+    for tick in 0..3000 {
+        let frame = leg::body_kind(start_us + tick * 10_000, kind);
+        // Left then right is fixed, including simultaneous loss. Both missing
+        // ankles are excluded as references before either sample is prepared.
+        for (index, &dev) in [leg::LEFT_ANKLE, leg::RIGHT_ANKLE].iter().enumerate() {
+            if !lost.contains(&dev) {
+                continue;
+            }
+            let truth = frame.samples[(dev - 1) as usize];
+            let input = TrackerSample {
+                status: 4,
+                state: 1,
+                ..truth
+            };
+            let refs = frame.references_for(dev, lost);
+            let output = estimator.step(input, &refs);
+            assert_output_bits(&output, &repeated.step(input, &refs));
+            selected_ridge |= output.events.iter().any(|e| {
+                e.reference == Some(ReferenceId::Ridge)
+                    && matches!(
+                        e.kind,
+                        EventKind::Start | EventKind::Resume | EventKind::Switch
+                    )
+            });
+            errors[index] += (output.position - truth.position).norm();
+            count[index] += 1;
+        }
+    }
+    let mut mean_m = [0.0; 2];
+    for index in 0..2 {
+        if count[index] != 0 {
+            mean_m[index] = errors[index] / count[index] as f64;
+        }
+    }
+    ReplayMetric {
+        mean_m,
+        selected_ridge,
+    }
+}
+
+fn print_metric(
+    kind: leg::BodyKind,
+    start: Option<usize>,
+    both: bool,
+    variant: ReplayVariant,
+    mean_m: [f64; 2],
+) {
+    let loss = if both { "both" } else { "right" };
+    let start = start.map_or_else(
+        || "mean6".to_owned(),
+        |index| ((20 + index * 10) % 60).to_string(),
+    );
+    for (index, ankle) in ["left", "right"].iter().enumerate() {
+        if both || index == 1 {
+            println!(
+                "LE15 body={} start_s={start} loss={loss} ankle={ankle} variant={} mean_m={:.12}",
+                kind.name(),
+                variant.name,
+                mean_m[index],
+            );
+        }
+    }
+}
+
+fn compare_leg_variants(variants: &[ReplayVariant], check_score_models: bool) {
+    let mut selected_ridge = false;
+    for kind in [leg::BodyKind::A, leg::BodyKind::B] {
+        for both in [false, true] {
+            let mut totals = vec![[0.0; 2]; variants.len()];
+            for start in 0..6 {
+                for (index, &variant) in variants.iter().enumerate() {
+                    let metric = replay_leg_loss(kind, start, both, variant);
+                    selected_ridge |= metric.selected_ridge;
+                    print_metric(kind, Some(start), both, variant, metric.mean_m);
+                    for (total, mean) in totals[index].iter_mut().zip(metric.mean_m) {
+                        *total += mean / 6.0;
+                    }
+                }
+            }
+            for (&variant, &means) in variants.iter().zip(&totals) {
+                print_metric(kind, None, both, variant, means);
+            }
+            if check_score_models {
+                for (index, ankle) in ["left", "right"].iter().enumerate() {
+                    if both || index == 1 {
+                        assert!(
+                            totals[1][index] <= totals[0][index],
+                            "body={} both={both} ankle={ankle}: ridge={} joint={}",
+                            kind.name(),
+                            totals[1][index],
+                            totals[0][index],
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if check_score_models {
+        assert!(
+            selected_ridge,
+            "the score gate must select ridge at least once"
+        );
+    }
+}
+
+#[test]
+fn score_gated_models_compare_two_bodies_six_starts_and_repeat_every_output_bit() {
+    compare_leg_variants(&SCORE_VARIANTS, true);
+}
+
+#[test]
+#[ignore = "LE-15(7): debug fixture comparison exceeds 60 seconds; report with --release --ignored"]
+fn turn_gated_models_report_two_bodies_six_starts_without_an_accuracy_goal() {
+    // These values are reports, not acceptance thresholds. The score-gated
+    // model comparison above is the only numerical accuracy acceptance test.
+    compare_leg_variants(&TURN_VARIANTS, false);
 }
 
 #[test]
