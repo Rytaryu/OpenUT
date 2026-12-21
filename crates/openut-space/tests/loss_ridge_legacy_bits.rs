@@ -1,8 +1,11 @@
-//! Pre-LE-17 output fingerprints on a platform-independent arithmetic corpus.
+//! Pre-LE-17 output fingerprints on a fixed-duration arithmetic corpus.
 //!
-//! Captured before the change at c5a5053c676806c900c320f2bcdae45878079863.
+//! Captured from commit c5a5053c676806c900c320f2bcdae45878079863.
 //! Inputs use binary fractions and exact identity/half-turn rotations. Decay
 //! times are huge so each exponential rounds to one; offset decay is zero.
+//! Fix recovery duration so platform-specific hypot precision cannot change
+//! position bits through a norm-derived blend duration. Baseline and current
+//! outputs also match under both system hypot and a sqrt(x*x+y*y) substitute.
 //! The fingerprints cover output float bits and every legacy event field.
 
 use openut_space::estimate::{
@@ -28,6 +31,8 @@ fn legacy_params() -> Params {
         score_tau_s: 1e300,
         offset_tau_s: 0.0,
         ridge_offset_tau_s: 0.0,
+        blend_min_s: 1.0,
+        blend_max_s: 1.0,
         ridge_range_margin: 10.0,
         use_max_m: 10.0,
         ..Params::default()
@@ -253,16 +258,16 @@ fn legacy_method_and_gate_outputs_match_the_pre_le17_corpus_bits() {
             Method::Joint,
             Gate::Score,
             "joint,score",
-            0x3ccfb9bf450f80e4,
+            0x19789126ab5e50b5,
         ),
-        (Method::Joint, Gate::Turn, "joint,turn", 0x5322ccace5cd33a7),
+        (Method::Joint, Gate::Turn, "joint,turn", 0x5ccd577e125ae7ab),
         (
             Method::Ridge,
             Gate::Score,
             "ridge,score",
-            0xd94e329fa357ba71,
+            0x8ccfb75fe63290e4,
         ),
-        (Method::Ridge, Gate::Turn, "ridge,turn", 0x4755501dff4739c8),
+        (Method::Ridge, Gate::Turn, "ridge,turn", 0x99f61223928c83bd),
     ] {
         let (hash, estimated, ridge_events) = corpus(method, gate);
         println!(
