@@ -9,8 +9,20 @@ use openut_space::{Quat, Vec3};
 #[path = "common/loss_ridge_body.rs"]
 mod leg;
 
+// LE-10/LE-15 fixtures keep their original model and thresholds. LE-17's
+// defaults are reported separately below without replacing the old goals.
+fn legacy_params() -> Params {
+    Params {
+        ridge_refs: 1.0,
+        ridge_hip: 0.0,
+        ridge_mu: 0.001,
+        turn_ood: 0.0,
+        ..Params::default()
+    }
+}
+
 fn configured(method: Method, gate: Gate) -> Estimator {
-    let mut estimator = Estimator::default();
+    let mut estimator = Estimator::new(legacy_params()).unwrap();
     estimator.set_method(method);
     estimator.set_gate(gate);
     estimator.set_calibrated(true, 0);
@@ -44,19 +56,31 @@ fn assert_output_bits(actual: &EstimateOutput, expected: &EstimateOutput) {
 // Capture before each snapshot's first sample: the first has exactly 6000
 // training frames, and the remaining snapshots continue the same live model.
 // Body A and the defaults are preserved from LE-10; no metric tunes this input.
-fn trained_snapshots(kind: leg::BodyKind, experiments: bool) -> &'static [Estimator] {
+fn trained_snapshots(
+    kind: leg::BodyKind,
+    experiments: bool,
+    redesigned: bool,
+) -> &'static [Estimator] {
     static A: OnceLock<Vec<Estimator>> = OnceLock::new();
     static B: OnceLock<Vec<Estimator>> = OnceLock::new();
     static A_EXPERIMENTS: OnceLock<Vec<Estimator>> = OnceLock::new();
     static B_EXPERIMENTS: OnceLock<Vec<Estimator>> = OnceLock::new();
-    let cache = match (kind, experiments) {
-        (leg::BodyKind::A, false) => &A,
-        (leg::BodyKind::B, false) => &B,
-        (leg::BodyKind::A, true) => &A_EXPERIMENTS,
-        (leg::BodyKind::B, true) => &B_EXPERIMENTS,
+    static A_REDESIGNED: OnceLock<Vec<Estimator>> = OnceLock::new();
+    static B_REDESIGNED: OnceLock<Vec<Estimator>> = OnceLock::new();
+    let cache = match (kind, experiments, redesigned) {
+        (leg::BodyKind::A, false, false) => &A,
+        (leg::BodyKind::B, false, false) => &B,
+        (leg::BodyKind::A, true, false) => &A_EXPERIMENTS,
+        (leg::BodyKind::B, true, false) => &B_EXPERIMENTS,
+        (leg::BodyKind::A, _, true) => &A_REDESIGNED,
+        (leg::BodyKind::B, _, true) => &B_REDESIGNED,
     };
     cache.get_or_init(|| {
-        let mut params = Params::default();
+        let mut params = if redesigned {
+            Params::default()
+        } else {
+            legacy_params()
+        };
         if experiments {
             for name in ["turn_select", "turn_ood", "resume_fix"] {
                 params.set(name, "1").unwrap();
@@ -96,7 +120,7 @@ fn trained_snapshots(kind: leg::BodyKind, experiments: bool) -> &'static [Estima
 }
 
 fn trained_ridge() -> Estimator {
-    trained_snapshots(leg::BodyKind::A, false)[0].clone()
+    trained_snapshots(leg::BodyKind::A, false, false)[0].clone()
 }
 
 fn constant_sample(at_us: u64, status: i8, rotation: Quat) -> TrackerSample {
@@ -233,7 +257,7 @@ fn experimental_invariance_replay(method: Method, gate: Gate, flags: u8) -> Vec<
         ridge_ready_samples: 20,
         ridge_solve_s: 1.0,
         horizon_s: [0.1, 0.3],
-        ..Params::default()
+        ..legacy_params()
     };
     for (bit, name) in ["turn_select", "turn_ood", "resume_fix"].iter().enumerate() {
         params
@@ -301,6 +325,7 @@ struct ReplayVariant {
     method: Method,
     gate: Gate,
     experiments: bool,
+    redesigned: bool,
 }
 
 const SCORE_VARIANTS: [ReplayVariant; 2] = [
@@ -309,32 +334,51 @@ const SCORE_VARIANTS: [ReplayVariant; 2] = [
         method: Method::Joint,
         gate: Gate::Score,
         experiments: false,
+        redesigned: false,
     },
     ReplayVariant {
         name: "ridge",
         method: Method::Ridge,
         gate: Gate::Score,
         experiments: false,
+        redesigned: false,
     },
 ];
-const TURN_VARIANTS: [ReplayVariant; 3] = [
+const TURN_VARIANTS: [ReplayVariant; 5] = [
     ReplayVariant {
         name: "joint,gate=turn",
         method: Method::Joint,
         gate: Gate::Turn,
         experiments: false,
+        redesigned: false,
     },
     ReplayVariant {
         name: "ridge,gate=turn",
         method: Method::Ridge,
         gate: Gate::Turn,
         experiments: false,
+        redesigned: false,
     },
     ReplayVariant {
         name: "ridge,gate=turn,turn_select=1,turn_ood=1,resume_fix=1",
         method: Method::Ridge,
         gate: Gate::Turn,
         experiments: true,
+        redesigned: false,
+    },
+    ReplayVariant {
+        name: "ridge,gate=turn",
+        method: Method::Ridge,
+        gate: Gate::Turn,
+        experiments: false,
+        redesigned: true,
+    },
+    ReplayVariant {
+        name: "ridge",
+        method: Method::Ridge,
+        gate: Gate::Score,
+        experiments: false,
+        redesigned: true,
     },
 ];
 
@@ -350,7 +394,8 @@ fn replay_leg_loss(
     both: bool,
     variant: ReplayVariant,
 ) -> ReplayMetric {
-    let mut estimator = trained_snapshots(kind, variant.experiments)[start].clone();
+    let mut estimator =
+        trained_snapshots(kind, variant.experiments, variant.redesigned)[start].clone();
     estimator.set_method(variant.method);
     estimator.set_gate(variant.gate);
     let mut repeated = estimator.clone();
@@ -418,9 +463,14 @@ fn print_metric(
     for (index, ankle) in ["left", "right"].iter().enumerate() {
         if both || index == 1 {
             println!(
-                "LE15 body={} start_s={start} loss={loss} ankle={ankle} variant={} mean_m={:.12}",
+                "LE15 body={} start_s={start} loss={loss} ankle={ankle} variant={} settings={} mean_m={:.12}",
                 kind.name(),
                 variant.name,
+                if variant.redesigned {
+                    "LE17-defaults"
+                } else {
+                    "LE15-legacy"
+                },
                 mean_m[index],
             );
         }
@@ -476,8 +526,10 @@ fn score_gated_models_compare_two_bodies_six_starts_and_repeat_every_output_bit(
 #[test]
 #[ignore = "LE-15(7): debug fixture comparison exceeds 60 seconds; report with --release --ignored"]
 fn turn_gated_models_report_two_bodies_six_starts_without_an_accuracy_goal() {
-    // These values are reports, not acceptance thresholds. The score-gated
-    // model comparison above is the only numerical accuracy acceptance test.
+    // These values are reports, not acceptance thresholds. Keep the original
+    // LE-15 rows and append the two LE-17 default rows on the exact same body,
+    // training history, starts, masks and sampling rate. The score-gated
+    // legacy comparison above remains the numerical accuracy acceptance test.
     compare_leg_variants(&TURN_VARIANTS, false);
 }
 
@@ -606,8 +658,8 @@ fn ridge_reference_switches_and_recovery_start_at_the_previous_output() {
 }
 
 #[test]
-fn ridge_defaults_in_fixture_are_the_documented_values() {
-    let params = Params::default();
+fn legacy_ridge_fixture_keeps_the_pre_le17_values_explicit() {
+    let params = legacy_params();
     assert_eq!(params.ridge_mu, 0.001);
     assert_eq!(params.ridge_ready_samples, 600);
     assert_eq!(params.ridge_offset_tau_s, 3.0);

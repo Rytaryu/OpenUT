@@ -8,13 +8,24 @@ const Q: u32 = 9;
 const TARGETS: [u32; 2] = [1, 2];
 const STEP: u64 = 100_000;
 
+// These LE-15/LE-16 regressions retain their original slot masks and model.
+fn legacy_defaults() -> Params {
+    Params {
+        ridge_refs: 1.0,
+        ridge_hip: 0.0,
+        ridge_mu: 0.001,
+        turn_ood: 0.0,
+        ..Params::default()
+    }
+}
+
 fn params() -> Params {
     Params {
         settle_s: 0.0,
         ridge_ready_samples: 10,
         ridge_solve_s: 0.1,
         ridge_range_margin: 1.0,
-        ..Params::default()
+        ..legacy_defaults()
     }
 }
 
@@ -406,7 +417,7 @@ fn unused_ridge_outlier_reset_preserves_every_joint_output_and_event_bit() {
     for gate in [Gate::Score, Gate::Turn] {
         let legacy = Params {
             learn_guard: 0.0,
-            ..Params::default()
+            ..legacy_defaults()
         };
         let mut joint = estimator(Method::Joint, legacy.clone());
         joint.set_gate(gate);

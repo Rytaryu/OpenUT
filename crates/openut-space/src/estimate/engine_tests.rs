@@ -605,7 +605,15 @@ fn guard_diagnostics_separate_jump_and_hmd_checks_and_survive_model_resets() {
 
 #[test]
 fn diagnostics_report_the_exact_available_subset_and_turn_without_coordinates() {
-    let mut estimator = Estimator::default();
+    // This chapter-50 fixture checks the previous reference-slot policy.
+    let mut estimator = Estimator::new(Params {
+        ridge_refs: 1.0,
+        ridge_hip: 0.0,
+        ridge_mu: 0.001,
+        turn_ood: 0.0,
+        ..Params::default()
+    })
+    .unwrap();
     estimator.set_method(Method::Ridge);
     estimator.set_gate(Gate::Turn);
     estimator.set_calibrated(true, 0);
@@ -642,7 +650,15 @@ fn diagnostics_report_the_exact_available_subset_and_turn_without_coordinates() 
 
 #[test]
 fn ignored_reference_diagnostics_count_each_overflow_once_per_model_lifetime() {
-    let mut estimator = Estimator::default();
+    // This chapter-50 fixture checks the previous reference-slot policy.
+    let mut estimator = Estimator::new(Params {
+        ridge_refs: 1.0,
+        ridge_hip: 0.0,
+        ridge_mu: 0.001,
+        turn_ood: 0.0,
+        ..Params::default()
+    })
+    .unwrap();
     estimator.set_method(Method::Ridge);
     estimator.set_calibrated(true, 0);
     for tick in 0..3 {
@@ -666,4 +682,169 @@ fn ignored_reference_diagnostics_count_each_overflow_once_per_model_lifetime() {
         .collect();
     estimator.step(sample, &references);
     assert_eq!(estimator.statistics().ignored_ridge_references, 2);
+}
+
+#[test]
+fn turn_ood_two_returns_from_out_of_range_joint_on_the_next_loss_pose_without_solving() {
+    let f = selector_fixture();
+    let mut estimator = f.estimator.clone();
+    estimator.params.turn_ood = 2.0;
+    let params = estimator.params.clone();
+    let t = estimator.trackers.get_mut(&1).unwrap();
+    t.turned = true;
+    t.loss_rotation = Some(f.sample.rotation);
+    connect_ridge(
+        t,
+        &f.sample,
+        &f.frame,
+        f.model.clone(),
+        &params,
+        EventKind::Start,
+        &mut Vec::new(),
+    );
+    let previous = t.last_position.unwrap();
+    let mut outside = f.refs[&ReferenceId::Hmd];
+    outside.position.y += 1.0;
+    let before = estimator.ridge_status(1).unwrap().solves;
+    let fallback = estimator.prepare(f.sample, &[outside]);
+    assert_eq!(fallback.phase, Phase::Estimating);
+    assert!(
+        fallback
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::Switch && e.reference == Some(ReferenceId::Hmd))
+    );
+    vector_bits(fallback.position, previous);
+    assert!(estimator.trackers[&1].ridge_active.is_none());
+    let mut sample = f.sample;
+    sample.at_us += 10_000;
+    let returned = estimator.prepare(
+        sample,
+        &[Reference {
+            at_us: sample.at_us,
+            ..f.refs[&ReferenceId::Hmd]
+        }],
+    );
+    assert!(
+        returned
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::Switch && e.reference == Some(ReferenceId::Ridge))
+    );
+    vector_bits(returned.position, fallback.position);
+    assert!(estimator.trackers[&1].ridge_active.is_some());
+    assert_eq!(estimator.ridge_status(1).unwrap().solves, before);
+}
+
+#[test]
+fn turn_ood_two_returns_after_hmd_recovers_while_the_controller_pair_remains_available() {
+    let f = selector_fixture();
+    let mut estimator = f.estimator.clone();
+    estimator.params.turn_ood = 2.0;
+    let params = estimator.params.clone();
+    let t = estimator.trackers.get_mut(&1).unwrap();
+    t.pairs
+        .insert(ReferenceId::Left, t.pairs[&ReferenceId::Hmd].clone());
+    t.turned = true;
+    t.loss_rotation = Some(f.sample.rotation);
+    connect_ridge(
+        t,
+        &f.sample,
+        &f.frame,
+        f.model.clone(),
+        &params,
+        EventKind::Start,
+        &mut Vec::new(),
+    );
+    let previous = t.last_position.unwrap();
+    let left = Reference {
+        id: ReferenceId::Left,
+        ..f.refs[&ReferenceId::Hmd]
+    };
+    let fallback = estimator.prepare(f.sample, &[left]);
+    assert!(
+        fallback
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::Switch && e.reference == Some(ReferenceId::Left))
+    );
+    vector_bits(fallback.position, previous);
+    let mut sample = f.sample;
+    sample.at_us += 10_000;
+    let references = [
+        Reference {
+            at_us: sample.at_us,
+            ..left
+        },
+        Reference {
+            at_us: sample.at_us,
+            ..f.refs[&ReferenceId::Hmd]
+        },
+    ];
+    let returned = estimator.prepare(sample, &references);
+    assert!(
+        returned
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::Switch && e.reference == Some(ReferenceId::Ridge))
+    );
+    vector_bits(returned.position, fallback.position);
+}
+
+#[test]
+fn return_to_ridge_select_one_requires_a_strictly_lower_model_score() {
+    let f = selector_fixture();
+    let mut params = f.estimator.params.clone();
+    params.turn_select = 1.0;
+    let source = &f.estimator.trackers[&1];
+    let score = best_pair(source, &f.refs, &params)
+        .unwrap()
+        .1
+        .score()
+        .unwrap();
+    for (next, selected) in [
+        (Some(score * 0.5), true),
+        (Some(score), false),
+        (Some(score * 2.0), false),
+        (None, false),
+    ] {
+        let mut tracker = source.clone();
+        tracker.turned = true;
+        let mut events = Vec::new();
+        connect_candidate(
+            &mut tracker,
+            &f.sample,
+            &f.refs,
+            None,
+            &params,
+            Gate::Turn,
+            EventKind::Start,
+            Candidate::Unavailable,
+            &mut events,
+        );
+        assert!(tracker.active.is_some());
+        events.clear();
+        let mut model = f.model.clone();
+        model.score = next;
+        assert_eq!(
+            return_to_ridge(
+                &mut tracker,
+                &f.sample,
+                &f.refs,
+                &f.frame,
+                model,
+                &params,
+                &mut events
+            ),
+            selected
+        );
+        assert_eq!(events.len(), usize::from(selected));
+        if selected {
+            assert_eq!(events[0].kind, EventKind::Switch);
+            assert_eq!(events[0].reference, Some(ReferenceId::Ridge));
+        } else {
+            assert!(tracker.active.is_some());
+            assert!(tracker.ridge_active.is_none());
+        }
+    }
 }

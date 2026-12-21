@@ -34,6 +34,8 @@ pub struct Params {
     pub runaway_end_s: f64,
     pub runaway_max_s: f64,
     pub ridge_slots: usize,
+    pub ridge_refs: f64,
+    pub ridge_hip: f64,
     pub ridge_mu: f64,
     pub ridge_tau_s: f64,
     pub ridge_solve_s: f64,
@@ -48,6 +50,15 @@ pub struct Params {
     pub ref_guard_jump_m: f64,
     pub ref_guard_s: f64,
     pub learn_guard: f64,
+    pub part_torso_gap_m: f64,
+    pub part_torso_below_m: f64,
+    pub part_foot_max_m: f64,
+    pub part_side_hmd_m: f64,
+    pub part_side_gap_m: f64,
+    pub part_side_level_m: f64,
+    pub part_votes: u64,
+    pub part_agree: f64,
+    pub part_window: usize,
 }
 
 impl Default for Params {
@@ -83,7 +94,9 @@ impl Default for Params {
             runaway_end_s: 1.0,
             runaway_max_s: 10.0,
             ridge_slots: 4,
-            ridge_mu: 0.001,
+            ridge_refs: 0.0,
+            ridge_hip: 1.0,
+            ridge_mu: 0.0001,
             ridge_tau_s: 1800.0,
             ridge_solve_s: 10.0,
             ridge_ready_samples: 600,
@@ -91,12 +104,21 @@ impl Default for Params {
             ridge_range_margin: 0.1,
             turn_deg: 10.0,
             turn_select: 0.0,
-            turn_ood: 0.0,
+            turn_ood: 2.0,
             resume_fix: 0.0,
             ref_guard_hmd_m: 2.5,
             ref_guard_jump_m: 0.2,
             ref_guard_s: 5.0,
             learn_guard: 1.0,
+            part_torso_gap_m: 0.25,
+            part_torso_below_m: 0.10,
+            part_foot_max_m: 0.45,
+            part_side_hmd_m: 1.0,
+            part_side_gap_m: 0.10,
+            part_side_level_m: 0.06,
+            part_votes: 10,
+            part_agree: 0.9,
+            part_window: 60,
         }
     }
 }
@@ -150,6 +172,12 @@ impl Params {
             self.turn_deg,
             self.ref_guard_hmd_m,
             self.ref_guard_jump_m,
+            self.part_torso_gap_m,
+            self.part_torso_below_m,
+            self.part_foot_max_m,
+            self.part_side_hmd_m,
+            self.part_side_gap_m,
+            self.part_side_level_m,
         ];
         if positive.into_iter().any(|v| !v.is_finite() || v <= 0.0)
             || nonnegative.into_iter().any(|v| !v.is_finite() || v < 0.0)
@@ -161,12 +189,19 @@ impl Params {
             || self.ridge_ready_samples == 0
             || [
                 self.turn_select,
-                self.turn_ood,
                 self.resume_fix,
                 self.learn_guard,
+                self.ridge_refs,
+                self.ridge_hip,
             ]
             .into_iter()
             .any(|value| value != 0.0 && value != 1.0)
+            || ![0.0, 1.0, 2.0].contains(&self.turn_ood)
+            || self.part_votes == 0
+            || self.part_window == 0
+            || !self.part_agree.is_finite()
+            || self.part_agree <= 0.0
+            || self.part_agree > 1.0
             || self.turn_deg > 180.0
             || self.blend_min_s > self.blend_max_s
             || self.horizon_s[0] > self.horizon_s[1]
@@ -191,17 +226,22 @@ impl Params {
                 a.trim().parse().map_err(|_| error())?,
                 b.trim().parse().map_err(|_| error())?,
             ];
-        } else if name == "ridge_slots" {
-            next.ridge_slots = value.parse().map_err(|_| error())?;
+        } else if matches!(name, "ridge_slots" | "part_window") {
+            let v = value.parse().map_err(|_| error())?;
+            match name {
+                "ridge_slots" => next.ridge_slots = v,
+                _ => next.part_window = v,
+            }
         } else if matches!(
             name,
-            "ready_samples" | "ready_pairs" | "ridge_ready_samples"
+            "ready_samples" | "ready_pairs" | "ridge_ready_samples" | "part_votes"
         ) {
             let v = value.parse().map_err(|_| error())?;
             match name {
                 "ready_samples" => next.ready_samples = v,
                 "ready_pairs" => next.ready_pairs = v,
-                _ => next.ridge_ready_samples = v,
+                "ridge_ready_samples" => next.ridge_ready_samples = v,
+                _ => next.part_votes = v,
             }
         } else {
             let v = value.parse().map_err(|_| error())?;
@@ -233,6 +273,8 @@ impl Params {
                 "runaway_end_s" => next.runaway_end_s = v,
                 "runaway_max_s" => next.runaway_max_s = v,
                 "ridge_mu" => next.ridge_mu = v,
+                "ridge_refs" => next.ridge_refs = v,
+                "ridge_hip" => next.ridge_hip = v,
                 "ridge_tau_s" => next.ridge_tau_s = v,
                 "ridge_solve_s" => next.ridge_solve_s = v,
                 "ridge_offset_tau_s" => next.ridge_offset_tau_s = v,
@@ -245,6 +287,13 @@ impl Params {
                 "ref_guard_jump_m" => next.ref_guard_jump_m = v,
                 "ref_guard_s" => next.ref_guard_s = v,
                 "learn_guard" => next.learn_guard = v,
+                "part_torso_gap_m" => next.part_torso_gap_m = v,
+                "part_torso_below_m" => next.part_torso_below_m = v,
+                "part_foot_max_m" => next.part_foot_max_m = v,
+                "part_side_hmd_m" => next.part_side_hmd_m = v,
+                "part_side_gap_m" => next.part_side_gap_m = v,
+                "part_side_level_m" => next.part_side_level_m = v,
+                "part_agree" => next.part_agree = v,
                 _ => return Err(error()),
             }
         }
@@ -263,14 +312,14 @@ mod tests {
         let params = Params::default();
         assert_eq!(params.ridge_slots, 4);
         assert_eq!(params.ridge_ready_samples, 600);
-        assert_eq!(params.ridge_mu, 0.001);
+        assert_eq!(params.ridge_mu, 0.0001);
         assert_eq!(params.ridge_tau_s, 1800.0);
         assert_eq!(params.ridge_solve_s, 10.0);
         assert_eq!(params.ridge_offset_tau_s, 3.0);
         assert_eq!(params.ridge_range_margin, 0.1);
         assert_eq!(params.turn_deg, 10.0);
         assert_eq!(params.turn_select, 0.0);
-        assert_eq!(params.turn_ood, 0.0);
+        assert_eq!(params.turn_ood, 2.0);
         assert_eq!(params.resume_fix, 0.0);
         assert_eq!(params.ref_guard_hmd_m, 2.5);
         assert_eq!(params.ref_guard_jump_m, 0.2);
@@ -342,7 +391,13 @@ mod tests {
 
     #[test]
     fn turn_experiment_switches_accept_only_binary_values_atomically() {
-        for name in ["turn_select", "turn_ood", "resume_fix", "learn_guard"] {
+        for name in [
+            "turn_select",
+            "resume_fix",
+            "learn_guard",
+            "ridge_refs",
+            "ridge_hip",
+        ] {
             let mut params = Params::default();
             for value in ["1", "0", "1.0", "0.0"] {
                 params.set(name, value).unwrap();
@@ -356,7 +411,8 @@ mod tests {
                 let mut direct = Params::default();
                 match name {
                     "turn_select" => direct.turn_select = invalid,
-                    "turn_ood" => direct.turn_ood = invalid,
+                    "ridge_refs" => direct.ridge_refs = invalid,
+                    "ridge_hip" => direct.ridge_hip = invalid,
                     "resume_fix" => direct.resume_fix = invalid,
                     _ => direct.learn_guard = invalid,
                 }
@@ -372,5 +428,65 @@ mod tests {
         assert!(params.set("ridge_offset_tau_s", "inf").is_ok());
         assert_eq!(params.offset_tau_s, f64::INFINITY);
         assert_eq!(params.ridge_offset_tau_s, f64::INFINITY);
+    }
+
+    #[test]
+    fn parts_defaults_and_named_values_are_validated_atomically() {
+        let p = Params::default();
+        assert_eq!(
+            (p.ridge_refs, p.ridge_hip, p.ridge_mu, p.turn_ood),
+            (0.0, 1.0, 0.0001, 2.0)
+        );
+        assert_eq!((p.part_votes, p.part_agree, p.part_window), (10, 0.9, 60));
+        for name in [
+            "part_torso_gap_m",
+            "part_torso_below_m",
+            "part_foot_max_m",
+            "part_side_hmd_m",
+            "part_side_gap_m",
+            "part_side_level_m",
+        ] {
+            let mut p = p.clone();
+            p.set(name, "0.25").unwrap();
+            for value in ["-1", "NaN", "inf", "-inf"] {
+                let before = p.clone();
+                assert!(p.set(name, value).is_err());
+                assert_eq!(p, before);
+            }
+        }
+        for (name, values) in [
+            ("part_votes", ["0", "-1", "0.5", "NaN"]),
+            ("part_window", ["0", "-1", "0.5", "NaN"]),
+            ("part_agree", ["0", "1.1", "-0.5", "NaN"]),
+        ] {
+            let mut p = p.clone();
+            for value in values {
+                let before = p.clone();
+                assert!(p.set(name, value).is_err());
+                assert_eq!(p, before);
+            }
+        }
+        let mut p = p;
+        for (name, value) in [
+            ("part_votes", "12"),
+            ("part_window", "70"),
+            ("part_agree", "0.95"),
+        ] {
+            p.set(name, value).unwrap();
+        }
+        assert_eq!((p.part_votes, p.part_window, p.part_agree), (12, 70, 0.95));
+    }
+
+    #[test]
+    fn turn_ood_accepts_exactly_three_values() {
+        let mut p = Params::default();
+        for value in ["0", "1", "2", "2.0"] {
+            p.set("turn_ood", value).unwrap();
+        }
+        for value in ["3", "0.5", "1.5", "-1", "NaN", "inf", "-inf"] {
+            let before = p.clone();
+            assert!(p.set("turn_ood", value).is_err());
+            assert_eq!(p, before);
+        }
     }
 }

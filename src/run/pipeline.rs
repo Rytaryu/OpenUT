@@ -282,6 +282,7 @@ pub struct Pipeline {
     estimate: Option<super::estimate::RuntimeEstimate>,
     estimate_settings: crate::config::EstimateSettings,
     pending_estimate_events: Vec<crate::motion_record::Est>,
+    pending_part_events: Vec<openut_space::estimate::PartEvent>,
 }
 
 impl Pipeline {
@@ -343,10 +344,15 @@ impl Pipeline {
                 ..crate::config::EstimateSettings::default()
             },
             pending_estimate_events: Vec::new(),
+            pending_part_events: Vec::new(),
         }
     }
 
     pub fn with_estimation(mut self, settings: crate::config::EstimateSettings) -> Self {
+        if let Some(estimate) = &mut self.estimate {
+            self.pending_part_events
+                .extend(estimate.take_part_events_for_replacement(self.table.now_us()));
+        }
         self.estimate_settings = settings;
         self.estimate = (settings.mode == crate::config::EstimateMode::Estimate)
             .then(|| super::estimate::RuntimeEstimate::new(settings));
@@ -363,6 +369,8 @@ impl Pipeline {
             crate::config::EstimateMode::Hold => {
                 if let Some(estimate) = &mut self.estimate {
                     self.pending_estimate_events.extend(estimate.take_events());
+                    self.pending_part_events
+                        .extend(estimate.take_part_events_for_replacement(at_us));
                 }
                 for (dev, device) in self.devices.iter_mut().enumerate() {
                     device.switched_hold = self
@@ -460,6 +468,24 @@ impl Pipeline {
             events.extend(estimate.take_events());
         }
         events
+    }
+
+    /// Classification notifications are application logs, not motion-record rows.
+    pub fn take_estimate_part_logs(&mut self) -> Vec<String> {
+        let mut events = std::mem::take(&mut self.pending_part_events);
+        if let Some(estimate) = &mut self.estimate {
+            events.extend(estimate.take_part_events());
+        }
+        events
+            .into_iter()
+            .map(|event| {
+                super::estimate::part_log(event, |dev| {
+                    self.devices
+                        .get(usize::try_from(dev).ok()?)
+                        .map(|device| device.name_number)
+                })
+            })
+            .collect()
     }
 
     pub fn estimate_counts(&self) -> Option<super::estimate::Counts> {
@@ -1854,7 +1880,10 @@ mod experimental_mode_tests {
         assert!(pipeline.set_estimate_mode(EstimateMode::Estimate, 80_200_000));
         assert_eq!(
             pipeline.estimate_counts().unwrap(),
-            super::super::estimate::Counts::default()
+            super::super::estimate::Counts {
+                parts: Some(openut_space::estimate::PartStatus::default()),
+                ..super::super::estimate::Counts::default()
+            }
         );
         // A first fresh sample must not jump from the dropped guard's position.
         feed(&mut pipeline, 80_300_000, 0.5);
@@ -1872,5 +1901,114 @@ mod experimental_mode_tests {
                 .get("space_change"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod part_log_tests {
+    use super::*;
+    use crate::config::{EstimateMethod, EstimateMode, EstimateSettings};
+    use crate::motion_record::{DeviceClass, Vr, VrDevice};
+    use openut_space::estimate::PartStatus;
+
+    fn recognized_pipeline() -> Pipeline {
+        let mut config = RunConfig::default();
+        config.bridge.identify_wait_ms = 0;
+        config.body_origin = BodyOrigin::Dongle;
+        config.body_rotation = BodyRotation::IDENTITY;
+        config.estimate.method = EstimateMethod::Ridge;
+        let mut pipeline = Pipeline::from_config(NonZeroU32::MIN, 0, config);
+        pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
+        for tick in 0..=130 {
+            let at_us = tick * 100_000;
+            pipeline.observe_vr_references(Vr {
+                t: at_us,
+                dev: vec![
+                    VrDevice::new(0, DeviceClass::Hmd, None, true, true, 200)
+                        .with_pose([0.0, 1.7, 0.0], [1.0, 0.0, 0.0, 0.0]),
+                ],
+            });
+            for (label, position) in [
+                ('A', [0.0, 1.0, 0.0]),
+                ('B', [-0.2, 0.1, 0.0]),
+                ('C', [0.2, 0.1, 0.0]),
+            ] {
+                pipeline.apply_event(
+                    at_us,
+                    at_us,
+                    &DongleEvent::Pose {
+                        tracker: TrackerLabel(label),
+                        sample: PoseSample {
+                            sequence: 0,
+                            buttons_raw: 0,
+                            position_m: position,
+                            rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
+                            velocity_m_s: [0.0; 3],
+                            angular_velocity_rad_s: [0.0; 3],
+                            unknown_34_35: [0; 2],
+                            tracking_status: 2,
+                            tracking_flags: 0,
+                            extra: vec![],
+                        },
+                    },
+                );
+                pipeline.learn_estimate_after_send();
+            }
+        }
+        let parts = pipeline.estimate_counts().unwrap().parts.unwrap();
+        assert_eq!(parts.torso, Some(0));
+        assert_eq!(parts.left, Some(1));
+        assert_eq!(parts.right, Some(2));
+        // Public display numbers do not have to match bridge indices.
+        for (device, number) in pipeline.devices.iter_mut().zip([42, 7, 19]) {
+            device.name_number = number;
+        }
+        pipeline
+    }
+
+    #[test]
+    fn app_log_drain_joins_numbers_and_keeps_decisions_and_disable_resets_out_of_est_rows() {
+        let mut pipeline = recognized_pipeline();
+        let rows = pipeline.take_estimate_events();
+        assert!(rows.iter().all(|row| row.event != "part"));
+        let mut lines = Vec::new();
+        crate::run::record_estimate_part_logs(&mut pipeline, |line| lines.push(line.to_owned()));
+        assert!(lines.iter().any(|line| {
+            line.starts_with("部位: 胴=#42 左足=#7 右足=#19（決定。票 ")
+        }));
+        assert!(pipeline.take_estimate_part_logs().is_empty());
+        assert!(pipeline.take_estimate_events().is_empty());
+        assert!(pipeline.set_estimate_mode(EstimateMode::Hold, 14_000_000));
+        assert!(pipeline.estimate_counts().is_none());
+        assert_eq!(
+            pipeline.take_estimate_part_logs(),
+            ["部位: 胴=- 左足=- 右足=-（やり直し。票 0）"]
+        );
+        assert!(pipeline.take_estimate_events().is_empty());
+        assert!(!pipeline.set_estimate_mode(EstimateMode::Hold, 14_100_000));
+        assert!(pipeline.take_estimate_part_logs().is_empty());
+        assert!(pipeline.set_estimate_mode(EstimateMode::Estimate, 14_200_000));
+        assert_eq!(
+            pipeline.estimate_counts().unwrap().parts,
+            Some(PartStatus::default())
+        );
+    }
+
+    #[test]
+    fn replacing_an_adapter_preserves_pending_part_decisions_and_a_final_reset() {
+        let pipeline = recognized_pipeline();
+        let mut pipeline = pipeline.with_estimation(EstimateSettings::default());
+        assert_eq!(pipeline.estimate_counts().unwrap().parts, None);
+        let lines = pipeline.take_estimate_part_logs();
+        let decided = lines
+            .iter()
+            .position(|line| line.starts_with("部位: 胴=#42 左足=#7 右足=#19（決定。票 "))
+            .unwrap();
+        let reset = lines
+            .iter()
+            .rposition(|line| line == "部位: 胴=- 左足=- 右足=-（やり直し。票 0）")
+            .unwrap();
+        assert!(decided < reset);
+        assert!(pipeline.take_estimate_part_logs().is_empty());
     }
 }

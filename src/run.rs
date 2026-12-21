@@ -81,6 +81,13 @@ fn record_runtime_logs(
 }
 
 #[cfg(any(windows, test))]
+fn record_estimate_part_logs(pipeline: &mut pipeline::Pipeline, mut record: impl FnMut(&str)) {
+    for line in pipeline.take_estimate_part_logs() {
+        record(&line);
+    }
+}
+
+#[cfg(any(windows, test))]
 fn recording_epoch(now: openut_dongle::run::Stamp) -> openut_dongle::run::Stamp {
     openut_dongle::run::Stamp {
         mono_us: 0,
@@ -1362,6 +1369,9 @@ mod windows {
                     progress
                         .display
                         .update_estimation(pipeline.estimating_slots());
+                    super::record_estimate_part_logs(&mut pipeline, |line| {
+                        log.write(format_args!("{line}"));
+                    });
                     let estimate_events = super::take_estimate_events_for_recording(
                         &mut pipeline,
                         motion_at,
@@ -1682,6 +1692,9 @@ mod windows {
                 });
                 calibration.finish(log);
                 drop(calibration);
+                super::record_estimate_part_logs(&mut pipeline, |line| {
+                    log.write(format_args!("{line}"));
+                });
                 if let Some(main) = &mut motion_main {
                     main.finish_estimates(runtime_clock.now(), pipeline.take_estimate_events());
                 }

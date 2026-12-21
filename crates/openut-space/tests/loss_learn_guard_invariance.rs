@@ -8,7 +8,14 @@ use openut_space::{Quat, Vec3};
 mod leg;
 
 fn configured(method: Method, guard: bool) -> Estimator {
-    let mut params = Params::default();
+    // Preserve the fixed LE-16 model while comparing only its learning guard.
+    let mut params = Params {
+        ridge_refs: 1.0,
+        ridge_hip: 0.0,
+        ridge_mu: 0.001,
+        turn_ood: 0.0,
+        ..Params::default()
+    };
     params
         .set("learn_guard", if guard { "1" } else { "0" })
         .unwrap();
