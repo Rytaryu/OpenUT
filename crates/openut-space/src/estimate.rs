@@ -9,7 +9,9 @@ mod params;
 mod ridge;
 
 use crate::{Quat, Vec3};
-pub use engine::{Diagnostics, Estimator, PairStatus, ScoreObservation, Statistics};
+pub use engine::{
+    Diagnostics, Estimator, LearningGuardStatistics, PairStatus, ScoreObservation, Statistics,
+};
 pub use params::{ParameterError, Params};
 pub use ridge::{RidgeScoreObservation, RidgeStatus, RidgeSubsetStatus};
 

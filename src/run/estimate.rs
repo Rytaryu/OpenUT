@@ -5,7 +5,8 @@ use std::fmt;
 
 use openut_bridge::{Pose as BridgePose, TrackingState};
 use openut_space::estimate::{
-    Estimator, Event, EventKind, Phase, Reason, Reference, ReferenceId, TrackerSample,
+    Estimator, Event, EventKind, LearningGuardStatistics, Phase, Reason, Reference, ReferenceId,
+    TrackerSample,
 };
 use openut_space::{Quat, Vec3};
 
@@ -45,13 +46,14 @@ pub struct Counts {
     pub reference_guard_jump: u64,
     pub reference_guard_hmd: u64,
     pub ignored_ridge_references: u64,
+    pub learning_guard: LearningGuardStatistics,
 }
 
 impl fmt::Display for Counts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "推定開始 {} 回、固定 {} 回、走り出し {} 回、復帰補間 {} 回、学習リセット {:?}、利用可能な組 {} 個 / リッジ準備完了 {} 台、リッジ回帰での推定開始 {} 回、組み合わせ変更 {} 回、静止による固定 {} 回、静止による固定からの推定開始 {} 回、学習範囲外による固定 {} 回、参照の急な移動による除外 {} 回、HMDからの距離による除外 {} 回、参照の枠の超過 {} 件",
+            "推定開始 {} 回、固定 {} 回、走り出し {} 回、復帰補間 {} 回、学習リセット {:?}、利用可能な組 {} 個 / リッジ準備完了 {} 台、リッジ回帰での推定開始 {} 回、組み合わせ変更 {} 回、静止による固定 {} 回、静止による固定からの推定開始 {} 回、学習範囲外による固定 {} 回、走り出しの検知（急な移動）{} 姿勢、走り出しの検知（HMD からの距離）{} 姿勢、学習から外す期間の開始 {} 回、学習から外した見本 {} 件、参照の枠の超過 {} 件",
             self.starts,
             self.holds,
             self.runaways,
@@ -64,8 +66,10 @@ impl fmt::Display for Counts {
             self.still_holds,
             self.still_resumes,
             self.ood_holds,
-            self.reference_guard_jump,
-            self.reference_guard_hmd,
+            self.learning_guard.jump,
+            self.learning_guard.hmd,
+            self.learning_guard.starts,
+            self.learning_guard.samples,
             self.ignored_ridge_references
         )
     }
@@ -472,6 +476,7 @@ impl RuntimeEstimate {
         counts.reference_guard_jump = statistics.reference_guard_jump;
         counts.reference_guard_hmd = statistics.reference_guard_hmd;
         counts.ignored_ridge_references = statistics.ignored_ridge_references;
+        counts.learning_guard = statistics.learning_guard;
         counts
     }
 }
@@ -544,6 +549,51 @@ mod tests {
         );
         adapter.take_events();
         adapter
+    }
+
+    #[test]
+    fn learning_guard_counters_follow_post_send_learning_for_both_methods() {
+        for method in [
+            openut_space::estimate::Method::Joint,
+            openut_space::estimate::Method::Ridge,
+        ] {
+            let mut adapter = RuntimeEstimate::new(EstimateSettings::default());
+            adapter.engine.set_method(method);
+            adapter.calibrated(true, 0);
+            for at_us in (0..=8_000_000).step_by(100_000) {
+                let mut input = pose();
+                if at_us == 2_000_000 {
+                    input.position[0] += 3.0;
+                }
+                let tracked = input;
+                adapter.reference_snapshot(snapshot(at_us, true, true));
+                adapter.prepare(at_us, 2, &mut input);
+                assert_eq!(input, tracked);
+                if at_us == 2_000_000 {
+                    assert_eq!(adapter.counts().learning_guard.hmd, 0);
+                }
+                adapter.learn_after_send();
+            }
+            let counts = adapter.counts();
+            assert_eq!(
+                counts.learning_guard,
+                LearningGuardStatistics {
+                    hmd: 1,
+                    jump: 2,
+                    starts: 1,
+                    samples: 51,
+                }
+            );
+            let line = counts.to_string();
+            for expected in [
+                "走り出しの検知（急な移動）2 姿勢",
+                "走り出しの検知（HMD からの距離）1 姿勢",
+                "学習から外す期間の開始 1 回",
+                "学習から外した見本 51 件",
+            ] {
+                assert!(line.contains(expected), "{line}");
+            }
+        }
     }
 
     #[test]
@@ -886,8 +936,10 @@ mod variant_tests {
             "静止による固定 1 回",
             "静止による固定からの推定開始 1 回",
             "学習範囲外による固定 1 回",
-            "参照の急な移動による除外 0 回",
-            "HMDからの距離による除外 0 回",
+            "走り出しの検知（急な移動）0 姿勢",
+            "走り出しの検知（HMD からの距離）0 姿勢",
+            "学習から外す期間の開始 0 回",
+            "学習から外した見本 0 件",
             "参照の枠の超過 0 件",
         ] {
             assert!(line.contains(expected), "{line}");

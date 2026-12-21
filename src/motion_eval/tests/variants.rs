@@ -21,8 +21,41 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn without_zero_learning_guard_counters(bytes: &[u8], json: bool) -> Vec<u8> {
+    let text = std::str::from_utf8(bytes).unwrap();
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    let mut output = String::new();
+    let mut removed = 0;
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        if json && line.trim_start() == "\"learning_guard\": {\n" {
+            let indent = line.strip_suffix("\"learning_guard\": {\n").unwrap();
+            let expected = format!(
+                "{indent}\"learning_guard\": {{\n{indent}  \"hmd\": 0,\n{indent}  \"jump\": 0,\n{indent}  \"starts\": 0,\n{indent}  \"samples\": 0\n{indent}}},\n"
+            );
+            assert_eq!(lines[index..index + 6].concat(), expected);
+            index += 6;
+            removed += 1;
+            continue;
+        }
+        if !json && line.starts_with("走り出した姿勢の除外:") {
+            assert_eq!(
+                line,
+                "走り出した姿勢の除外: HMDからの距離による検知=0 姿勢 急な移動による検知=0 姿勢 期間開始=0 回 学習から外した見本=0 件\n"
+            );
+            removed += 1;
+        } else {
+            output.push_str(line);
+        }
+        index += 1;
+    }
+    assert_eq!(removed, 2, "one tracker and its combined row");
+    output.into_bytes()
+}
+
 #[test]
-fn default_text_and_json_match_the_pre_le11_recording_replay_bytes() {
+fn default_legacy_tables_match_pre_le11_bytes_with_new_guard_counters_separated() {
     // Captured by the 43d99b3 main binary before LE-11 changes, using the
     // original flat(45) fixture. No platform-dependent trigonometry is involved.
     let fixture = Fixture::new(&flat(45));
@@ -51,7 +84,10 @@ fn default_text_and_json_match_the_pre_le11_recording_replay_bytes() {
             "9e70aef5bfb831a19a14ee524a6da0ef40912f0cd6af473cfe70986137aa8c09",
         ),
     ] {
-        let actual = output(&[&fixture.0], &args);
+        let bytes = output(&[&fixture.0], &args);
+        // LE-16 adds only the explicitly verified zero-valued counter block
+        // for this unchanged, detection-free historical recording.
+        let actual = without_zero_learning_guard_counters(&bytes, args.contains(&"--json"));
         assert_eq!(actual.len(), length);
         assert_eq!(digest(&actual), hash);
     }

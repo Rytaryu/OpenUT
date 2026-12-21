@@ -47,6 +47,7 @@ pub struct Params {
     pub ref_guard_hmd_m: f64,
     pub ref_guard_jump_m: f64,
     pub ref_guard_s: f64,
+    pub learn_guard: f64,
 }
 
 impl Default for Params {
@@ -95,6 +96,7 @@ impl Default for Params {
             ref_guard_hmd_m: 2.5,
             ref_guard_jump_m: 0.2,
             ref_guard_s: 5.0,
+            learn_guard: 1.0,
         }
     }
 }
@@ -157,9 +159,14 @@ impl Params {
             || self.ridge_offset_tau_s < 0.0
             || !(1..=4).contains(&self.ridge_slots)
             || self.ridge_ready_samples == 0
-            || [self.turn_select, self.turn_ood, self.resume_fix]
-                .into_iter()
-                .any(|value| value != 0.0 && value != 1.0)
+            || [
+                self.turn_select,
+                self.turn_ood,
+                self.resume_fix,
+                self.learn_guard,
+            ]
+            .into_iter()
+            .any(|value| value != 0.0 && value != 1.0)
             || self.turn_deg > 180.0
             || self.blend_min_s > self.blend_max_s
             || self.horizon_s[0] > self.horizon_s[1]
@@ -237,6 +244,7 @@ impl Params {
                 "ref_guard_hmd_m" => next.ref_guard_hmd_m = v,
                 "ref_guard_jump_m" => next.ref_guard_jump_m = v,
                 "ref_guard_s" => next.ref_guard_s = v,
+                "learn_guard" => next.learn_guard = v,
                 _ => return Err(error()),
             }
         }
@@ -267,6 +275,7 @@ mod tests {
         assert_eq!(params.ref_guard_hmd_m, 2.5);
         assert_eq!(params.ref_guard_jump_m, 0.2);
         assert_eq!(params.ref_guard_s, 5.0);
+        assert_eq!(params.learn_guard, 1.0);
         assert!(params.validate().is_ok());
     }
 
@@ -333,7 +342,7 @@ mod tests {
 
     #[test]
     fn turn_experiment_switches_accept_only_binary_values_atomically() {
-        for name in ["turn_select", "turn_ood", "resume_fix"] {
+        for name in ["turn_select", "turn_ood", "resume_fix", "learn_guard"] {
             let mut params = Params::default();
             for value in ["1", "0", "1.0", "0.0"] {
                 params.set(name, value).unwrap();
@@ -348,7 +357,8 @@ mod tests {
                 match name {
                     "turn_select" => direct.turn_select = invalid,
                     "turn_ood" => direct.turn_ood = invalid,
-                    _ => direct.resume_fix = invalid,
+                    "resume_fix" => direct.resume_fix = invalid,
+                    _ => direct.learn_guard = invalid,
                 }
                 assert!(direct.validate().is_err(), "{name}={invalid}");
             }

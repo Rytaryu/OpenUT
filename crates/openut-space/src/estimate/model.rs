@@ -691,7 +691,13 @@ mod tests {
             input(i * 100_000, x)
         }
 
-        let mut live = Estimator::default();
+        // This pre-LE-16 fixture deliberately scores an outlier predecessor.
+        // Keep its legacy learning path; guarded exclusion is tested separately.
+        let mut live = Estimator::new(Params {
+            learn_guard: 0.0,
+            ..Params::default()
+        })
+        .unwrap();
         live.set_calibrated(true, 0);
         let mut hold = PoseHold::default();
         for i in 0..999 {

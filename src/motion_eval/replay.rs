@@ -13,8 +13,8 @@ use crate::run::pipeline::MAX_VELOCITY_M_S;
 
 use super::comparison::{IntervalSample, NightReplay, ReadySample, VariantReplay};
 use super::report::{
-    Distribution, Errors, Horizon, ReadCounts, RealLoss, Report, Runaway, ScoreBin, Tracker,
-    Tracking,
+    Distribution, Errors, Horizon, LearningGuard, ReadCounts, RealLoss, Report, Runaway, ScoreBin,
+    Tracker, Tracking,
 };
 use super::select::{GridWindow, Rejected, base, select, spacing_us};
 use super::{Options, Variant};
@@ -882,6 +882,7 @@ struct ActualTracker {
     losses: BTreeMap<String, Vec<CompletedLoss>>,
     tracking: Tracking,
     runaway: Runaway,
+    learning_guard: LearningGuard,
     pending_detections: VecDeque<(u64, f64)>,
     detection_offsets: Vec<f64>,
     last_valid: Option<(Vec3, Vec3)>,
@@ -1132,6 +1133,7 @@ impl ActualTracker {
             real_losses,
             tracking: self.tracking.clone(),
             runaway: self.runaway.clone(),
+            learning_guard: self.learning_guard,
             ..Tracker::default()
         }
     }
@@ -1174,7 +1176,12 @@ fn actual_replay(
             trackers.entry(key).or_default().unusable(pose.t, pose.st);
             continue;
         };
+        let before = estimator.learning_guard_statistics(value.sample.dev);
         let output = estimator.step(value.sample, &context.refs());
+        let guarded = LearningGuard::between(
+            before,
+            estimator.learning_guard_statistics(value.sample.dev),
+        );
         if variant.is_some() {
             learning.after_pose(key, &value.sample, &output, &estimator, &context.refs());
         }
@@ -1182,6 +1189,11 @@ fn actual_replay(
             .entry(key)
             .or_default()
             .add(&value, &output, &estimator);
+        trackers
+            .entry(key)
+            .or_default()
+            .learning_guard
+            .add(&guarded);
         context.remember(key, value.sample, &output);
     }
     for tracker in trackers.values_mut() {
@@ -1191,6 +1203,7 @@ fn actual_replay(
 }
 
 fn merge_actual(target: &mut ActualTracker, source: ActualTracker) {
+    target.learning_guard.add(&source.learning_guard);
     for (group, losses) in source.losses {
         target.losses.entry(group).or_default().extend(losses);
     }

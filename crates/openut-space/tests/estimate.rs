@@ -623,7 +623,20 @@ fn runaway_endings_cover_loss_recovery_and_timeout_reset() {
 
 #[test]
 fn continuous_outliers_reset_but_unobserved_intervals_do_not_count() {
-    let (mut e, mut s, mut r) = frozen_training();
+    // The abrupt 2 m target shift exercises the legacy continuous-outlier
+    // reset, independently of the new five-second learning exclusion.
+    let legacy_training = || {
+        let e = train_with_params(
+            false,
+            Params {
+                learn_guard: 0.0,
+                ..Params::default()
+            },
+        );
+        let (s, r) = body(300.0, false);
+        (e, s, r)
+    };
+    let (mut e, mut s, mut r) = legacy_training();
     s.position.x += 2.0;
     let mut reset = false;
     for i in 0..101 {
@@ -634,7 +647,7 @@ fn continuous_outliers_reset_but_unobserved_intervals_do_not_count() {
     }
     assert!(reset);
     assert!(!e.pair_status(1, ReferenceId::Hmd).unwrap().ready);
-    let (mut e, mut s, mut r) = frozen_training();
+    let (mut e, mut s, mut r) = legacy_training();
     s.position.x += 2.0;
     for i in 0..50 {
         s.at_us = 300_000_000 + i * 100_000;

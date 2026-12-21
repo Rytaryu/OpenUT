@@ -108,8 +108,38 @@ pub struct Runaway {
     pub detected_offset_m: Distribution,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LearningGuard {
+    pub hmd: u64,
+    pub jump: u64,
+    pub starts: u64,
+    pub samples: u64,
+}
+
+impl LearningGuard {
+    pub(super) fn between(
+        before: openut_space::estimate::LearningGuardStatistics,
+        after: openut_space::estimate::LearningGuardStatistics,
+    ) -> Self {
+        Self {
+            hmd: after.hmd.saturating_sub(before.hmd),
+            jump: after.jump.saturating_sub(before.jump),
+            starts: after.starts.saturating_sub(before.starts),
+            samples: after.samples.saturating_sub(before.samples),
+        }
+    }
+
+    pub(super) fn add(&mut self, other: &Self) {
+        self.hmd = self.hmd.saturating_add(other.hmd);
+        self.jump = self.jump.saturating_add(other.jump);
+        self.starts = self.starts.saturating_add(other.starts);
+        self.samples = self.samples.saturating_add(other.samples);
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Tracker {
+    pub learning_guard: LearningGuard,
     pub artificial: BTreeMap<String, Horizon>,
     pub real_losses: BTreeMap<String, RealLoss>,
     pub tracking: Tracking,
@@ -209,6 +239,7 @@ pub fn write_text(report: &Report, out: &mut impl Write) -> io::Result<()> {
         .chain(std::iter::once(("合計", &report.combined)))
     {
         writeln!(out, "\n{name}")?;
+        learning_guard_text(out, &tracker.learning_guard)?;
         let mut horizons: Vec<_> = tracker.artificial.values().collect();
         horizons.sort_by(|a, b| a.length_s.total_cmp(&b.length_s));
         for h in horizons {
@@ -298,5 +329,13 @@ pub fn write_text(report: &Report, out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "値の選定には最初の3夜、その後の検証には別の2夜以上を使用してください。"
+    )
+}
+
+pub(super) fn learning_guard_text(out: &mut impl Write, guard: &LearningGuard) -> io::Result<()> {
+    writeln!(
+        out,
+        "走り出した姿勢の除外: HMDからの距離による検知={} 姿勢 急な移動による検知={} 姿勢 期間開始={} 回 学習から外した見本={} 件",
+        guard.hmd, guard.jump, guard.starts, guard.samples
     )
 }
