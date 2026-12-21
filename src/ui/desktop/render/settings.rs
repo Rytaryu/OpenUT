@@ -230,7 +230,7 @@ fn general_settings(
     (frequency, selected)
 }
 
-const ESTIMATE_LABEL: &str = "トラッキングが止まっても、位置を体の動きに合わせて動かす";
+const ESTIMATE_LABEL: &str = "トラッキング喪失時にトラッカー位置を推定する";
 
 fn frequency_controls(
     ui: &mut egui::Ui,
@@ -732,7 +732,8 @@ mod tests {
                             panel.height(),
                             104.0 + 28.0 * (usize::from(pending) + usize::from(failed)) as f32
                         );
-                        let name = text_rect(&shapes, ESTIMATE_LABEL);
+                        let name =
+                            text_rect(&shapes, "トラッキング喪失時にトラッカー位置を推定する");
                         let frequency = text_rect(&shapes, "電源周波数");
                         assert!(panel.contains_rect(name));
                         assert_eq!(name.left(), panel.left() + 20.0);
