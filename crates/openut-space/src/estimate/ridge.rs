@@ -8,7 +8,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use super::model::Observation;
-use super::{Offset, Params, Reference, ReferenceId, TrackerSample, finite, seconds};
+use super::{
+    Offset, Params, Part, PartPrior, PriorState, PriorStatus, Reference, ReferenceId, SubsetPrior,
+    TrackerSample, finite, seconds,
+};
 #[cfg(test)]
 use crate::Quat;
 use crate::{Mat3, Vec3};
@@ -160,6 +163,12 @@ struct Subset {
     fit_us: Option<u64>,
     solve_us: Option<u64>,
     coefficients: Option<Arc<Vec<[f64; 3]>>>,
+    mixed: bool,
+    saved_gram: Vec<f64>,
+    saved_rhs: Vec<[f64; 3]>,
+    saved_samples: u64,
+    saved_min: Vec<f64>,
+    saved_max: Vec<f64>,
     residual: Mean,
     model_error: [Mean; 2],
     hold_error: [Mean; 2],
@@ -178,6 +187,12 @@ impl Subset {
             fit_us: None,
             solve_us: None,
             coefficients: None,
+            mixed: false,
+            saved_gram: vec![0.0; d * (d + 1) / 2],
+            saved_rhs: vec![[0.0; 3]; d],
+            saved_samples: 0,
+            saved_min: vec![f64::INFINITY; d],
+            saved_max: vec![f64::NEG_INFINITY; d],
             residual: Mean::default(),
             model_error: [Mean::default(); 2],
             hold_error: [Mean::default(); 2],
@@ -195,7 +210,7 @@ impl Subset {
         self.residual.value().unwrap_or(0.0).sqrt()
     }
     fn ready(&self, params: &Params) -> bool {
-        self.samples >= params.ridge_ready_samples && self.coefficients.is_some()
+        (self.mixed || self.samples >= params.ridge_ready_samples) && self.coefficients.is_some()
     }
     fn frozen(&self) -> Option<Frozen> {
         Some(Frozen {
@@ -299,6 +314,29 @@ impl Subset {
                 self.hold_error[i].add(hold_square, sample.at_us, params.score_tau_s);
             }
         }
+        // Saving uses the same accepted samples, without forgetting. Keep any
+        // numerical failure here independent of the ordinary online fit.
+        let mut saved_gram = self.saved_gram.clone();
+        let mut saved_rhs = self.saved_rhs.clone();
+        for i in 0..z.len() {
+            for j in 0..=i {
+                saved_gram[packed(i, j)] += z[i] * z[j];
+            }
+            for (k, value) in target.into_iter().enumerate() {
+                saved_rhs[i][k] += z[i] * value;
+            }
+        }
+        if saved_gram.iter().all(|v| v.is_finite())
+            && saved_rhs.iter().flatten().all(|v| v.is_finite())
+        {
+            self.saved_gram = saved_gram;
+            self.saved_rhs = saved_rhs;
+            self.saved_samples = self.saved_samples.saturating_add(1);
+            for (i, value) in z.into_iter().enumerate() {
+                self.saved_min[i] = self.saved_min[i].min(value);
+                self.saved_max[i] = self.saved_max[i].max(value);
+            }
+        }
         self.gram = gram;
         self.rhs = rhs;
         self.weight = weight;
@@ -309,17 +347,68 @@ impl Subset {
         }
         true
     }
-    fn solve(&mut self, at_us: u64, params: &Params) -> bool {
+    fn solve(&mut self, at_us: u64, params: &Params, prior: Option<&PriorModel>) -> bool {
         self.solve_us = Some(at_us);
         let mut matrix = self.gram.clone();
-        for i in 1..self.rhs.len() {
-            matrix[packed(i, i)] += params.ridge_mu * self.weight;
+        let mut rhs = self.rhs.clone();
+        let mut weight = self.weight;
+        if let Some(prior) = prior {
+            for (value, &old) in matrix.iter_mut().zip(&prior.gram) {
+                *value += params.prior_weight * old;
+            }
+            for (values, old) in rhs.iter_mut().zip(&prior.rhs) {
+                for k in 0..3 {
+                    values[k] += params.prior_weight * old[k];
+                }
+            }
+            weight += params.prior_weight;
         }
-        let Some(coefficients) = solve(&matrix, &self.rhs) else {
+        for i in 1..rhs.len() {
+            matrix[packed(i, i)] += params.ridge_mu * weight;
+        }
+        let Some(coefficients) = solve(&matrix, &rhs) else {
             return false;
         };
         self.coefficients = Some(Arc::new(coefficients));
+        self.mixed = prior.is_some();
         true
+    }
+    fn clear_saved(&mut self) {
+        self.saved_gram.fill(0.0);
+        self.saved_rhs.fill([0.0; 3]);
+        self.saved_samples = 0;
+        self.saved_min.fill(f64::INFINITY);
+        self.saved_max.fill(f64::NEG_INFINITY);
+    }
+    fn discard_mixed(&mut self) {
+        if self.mixed {
+            self.coefficients = None;
+            self.mixed = false;
+            self.solve_us = None;
+            // Frozen starts must not continue scoring a discarded prior.
+            self.starts.clear();
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PriorModel {
+    gram: Vec<f64>,
+    rhs: Vec<[f64; 3]>,
+    min: Vec<f64>,
+    max: Vec<f64>,
+    coefficients: Option<Vec<[f64; 3]>>,
+    attempted: bool,
+}
+impl PriorModel {
+    fn solve(&mut self, params: &Params) -> bool {
+        self.attempted = true;
+        let mut matrix = self.gram.clone();
+        for i in 1..self.rhs.len() {
+            matrix[packed(i, i)] += params.ridge_mu;
+        }
+        self.coefficients = solve(&matrix, &self.rhs);
+        self.coefficients.is_some()
     }
 }
 
@@ -337,6 +426,15 @@ pub(super) struct Ridge {
     observed_us: Option<u64>,
     solves: u64,
     last_solves: u64,
+    part: Option<Part>,
+    part_ids: BTreeMap<ReferenceId, Part>,
+    source_prior: Option<PartPrior>,
+    prior_models: BTreeMap<u8, PriorModel>,
+    prior_state: PriorState,
+    prior_samples: u64,
+    prior_square: f64,
+    prior_compensation: f64,
+    prior_result: Option<(bool, f64)>,
 }
 impl Default for Ridge {
     fn default() -> Self {
@@ -358,6 +456,15 @@ impl Ridge {
             observed_us: None,
             solves: 0,
             last_solves: 0,
+            part: None,
+            part_ids: BTreeMap::new(),
+            source_prior: None,
+            prior_models: BTreeMap::new(),
+            prior_state: PriorState::Absent,
+            prior_samples: 0,
+            prior_square: 0.0,
+            prior_compensation: 0.0,
+            prior_result: None,
         }
     }
     /// Called only when the recognized assignment changes or is reset. A
@@ -367,6 +474,239 @@ impl Ridge {
         self.subsets.retain(|subset| subset.mask & HIP_MASK == 0);
         self.min[HIP_START..].fill(f64::INFINITY);
         self.max[HIP_START..].fill(f64::NEG_INFINITY);
+    }
+    /// Refresh a complete anatomical assignment without performing any solve.
+    pub(super) fn set_parts(
+        &mut self,
+        part: Option<Part>,
+        ids: BTreeMap<ReferenceId, Part>,
+        source: Option<PartPrior>,
+        clear_saved: bool,
+    ) {
+        for subset in &mut self.subsets {
+            subset.discard_mixed();
+            if clear_saved {
+                subset.clear_saved();
+            }
+        }
+        self.part = part;
+        self.part_ids = ids;
+        self.source_prior = source;
+        self.prior_models.clear();
+        self.prior_samples = 0;
+        self.prior_square = 0.0;
+        self.prior_compensation = 0.0;
+        self.prior_result = None;
+        self.prior_state = if self.source_prior.is_some() {
+            PriorState::Checking
+        } else {
+            PriorState::Absent
+        };
+        self.map_prior();
+    }
+    pub(super) fn uses_prior(&self, mask: u8) -> bool {
+        self.subsets.iter().any(|s| s.mask == mask && s.mixed)
+    }
+    pub(super) fn prior_status(&self) -> PriorStatus {
+        PriorStatus {
+            part: self.part,
+            state: self.prior_state,
+            samples: self.prior_samples,
+            rmse_m: (self.prior_samples > 0)
+                .then(|| (self.prior_square / self.prior_samples as f64).sqrt()),
+        }
+    }
+    pub(super) fn take_prior_result(&mut self) -> Option<(bool, f64)> {
+        self.prior_result.take()
+    }
+    /// Map compact canonical blocks to the fixed slots of this session. The
+    /// intercept/base and hip blocks keep their order; both Gram axes move.
+    fn map_prior(&mut self) {
+        let Some(source) = &self.source_prior else {
+            return;
+        };
+        for prior in &source.subsets {
+            let mut slots = Vec::new();
+            let mut available = true;
+            for &part in &prior.references {
+                let slot = self
+                    .slots
+                    .iter()
+                    .position(|id| self.part_ids.get(id) == Some(&part));
+                if let Some(slot) = slot {
+                    slots.push((slot, part));
+                } else {
+                    available = false;
+                    break;
+                }
+            }
+            if !available {
+                continue;
+            }
+            slots.sort_unstable();
+            let mut mask = if prior.hip { HIP_MASK } else { 0 };
+            let mut permutation: Vec<_> = (0..BASE).collect();
+            for (slot, part) in slots {
+                mask |= 1 << slot;
+                let Some(canonical) = prior.references.iter().position(|p| *p == part) else {
+                    continue;
+                };
+                permutation.extend(BASE + SLOT * canonical..BASE + SLOT * (canonical + 1));
+            }
+            if prior.hip {
+                let start = BASE + SLOT * prior.references.len();
+                permutation.extend(start..start + HIP);
+            }
+            if self.prior_models.contains_key(&mask) || !valid_mask(mask, self.torso_slot()) {
+                continue;
+            }
+            let d = permutation.len();
+            let mut gram = vec![0.0; d * (d + 1) / 2];
+            for i in 0..d {
+                for j in 0..=i {
+                    let (a, b) = (permutation[i], permutation[j]);
+                    gram[packed(i, j)] = prior.gram[packed(a.max(b), a.min(b))];
+                }
+            }
+            self.prior_models.insert(
+                mask,
+                PriorModel {
+                    gram,
+                    rhs: permutation.iter().map(|&i| prior.rhs[i]).collect(),
+                    min: permutation.iter().map(|&i| prior.min[i]).collect(),
+                    max: permutation.iter().map(|&i| prior.max[i]).collect(),
+                    coefficients: None,
+                    attempted: false,
+                },
+            );
+        }
+    }
+    fn check_prior(&mut self, frame: &Frame, sample: &TrackerSample, params: &Params) {
+        if self.prior_state != PriorState::Checking {
+            return;
+        }
+        let Some(coefficients) = self
+            .prior_models
+            .get(&frame.mask)
+            .and_then(|prior| prior.coefficients.as_ref())
+        else {
+            return;
+        };
+        let values = frame.features(frame.mask);
+        let actual = frame.local(sample.position);
+        let mut predicted = [0.0; 3];
+        for (value, coefficient) in values.into_iter().zip(coefficients) {
+            for k in 0..3 {
+                predicted[k] += value * coefficient[k];
+            }
+        }
+        let difference = Vec3::new(predicted[0], predicted[1], predicted[2]) - actual;
+        self.check_prior_square(difference.dot(difference), params);
+    }
+    fn check_prior_square(&mut self, square: f64, params: &Params) {
+        if !square.is_finite() || !(self.prior_square + square).is_finite() {
+            return;
+        }
+        // Compensated accumulation preserves an inclusive boundary across
+        // the complete check window without widening its acceptance threshold.
+        let adjusted = square - self.prior_compensation;
+        let total = self.prior_square + adjusted;
+        self.prior_compensation = (total - self.prior_square) - adjusted;
+        self.prior_square = total;
+        self.prior_samples = self.prior_samples.saturating_add(1);
+        if self.prior_samples == params.prior_check_samples {
+            let rmse = (self.prior_square / self.prior_samples as f64).sqrt();
+            let accepted = rmse <= params.prior_check_m;
+            self.prior_state = if accepted {
+                PriorState::Accepted
+            } else {
+                PriorState::Rejected
+            };
+            self.prior_result = Some((accepted, rmse));
+        }
+    }
+    fn range(&self, mask: u8) -> ([f64; FEATURES], [f64; FEATURES]) {
+        let mut min = self.min;
+        let mut max = self.max;
+        if self.prior_state == PriorState::Accepted
+            && let Some(prior) = self.prior_models.get(&mask)
+        {
+            for (k, i) in indices(mask).enumerate() {
+                min[i] = min[i].min(prior.min[k]);
+                max[i] = max[i].max(prior.max[k]);
+            }
+        }
+        (min, max)
+    }
+    pub(super) fn prior_snapshot(&self, params: &Params) -> Option<PartPrior> {
+        let part = self.part?;
+        let samples = self.subsets.iter().find(|s| s.mask == 0)?.saved_samples;
+        if samples < params.prior_min_samples {
+            return None;
+        }
+        let mut subsets = Vec::new();
+        for subset in &self.subsets {
+            if subset.saved_samples < params.ridge_ready_samples {
+                continue;
+            }
+            let mut references = Vec::new();
+            let mut available = true;
+            for (block, slot) in (0..MAX_SLOTS)
+                .filter(|k| subset.mask & (1 << k) != 0)
+                .enumerate()
+            {
+                let Some(role) = self
+                    .slots
+                    .get(slot)
+                    .and_then(|id| self.part_ids.get(id))
+                    .copied()
+                else {
+                    available = false;
+                    break;
+                };
+                references.push((role, block));
+            }
+            if !available {
+                continue;
+            }
+            references.sort_unstable();
+            let mut permutation: Vec<_> = (0..BASE).collect();
+            for (_, block) in &references {
+                permutation.extend(BASE + SLOT * block..BASE + SLOT * (block + 1));
+            }
+            let hip = subset.mask & HIP_MASK != 0;
+            if hip {
+                let start = BASE + SLOT * references.len();
+                permutation.extend(start..start + HIP);
+            }
+            let d = permutation.len();
+            let weight = subset.saved_samples as f64;
+            let mut gram = vec![0.0; d * (d + 1) / 2];
+            for i in 0..d {
+                for j in 0..=i {
+                    let (a, b) = (permutation[i], permutation[j]);
+                    gram[packed(i, j)] = subset.saved_gram[packed(a.max(b), a.min(b))] / weight;
+                }
+            }
+            subsets.push(SubsetPrior {
+                references: references.into_iter().map(|(role, _)| role).collect(),
+                hip,
+                samples: subset.saved_samples,
+                gram,
+                rhs: permutation
+                    .iter()
+                    .map(|&i| subset.saved_rhs[i].map(|v| v / weight))
+                    .collect(),
+                min: permutation.iter().map(|&i| subset.saved_min[i]).collect(),
+                max: permutation.iter().map(|&i| subset.saved_max[i]).collect(),
+            });
+        }
+        subsets.sort_by(|a, b| (&a.references, a.hip).cmp(&(&b.references, b.hip)));
+        (!subsets.is_empty()).then_some(PartPrior {
+            part,
+            samples,
+            subsets,
+        })
     }
     fn torso_slot(&self) -> Option<u8> {
         let id = ReferenceId::Tracker(self.torso?);
@@ -414,6 +754,7 @@ impl Ridge {
                 }
             }
         }
+        self.map_prior();
         let mut values = [0.0; FEATURES];
         values[0] = 1.0;
         values[1] = hmd.position.y;
@@ -512,9 +853,13 @@ impl Ridge {
                 if seconds(sample.at_us.saturating_sub(since)) >= params.outlier_reset_s {
                     let outliers = self.outliers;
                     let torso = self.torso;
+                    let part = self.part;
+                    let part_ids = self.part_ids.clone();
+                    let source = self.source_prior.clone();
                     *self = Self::new();
                     self.outliers = outliers;
                     self.torso = torso;
+                    self.set_parts(part, part_ids, source, false);
                     return Observation::Reset;
                 }
                 return Observation::Outlier;
@@ -535,23 +880,48 @@ impl Ridge {
             self.min[i] = self.min[i].min(frame.values[i]);
             self.max[i] = self.max[i].max(frame.values[i]);
         }
+        self.check_prior(frame, sample, params);
         let mut due: Vec<_> = self
             .subsets
             .iter()
             .enumerate()
             .filter(|(_, s)| {
-                s.samples > 0
-                    && s.solve_us.is_none_or(|t| {
-                        sample.at_us.saturating_sub(t) >= micros(params.ridge_solve_s)
-                    })
+                let mixed = self.prior_state == PriorState::Accepted
+                    && self.prior_models.contains_key(&s.mask);
+                (s.samples > 0 || mixed)
+                    && ((mixed && !s.mixed)
+                        || s.solve_us.is_none_or(|t| {
+                            sample.at_us.saturating_sub(t) >= micros(params.ridge_solve_s)
+                        }))
             })
-            .map(|(i, s)| (s.solve_us, i))
+            .map(|(i, s)| {
+                let mixed_due = self.prior_state == PriorState::Accepted
+                    && !s.mixed
+                    && self.prior_models.contains_key(&s.mask);
+                (!mixed_due, s.solve_us, i)
+            })
             .collect();
         due.sort_unstable();
-        for (_, i) in due.into_iter().take(2) {
+        for (_, _, i) in due.into_iter().take(2) {
             self.last_solves += 1;
-            if self.subsets[i].solve(sample.at_us, params) {
+            let prior = (self.prior_state == PriorState::Accepted)
+                .then(|| self.prior_models.get(&self.subsets[i].mask))
+                .flatten();
+            if self.subsets[i].solve(sample.at_us, params, prior) {
                 self.solves = self.solves.saturating_add(1);
+            }
+        }
+        // Checking a prior cannot move ordinary refits: rejected priors must
+        // produce exactly the same outgoing values as an absent prior.
+        if self.prior_state == PriorState::Checking {
+            for prior in self.prior_models.values_mut().filter(|p| !p.attempted) {
+                if self.last_solves == 2 {
+                    break;
+                }
+                self.last_solves += 1;
+                if prior.solve(params) {
+                    self.solves = self.solves.saturating_add(1);
+                }
             }
         }
         Observation::Accepted
@@ -582,7 +952,7 @@ impl Ridge {
         let Some(mut frozen) = candidates.first().and_then(|s| s.frozen()) else {
             return Candidate::Unavailable;
         };
-        frozen.range = Some(Arc::new((self.min, self.max)));
+        frozen.range = Some(Arc::new(self.range(frozen.mask)));
         if self.in_range(frame, frozen.mask, params) {
             Candidate::Available(frozen)
         } else {
@@ -590,10 +960,11 @@ impl Ridge {
         }
     }
     pub(super) fn in_range(&self, frame: &Frame, mask: u8, params: &Params) -> bool {
+        let (min, max) = self.range(mask);
         mask & frame.mask == mask
             && indices(mask).filter(|&i| i != 0).all(|i| {
-                frame.values[i] >= self.min[i] - params.ridge_range_margin
-                    && frame.values[i] <= self.max[i] + params.ridge_range_margin
+                frame.values[i] >= min[i] - params.ridge_range_margin
+                    && frame.values[i] <= max[i] + params.ridge_range_margin
             })
     }
     /// Used for a reconnect or a role/kind change. A transient disconnect must
@@ -616,6 +987,7 @@ impl Ridge {
             self.min[HIP_START..].fill(f64::INFINITY);
             self.max[HIP_START..].fill(f64::NEG_INFINITY);
         }
+        self.prior_models.retain(|mask, _| mask & (1 << slot) == 0);
         self.interrupt();
         Some(1 << slot)
     }
@@ -769,5 +1141,7 @@ mod le17_tests;
 #[cfg(test)]
 #[path = "../../tests/common/loss_ridge_body.rs"]
 mod leg_body;
+#[cfg(test)]
+mod prior_tests;
 #[cfg(test)]
 mod tests;

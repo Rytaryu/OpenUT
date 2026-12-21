@@ -4,9 +4,9 @@ use super::model::{self, Observation, Pair};
 use super::parts::Parts;
 use super::ridge::{self, Candidate, Frame, Ridge};
 use super::{
-    EstimateOutput, Event, EventKind, Gate, Method, Offset, Params, PartEvent, PartEventKind,
-    PartStatus, Phase, Reason, Reference, ReferenceId, RidgeStatus, TrackerSample, base_status,
-    finite, seconds,
+    EstimateOutput, Event, EventKind, Gate, Method, Offset, Params, Part, PartEvent, PartEventKind,
+    PartStatus, Phase, PriorError, PriorEvent, PriorSnapshot, PriorStatus, Reason, Reference,
+    ReferenceId, RidgeStatus, TrackerSample, base_status, finite, seconds,
 };
 use crate::{Quat, Vec3};
 
@@ -186,6 +186,8 @@ pub struct Estimator {
     connected: BTreeSet<u32>,
     parts: Parts,
     part_events: Vec<PartEvent>,
+    prior: PriorSnapshot,
+    prior_events: Vec<PriorEvent>,
     floor: Option<f64>,
     trackers: BTreeMap<u32, Tracker>,
     statistics: Statistics,
@@ -218,27 +220,87 @@ impl Estimator {
     pub fn take_part_events(&mut self) -> Vec<PartEvent> {
         std::mem::take(&mut self.part_events)
     }
+    /// Install a validated startup snapshot. Runtime adapters read it once,
+    /// before learning, and never replace it with this session's saved values.
+    pub fn set_prior(&mut self, snapshot: PriorSnapshot) -> Result<(), PriorError> {
+        snapshot.validate()?;
+        self.prior = snapshot;
+        let status = self.parts.status();
+        for (&dev, tracker) in &mut self.trackers {
+            if let Some(ridge) = &mut tracker.ridge {
+                let (part, ids) = prior_assignment(status, dev);
+                let source = (self.params.prior == 1.0)
+                    .then(|| {
+                        self.prior
+                            .parts
+                            .iter()
+                            .find(|p| Some(p.part) == part)
+                            .cloned()
+                    })
+                    .flatten();
+                ridge.set_parts(part, ids, source, false);
+                tracker.ridge_active = None;
+            }
+        }
+        Ok(())
+    }
+    /// Copy only qualifying parts, in canonical anatomical order. The caller
+    /// owns serialization, timestamps, and preservation of older disk records.
+    pub fn prior_snapshot(&self) -> PriorSnapshot {
+        if self.method != Method::Ridge {
+            return PriorSnapshot::default();
+        }
+        let mut parts: Vec<_> = self
+            .trackers
+            .values()
+            .filter_map(|t| t.ridge.as_ref()?.prior_snapshot(&self.params))
+            .collect();
+        parts.sort_by_key(|p| p.part);
+        PriorSnapshot { parts }
+    }
+    pub fn prior_status(&self, dev: u32) -> PriorStatus {
+        self.trackers
+            .get(&dev)
+            .and_then(|t| t.ridge.as_ref())
+            .map_or_else(PriorStatus::default, Ridge::prior_status)
+    }
+    /// These diagnostics stay separate from the motion recording format.
+    pub fn take_prior_events(&mut self) -> Vec<PriorEvent> {
+        std::mem::take(&mut self.prior_events)
+    }
     fn part_event(&mut self, event: PartEvent, previous_torso: Option<u32>) {
         let invalidate =
             event.kind != PartEventKind::Decided || event.status.torso != previous_torso;
-        if invalidate {
-            for tracker in self.trackers.values_mut() {
-                if let Some(ridge) = &mut tracker.ridge {
+        for (&dev, tracker) in &mut self.trackers {
+            if let Some(ridge) = &mut tracker.ridge {
+                let discard_active = tracker.ridge_active.as_ref().is_some_and(|active| {
+                    ridge.uses_prior(active.model.mask)
+                        || (invalidate && active.model.mask & ridge::HIP_MASK != 0)
+                });
+                if invalidate {
                     ridge.set_torso(event.status.torso);
                 }
-                if tracker
-                    .ridge_active
-                    .as_ref()
-                    .is_some_and(|active| active.model.mask & ridge::HIP_MASK != 0)
-                {
+                let (part, ids) = prior_assignment(event.status, dev);
+                let source = (self.params.prior == 1.0)
+                    .then(|| {
+                        self.prior
+                            .parts
+                            .iter()
+                            .find(|p| Some(p.part) == part)
+                            .cloned()
+                    })
+                    .flatten();
+                ridge.set_parts(part, ids, source, event.kind != PartEventKind::Decided);
+                if discard_active {
                     tracker.ridge_active = None;
                 }
-                if tracker
+            }
+            if invalidate
+                && tracker
                     .ridge_available_mask
                     .is_some_and(|mask| mask & ridge::HIP_MASK != 0)
-                {
-                    tracker.ridge_available_mask = None;
-                }
+            {
+                tracker.ridge_available_mask = None;
             }
         }
         self.part_events.push(event);
@@ -299,6 +361,7 @@ impl Estimator {
         if method == Method::Joint {
             self.parts = Parts::default();
             self.part_events.clear();
+            self.prior_events.clear();
             self.guards.clear();
             for tracker in self.trackers.values_mut() {
                 tracker.ridge = None;
@@ -548,12 +611,23 @@ impl Estimator {
             t.turned = dot <= (self.params.turn_deg.to_radians() * 0.5).cos() + 4.0 * f64::EPSILON;
         }
         let frame = if self.method == Method::Ridge && self.calibrated {
-            let torso = self.parts.status().torso;
+            let status = self.parts.status();
             let ridge = t.ridge.get_or_insert_with(|| {
                 let mut ridge = Ridge::new();
-                if torso.is_some() {
-                    ridge.set_torso(torso);
+                if status.torso.is_some() {
+                    ridge.set_torso(status.torso);
                 }
+                let (part, ids) = prior_assignment(status, sample.dev);
+                let source = (self.params.prior == 1.0)
+                    .then(|| {
+                        self.prior
+                            .parts
+                            .iter()
+                            .find(|p| Some(p.part) == part)
+                            .cloned()
+                    })
+                    .flatten();
+                ridge.set_parts(part, ids, source, false);
                 ridge
             });
             let before = ridge.ignored_references();
@@ -1023,6 +1097,17 @@ impl Estimator {
             } else {
                 ridge.interrupt();
             }
+            if let Some((accepted, rmse_m)) = ridge.take_prior_result()
+                && let Some(part) = ridge.prior_status().part
+            {
+                self.prior_events.push(PriorEvent {
+                    at_us: sample.at_us,
+                    dev: sample.dev,
+                    part,
+                    accepted,
+                    rmse_m,
+                });
+            }
         }
         events
     }
@@ -1032,6 +1117,18 @@ impl Estimator {
         output.events.extend(self.learn(sample, references));
         output
     }
+}
+
+fn prior_assignment(status: PartStatus, dev: u32) -> (Option<Part>, BTreeMap<ReferenceId, Part>) {
+    let (Some(torso), Some(left), Some(right)) = (status.torso, status.left, status.right) else {
+        return (None, BTreeMap::new());
+    };
+    let ids = BTreeMap::from([
+        (ReferenceId::Tracker(torso), Part::Torso),
+        (ReferenceId::Tracker(left), Part::Left),
+        (ReferenceId::Tracker(right), Part::Right),
+    ]);
+    (ids.get(&ReferenceId::Tracker(dev)).copied(), ids)
 }
 
 fn available(

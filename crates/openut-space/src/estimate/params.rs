@@ -59,6 +59,13 @@ pub struct Params {
     pub part_votes: u64,
     pub part_agree: f64,
     pub part_window: usize,
+    pub prior: f64,
+    pub prior_weight: f64,
+    pub prior_check_samples: u64,
+    pub prior_check_m: f64,
+    pub prior_min_samples: u64,
+    pub prior_save_s: f64,
+    pub prior_max_age_days: f64,
 }
 
 impl Default for Params {
@@ -119,6 +126,13 @@ impl Default for Params {
             part_votes: 10,
             part_agree: 0.9,
             part_window: 60,
+            prior: 1.0,
+            prior_weight: 600.0,
+            prior_check_samples: 100,
+            prior_check_m: 0.10,
+            prior_min_samples: 18_000,
+            prior_save_s: 600.0,
+            prior_max_age_days: 30.0,
         }
     }
 }
@@ -154,6 +168,10 @@ impl Params {
             self.ridge_tau_s,
             self.ridge_solve_s,
             self.ref_guard_s,
+            self.prior_weight,
+            self.prior_check_m,
+            self.prior_save_s,
+            self.prior_max_age_days,
         ];
         let nonnegative = [
             self.settle_s,
@@ -193,11 +211,14 @@ impl Params {
                 self.learn_guard,
                 self.ridge_refs,
                 self.ridge_hip,
+                self.prior,
             ]
             .into_iter()
             .any(|value| value != 0.0 && value != 1.0)
             || ![0.0, 1.0, 2.0].contains(&self.turn_ood)
             || self.part_votes == 0
+            || self.prior_check_samples == 0
+            || self.prior_min_samples == 0
             || self.part_window == 0
             || !self.part_agree.is_finite()
             || self.part_agree <= 0.0
@@ -234,13 +255,20 @@ impl Params {
             }
         } else if matches!(
             name,
-            "ready_samples" | "ready_pairs" | "ridge_ready_samples" | "part_votes"
+            "ready_samples"
+                | "ready_pairs"
+                | "ridge_ready_samples"
+                | "part_votes"
+                | "prior_check_samples"
+                | "prior_min_samples"
         ) {
             let v = value.parse().map_err(|_| error())?;
             match name {
                 "ready_samples" => next.ready_samples = v,
                 "ready_pairs" => next.ready_pairs = v,
                 "ridge_ready_samples" => next.ridge_ready_samples = v,
+                "prior_check_samples" => next.prior_check_samples = v,
+                "prior_min_samples" => next.prior_min_samples = v,
                 _ => next.part_votes = v,
             }
         } else {
@@ -294,6 +322,11 @@ impl Params {
                 "part_side_gap_m" => next.part_side_gap_m = v,
                 "part_side_level_m" => next.part_side_level_m = v,
                 "part_agree" => next.part_agree = v,
+                "prior" => next.prior = v,
+                "prior_weight" => next.prior_weight = v,
+                "prior_check_m" => next.prior_check_m = v,
+                "prior_save_s" => next.prior_save_s = v,
+                "prior_max_age_days" => next.prior_max_age_days = v,
                 _ => return Err(error()),
             }
         }
@@ -487,6 +520,68 @@ mod tests {
             let before = p.clone();
             assert!(p.set("turn_ood", value).is_err());
             assert_eq!(p, before);
+        }
+    }
+
+    #[test]
+    fn prior_defaults_and_named_updates_match_the_design() {
+        let mut p = Params::default();
+        assert_eq!(p.prior, 1.0);
+        assert_eq!(p.prior_weight, 600.0);
+        assert_eq!(p.prior_check_samples, 100);
+        assert_eq!(p.prior_check_m, 0.10);
+        assert_eq!(p.prior_min_samples, 18_000);
+        assert_eq!(p.prior_save_s, 600.0);
+        assert_eq!(p.prior_max_age_days, 30.0);
+        for (name, value) in [
+            ("prior", "0"),
+            ("prior_weight", "300"),
+            ("prior_check_samples", "200"),
+            ("prior_check_m", "0.15"),
+            ("prior_min_samples", "600"),
+            ("prior_save_s", "300"),
+            ("prior_max_age_days", "10"),
+        ] {
+            p.set(name, value).unwrap();
+        }
+        assert_eq!(p.prior, 0.0);
+        assert_eq!(p.prior_weight, 300.0);
+        assert_eq!(p.prior_check_samples, 200);
+        assert_eq!(p.prior_check_m, 0.15);
+        assert_eq!(p.prior_min_samples, 600);
+        assert_eq!(p.prior_save_s, 300.0);
+        assert_eq!(p.prior_max_age_days, 10.0);
+    }
+
+    #[test]
+    fn invalid_prior_updates_are_atomic() {
+        let mut p = Params::default();
+        for value in ["0", "1", "0.0", "1.0"] {
+            p.set("prior", value).unwrap();
+        }
+        for value in ["2", "0.5", "-1", "NaN", "inf", "-inf"] {
+            let before = p.clone();
+            assert!(p.set("prior", value).is_err());
+            assert_eq!(p, before);
+        }
+        for name in [
+            "prior_weight",
+            "prior_check_m",
+            "prior_save_s",
+            "prior_max_age_days",
+        ] {
+            for value in ["0", "-1", "NaN", "inf", "-inf"] {
+                let before = p.clone();
+                assert!(p.set(name, value).is_err(), "{name}={value}");
+                assert_eq!(p, before);
+            }
+        }
+        for name in ["prior_check_samples", "prior_min_samples"] {
+            for value in ["0", "-1", "0.5", "NaN", "inf"] {
+                let before = p.clone();
+                assert!(p.set(name, value).is_err(), "{name}={value}");
+                assert_eq!(p, before);
+            }
         }
     }
 }

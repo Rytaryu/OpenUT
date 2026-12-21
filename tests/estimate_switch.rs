@@ -494,6 +494,7 @@ fn replay_recording(bytes: &[u8]) -> Vec<Vec<u8>> {
                 assert_eq!(header.version, 1);
                 assert_eq!(header.settings.estimate_mode, EstimateMode::Estimate);
                 session = Session::with_settings(EstimateSettings {
+                    history: true,
                     mode: header.settings.estimate_mode,
                     report: header.settings.estimate_report,
                     runaway: header.settings.estimate_runaway,

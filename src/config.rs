@@ -122,6 +122,7 @@ pub struct EstimateSettings {
     pub runaway: bool,
     pub method: EstimateMethod,
     pub gate: EstimateGate,
+    pub history: bool,
 }
 
 impl Default for EstimateSettings {
@@ -132,6 +133,7 @@ impl Default for EstimateSettings {
             runaway: false,
             method: EstimateMethod::Joint,
             gate: EstimateGate::Score,
+            history: true,
         }
     }
 }
@@ -235,7 +237,7 @@ impl ConfigWarning {
                 "record.motion は true または false にしてください。false を使います。"
             }
             Self::Estimate => {
-                "estimate.mode は 'hold' か 'estimate'、report は 'rotation_only' か 'tracked'、runaway は true または false、method は 'joint' か 'ridge'、gate は 'score' か 'turn' にしてください。不正な項目には既定値を使います。"
+                "estimate.mode は 'hold' か 'estimate'、report は 'rotation_only' か 'tracked'、runaway と history は true または false、method は 'joint' か 'ridge'、gate は 'score' か 'turn' にしてください。不正な項目には既定値を使います。"
             }
             Self::AxisMap => {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
@@ -340,6 +342,7 @@ struct EstimateFile {
     runaway: Option<Value>,
     method: Option<Value>,
     gate: Option<Value>,
+    history: Option<Value>,
 }
 
 impl EstimateFile {
@@ -363,6 +366,7 @@ impl EstimateFile {
                 _ => None,
             });
         let runaway = self.runaway.as_ref().and_then(Value::as_bool);
+        let history = self.history.as_ref().and_then(Value::as_bool);
         let method = self
             .method
             .as_ref()
@@ -385,7 +389,8 @@ impl EstimateFile {
             || (self.report.is_some() && report.is_none())
             || (self.runaway.is_some() && runaway.is_none())
             || (self.method.is_some() && method.is_none())
-            || (self.gate.is_some() && gate.is_none());
+            || (self.gate.is_some() && gate.is_none())
+            || (self.history.is_some() && history.is_none());
         (
             EstimateSettings {
                 mode: mode.unwrap_or(EstimateSettings::default().mode),
@@ -393,6 +398,7 @@ impl EstimateFile {
                 runaway: runaway.unwrap_or_default(),
                 method: method.unwrap_or_default(),
                 gate: gate.unwrap_or_default(),
+                history: history.unwrap_or(EstimateSettings::default().history),
             },
             invalid.then_some(ConfigWarning::Estimate),
         )
