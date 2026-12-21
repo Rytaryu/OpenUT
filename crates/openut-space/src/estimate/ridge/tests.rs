@@ -1,8 +1,16 @@
 use super::*;
 use crate::Quat;
 
-#[path = "../../../tests/common/loss_ridge_body.rs"]
-mod leg_body;
+// Preserve the pre-LE-17 fixtures and assertions with their original values.
+fn legacy_params() -> Params {
+    Params {
+        ridge_refs: 1.0,
+        ridge_hip: 0.0,
+        ridge_mu: 0.001,
+        turn_ood: 0.0,
+        ..Params::default()
+    }
+}
 
 fn reference(id: ReferenceId, at_us: u64, position: Vec3, rotation: Quat) -> Reference {
     Reference {
@@ -171,7 +179,7 @@ fn direct_features(
 
 #[test]
 fn feature_frame_is_invariant_to_world_yaw_and_horizontal_translation() {
-    let params = Params::default();
+    let params = legacy_params();
     let mut ridge = Ridge::new();
     let mut s = sample(1_000_000);
     s.rotation = Quat::yaw(-0.2) * rotation_x(0.4);
@@ -235,7 +243,7 @@ fn feature_frame_is_invariant_to_world_yaw_and_horizontal_translation() {
 
 #[test]
 fn vertical_hmd_uses_signed_up_vector_and_missing_hmd_has_no_frame() {
-    let params = Params::default();
+    let params = legacy_params();
     let s = sample(1_000_000);
     for pitch in [-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2] {
         let mut rs = refs(s.at_us);
@@ -270,7 +278,7 @@ fn vertical_hmd_uses_signed_up_vector_and_missing_hmd_has_no_frame() {
 
 #[test]
 fn slots_are_stable_ordered_and_do_not_recycle_when_full() {
-    let params = Params::default();
+    let params = legacy_params();
     let s = sample(1_000_000);
     let mut rs = refs(s.at_us);
     rs.insert(
@@ -310,7 +318,7 @@ fn slots_are_stable_ordered_and_do_not_recycle_when_full() {
 fn every_subset_matches_independent_weighted_fit_with_a_missing_controller() {
     let params = Params {
         outlier_m: 1e6,
-        ..Params::default()
+        ..legacy_params()
     };
     let mut ridge = Ridge::new();
     let mut rows: Vec<Vec<(u64, Vec<f64>, Vec3)>> = vec![Vec::new(); 16];
@@ -388,7 +396,7 @@ fn every_subset_matches_independent_weighted_fit_with_a_missing_controller() {
 fn score_pairs_start_before_readiness_and_use_pre_observation_coefficients() {
     let params = Params {
         outlier_m: 1e6,
-        ..Params::default()
+        ..legacy_params()
     };
     let mut ridge = Ridge::new();
     let mut previous = None;
@@ -479,7 +487,7 @@ fn small_model() -> (
     let params = Params {
         ridge_ready_samples: 2,
         ridge_slots: 1,
-        ..Params::default()
+        ..legacy_params()
     };
     let mut ridge = Ridge::new();
     for i in 0..20 {

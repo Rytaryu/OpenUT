@@ -5,8 +5,8 @@ use std::fmt;
 
 use openut_bridge::{Pose as BridgePose, TrackingState};
 use openut_space::estimate::{
-    Estimator, Event, EventKind, LearningGuardStatistics, Phase, Reason, Reference, ReferenceId,
-    TrackerSample,
+    Estimator, Event, EventKind, LearningGuardStatistics, PartEvent, PartEventKind, PartStatus,
+    Phase, Reason, Reference, ReferenceId, TrackerSample,
 };
 use openut_space::{Quat, Vec3};
 
@@ -47,6 +47,7 @@ pub struct Counts {
     pub reference_guard_hmd: u64,
     pub ignored_ridge_references: u64,
     pub learning_guard: LearningGuardStatistics,
+    pub parts: Option<PartStatus>,
 }
 
 impl fmt::Display for Counts {
@@ -71,8 +72,44 @@ impl fmt::Display for Counts {
             self.learning_guard.starts,
             self.learning_guard.samples,
             self.ignored_ridge_references
-        )
+        )?;
+        if let Some(parts) = self.parts {
+            let state = if parts.torso.is_some() && parts.left.is_some() && parts.right.is_some() {
+                "決定"
+            } else if parts.torso.is_some() {
+                "胴のみ"
+            } else {
+                "未決"
+            };
+            write!(
+                f,
+                "、部位 {}（胴の票 {}、左右の票 {}）",
+                state, parts.torso_votes, parts.side_votes
+            )?;
+        }
+        Ok(())
     }
+}
+
+/// Render only the public OpenUT number supplied by the pipeline's identity join.
+pub(super) fn part_log(event: PartEvent, number: impl Fn(u32) -> Option<u64>) -> String {
+    let name = |dev: Option<u32>| {
+        dev.and_then(&number)
+            .map_or_else(|| "-".to_owned(), |number| format!("#{number}"))
+    };
+    let action = match event.kind {
+        PartEventKind::Decided => "決定",
+        PartEventKind::Changed => "変更",
+        PartEventKind::Reset => "やり直し",
+    };
+    format!(
+        "部位: 胴={} 左足={} 右足={}（{}。票 {}）",
+        name(event.status.torso),
+        name(event.status.left),
+        name(event.status.right),
+        action,
+        event.status.torso_votes
+    )
 }
 
 pub(super) struct RuntimeEstimate {
@@ -85,6 +122,7 @@ pub(super) struct RuntimeEstimate {
     events: Vec<Event>,
     counts: Counts,
     still_holding: BTreeSet<u32>,
+    report_parts: bool,
     #[cfg(test)]
     pub(super) learn_probe: Option<Box<dyn FnMut() + Send>>,
 }
@@ -106,6 +144,7 @@ impl RuntimeEstimate {
             events: Vec::new(),
             counts: Counts::default(),
             still_holding: BTreeSet::new(),
+            report_parts: settings.method == crate::config::EstimateMethod::Ridge,
             #[cfg(test)]
             learn_probe: None,
         }
@@ -443,6 +482,28 @@ impl RuntimeEstimate {
             .collect()
     }
 
+    pub(super) fn take_part_events(&mut self) -> Vec<PartEvent> {
+        self.engine.take_part_events()
+    }
+
+    pub(super) fn take_part_events_for_replacement(&mut self, at_us: u64) -> Vec<PartEvent> {
+        let mut events = self.take_part_events();
+        let previous = self.engine.parts_status();
+        if self.report_parts && previous != PartStatus::default() {
+            // Replacing the adapter drops the classifier without changing the
+            // legacy estimator events or motion-record format.
+            events.push(PartEvent {
+                at_us,
+                kind: PartEventKind::Reset,
+                status: PartStatus {
+                    changes: previous.changes,
+                    ..PartStatus::default()
+                },
+            });
+        }
+        events
+    }
+
     pub(super) fn counts(&self) -> Counts {
         let mut counts = self.counts.clone();
         counts.ready_pairs = self
@@ -477,6 +538,7 @@ impl RuntimeEstimate {
         counts.reference_guard_hmd = statistics.reference_guard_hmd;
         counts.ignored_ridge_references = statistics.ignored_ridge_references;
         counts.learning_guard = statistics.learning_guard;
+        counts.parts = self.report_parts.then(|| self.engine.parts_status());
         counts
     }
 }
@@ -710,6 +772,16 @@ mod roster_tests {
     #[test]
     fn disconnect_retains_ridge_learning_but_kind_change_resets_dependent_subsets() {
         let mut adapter = RuntimeEstimate::new(EstimateSettings::default());
+        // Keep this roster regression on the pre-LE-17 reference/model path.
+        adapter.engine = Estimator::new(openut_space::estimate::Params {
+            ridge_refs: 1.0,
+            ridge_hip: 0.0,
+            ridge_mu: 0.001,
+            turn_ood: 0.0,
+            ..openut_space::estimate::Params::default()
+        })
+        .unwrap();
+        adapter.engine.set_report_tracked(true);
         adapter
             .engine
             .set_method(openut_space::estimate::Method::Ridge);
@@ -948,5 +1020,155 @@ mod variant_tests {
         assert!(!line.contains("tracker:7"));
         assert!(!line.contains("position"));
         assert!(!line.contains("rotation"));
+    }
+}
+
+#[cfg(test)]
+mod part_reporting_tests {
+    use super::*;
+    use crate::config::EstimateMethod;
+    use crate::motion_record::VrDevice;
+
+    #[test]
+    fn periodic_part_status_is_optional_and_preserves_the_joint_log_bytes() {
+        let legacy = "推定開始 0 回、固定 0 回、走り出し 0 回、復帰補間 0 回、学習リセット {}、利用可能な組 0 個 / リッジ準備完了 0 台、リッジ回帰での推定開始 0 回、組み合わせ変更 0 回、静止による固定 0 回、静止による固定からの推定開始 0 回、学習範囲外による固定 0 回、走り出しの検知（急な移動）0 姿勢、走り出しの検知（HMD からの距離）0 姿勢、学習から外す期間の開始 0 回、学習から外した見本 0 件、参照の枠の超過 0 件";
+        assert_eq!(Counts::default().to_string().as_bytes(), legacy.as_bytes());
+        let joint = RuntimeEstimate::new(EstimateSettings::default());
+        assert_eq!(joint.counts().parts, None);
+        assert_eq!(joint.counts().to_string().as_bytes(), legacy.as_bytes());
+        for (torso, left, right, state) in [
+            (None, None, None, "未決"),
+            (Some(2), None, None, "胴のみ"),
+            (Some(2), Some(1), Some(3), "決定"),
+        ] {
+            let counts = Counts {
+                parts: Some(PartStatus {
+                    torso,
+                    left,
+                    right,
+                    torso_votes: 14,
+                    side_votes: 12,
+                    changes: 0,
+                }),
+                ..Counts::default()
+            };
+            assert_eq!(
+                counts.to_string(),
+                format!("{legacy}、部位 {state}（胴の票 14、左右の票 12）")
+            );
+        }
+    }
+
+    #[test]
+    fn part_event_lines_use_joined_openut_numbers_and_no_internal_identifiers() {
+        for (kind, action) in [
+            (PartEventKind::Decided, "決定"),
+            (PartEventKind::Changed, "変更"),
+            (PartEventKind::Reset, "やり直し"),
+        ] {
+            let event = PartEvent {
+                at_us: 1_234_567,
+                kind,
+                status: PartStatus {
+                    torso: Some(100),
+                    left: Some(101),
+                    right: Some(102),
+                    torso_votes: 14,
+                    side_votes: 12,
+                    changes: 1,
+                },
+            };
+            let line = part_log(event, |dev| match dev {
+                100 => Some(2),
+                101 => Some(1),
+                102 => Some(3),
+                _ => None,
+            });
+            assert_eq!(
+                line,
+                format!("部位: 胴=#2 左足=#1 右足=#3（{action}。票 14）")
+            );
+            for private in ["100", "101", "102", "1234567", "position", "serial"] {
+                assert!(!line.contains(private));
+            }
+            assert_eq!(
+                part_log(event, |_| None),
+                format!("部位: 胴=- 左足=- 右足=-（{action}。票 14）")
+            );
+        }
+    }
+
+    fn recognize(method: EstimateMethod) -> RuntimeEstimate {
+        let mut runtime = RuntimeEstimate::new(EstimateSettings {
+            method,
+            ..EstimateSettings::default()
+        });
+        runtime.calibrated(true, 0);
+        for tick in 0..=130 {
+            let at_us = tick * 100_000;
+            runtime.reference_snapshot(Vr {
+                t: at_us,
+                dev: vec![
+                    VrDevice::new(0, DeviceClass::Hmd, None, true, true, 200)
+                        .with_pose([0.0, 1.7, 0.0], [1.0, 0.0, 0.0, 0.0]),
+                ],
+            });
+            for (device, position) in [
+                (1, [0.0, 1.0, 0.0]),
+                (2, [-0.2, 0.1, 0.0]),
+                (3, [0.2, 0.1, 0.0]),
+            ] {
+                let before = runtime.counts().parts;
+                let mut pose = BridgePose {
+                    device,
+                    state: TrackingState::Tracked,
+                    age_us: 0,
+                    position,
+                    rotation: [1.0, 0.0, 0.0, 0.0],
+                    velocity: [0.0; 3],
+                    angular_velocity: [0.0; 3],
+                };
+                let tracked = pose;
+                runtime.prepare(at_us, 2, &mut pose);
+                assert_eq!(pose, tracked);
+                assert_eq!(runtime.counts().parts, before);
+                runtime.learn_after_send();
+            }
+        }
+        runtime
+    }
+
+    #[test]
+    fn post_send_classification_is_separate_from_est_rows_and_survives_replacement() {
+        let mut ridge = recognize(EstimateMethod::Ridge);
+        let mut joint = recognize(EstimateMethod::Joint);
+        let status = ridge.counts().parts.unwrap();
+        assert_eq!(status.torso, Some(1));
+        assert_eq!(status.left, Some(2));
+        assert_eq!(status.right, Some(3));
+        assert!(status.torso_votes >= 10);
+        assert!(status.side_votes >= 10);
+        assert_eq!(joint.counts().parts, None);
+        // Parts never become motion-record events or alter tracked output rows.
+        assert_eq!(ridge.take_events(), joint.take_events());
+        assert!(joint.take_part_events().is_empty());
+        let events = ridge.take_part_events_for_replacement(14_000_000);
+        assert!(events.iter().any(|event| {
+            event.kind == PartEventKind::Decided
+                && event.status.torso == Some(1)
+                && event.status.left == Some(2)
+                && event.status.right == Some(3)
+        }));
+        assert_eq!(events.last().unwrap().kind, PartEventKind::Reset);
+        assert_eq!(events.last().unwrap().status, PartStatus::default());
+        assert!(ridge.take_events().is_empty());
+        ridge.calibrated(false, 15_000_000);
+        assert!(
+            ridge
+                .take_part_events()
+                .iter()
+                .any(|event| event.kind == PartEventKind::Reset)
+        );
+        assert_eq!(ridge.counts().parts, Some(PartStatus::default()));
     }
 }

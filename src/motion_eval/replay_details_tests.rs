@@ -136,6 +136,10 @@ fn fixing_includes_a_later_connection_without_replacing_the_first_reference() {
 #[test]
 fn interval_metadata_uses_the_first_actual_ridge_subset_and_turn_time() {
     let params = Params {
+        ridge_refs: 1.0,
+        ridge_hip: 0.0,
+        ridge_mu: 0.001,
+        turn_ood: 0.0,
         settle_s: 0.0,
         ready_samples: 1,
         ready_pairs: 1,

@@ -9,12 +9,18 @@ use std::sync::Arc;
 
 use super::model::Observation;
 use super::{Offset, Params, Reference, ReferenceId, TrackerSample, finite, seconds};
+#[cfg(test)]
+use crate::Quat;
 use crate::{Mat3, Vec3};
 
 const BASE: usize = 20;
 const SLOT: usize = 12;
 const MAX_SLOTS: usize = 4;
-const FEATURES: usize = BASE + MAX_SLOTS * SLOT;
+pub(super) const HIP_MASK: u8 = 1 << MAX_SLOTS;
+const SLOT_MASK: u8 = HIP_MASK - 1;
+const HIP: usize = 21;
+const HIP_START: usize = BASE + MAX_SLOTS * SLOT;
+const FEATURES: usize = HIP_START + HIP;
 
 /// The most recent frozen-model score comparison. Coordinates stay in memory.
 #[derive(Clone, Debug, PartialEq)]
@@ -162,7 +168,7 @@ struct Subset {
 }
 impl Subset {
     fn new(mask: u8) -> Self {
-        let d = BASE + SLOT * mask.count_ones() as usize;
+        let d = dimension(mask);
         Self {
             mask,
             gram: vec![0.0; d * (d + 1) / 2],
@@ -320,6 +326,7 @@ impl Subset {
 #[derive(Clone, Debug)]
 pub(super) struct Ridge {
     slots: Vec<ReferenceId>,
+    torso: Option<u32>,
     ignored: u64,
     ignored_ids: BTreeSet<ReferenceId>,
     subsets: Vec<Subset>,
@@ -340,9 +347,10 @@ impl Ridge {
     pub(super) fn new() -> Self {
         Self {
             slots: Vec::new(),
+            torso: None,
             ignored: 0,
             ignored_ids: BTreeSet::new(),
-            subsets: (0..1 << MAX_SLOTS).map(Subset::new).collect(),
+            subsets: (0..HIP_MASK).map(Subset::new).collect(),
             min: [f64::INFINITY; FEATURES],
             max: [f64::NEG_INFINITY; FEATURES],
             outliers: 0,
@@ -350,6 +358,32 @@ impl Ridge {
             observed_us: None,
             solves: 0,
             last_solves: 0,
+        }
+    }
+    /// Called only when the recognized assignment changes or is reset. A
+    /// sides-only change also invalidates H even when the torso ID is unchanged.
+    pub(super) fn set_torso(&mut self, torso: Option<u32>) {
+        self.torso = torso;
+        self.subsets.retain(|subset| subset.mask & HIP_MASK == 0);
+        self.min[HIP_START..].fill(f64::INFINITY);
+        self.max[HIP_START..].fill(f64::NEG_INFINITY);
+    }
+    fn torso_slot(&self) -> Option<u8> {
+        let id = ReferenceId::Tracker(self.torso?);
+        self.slots
+            .iter()
+            .position(|slot| *slot == id)
+            .map(|slot| 1 << slot)
+    }
+    fn ensure_hip_subsets(&mut self) {
+        let Some(torso_slot) = self.torso_slot() else {
+            return;
+        };
+        for slots in 0..1 << self.slots.len() {
+            let mask = slots | HIP_MASK;
+            if mask & torso_slot != 0 && !self.subsets.iter().any(|subset| subset.mask == mask) {
+                self.subsets.push(Subset::new(mask));
+            }
         }
     }
     /// References are already source-qualified, age-filtered and guard-filtered.
@@ -370,6 +404,7 @@ impl Ridge {
             id != ReferenceId::Hmd
                 && id != ReferenceId::Ridge
                 && id != ReferenceId::Tracker(sample.dev)
+                && (params.ridge_refs == 1.0 || matches!(id, ReferenceId::Tracker(_)))
         }) {
             if !self.slots.contains(&id) {
                 if self.slots.len() < params.ridge_slots.min(MAX_SLOTS) {
@@ -407,6 +442,39 @@ impl Ridge {
             );
             mask |= 1 << k;
         }
+        if params.ridge_hip == 1.0
+            && let Some(torso) = self.torso.filter(|&torso| torso != sample.dev)
+            && let Some(slot) = self.torso_slot()
+            && mask & slot != 0
+            && let Some(waist) = refs.get(&ReferenceId::Tracker(torso))
+            && let Some(waist_rotation) = waist.rotation.normalized()
+        {
+            let rotation_w = waist_rotation.to_matrix();
+            let forward = rotation_w * Vec3::new(1.0, 0.0, 0.0);
+            let heading = Vec3::new(forward.x, 0.0, forward.z);
+            let length = heading.norm();
+            if length.is_finite() && length >= 0.2 {
+                let heading = heading * length.recip();
+                let yaw_w = Mat3::new([
+                    [-heading.z, 0.0, -heading.x],
+                    [0.0, 1.0, 0.0],
+                    [heading.x, 0.0, -heading.z],
+                ]);
+                let inverse_w = yaw_w.transpose();
+                let p = inverse_w * (hmd.position - waist.position);
+                values[HIP_START..HIP_START + 3].copy_from_slice(&[p.x, p.y, p.z]);
+                put_matrix(
+                    &mut values[HIP_START + 3..HIP_START + 12],
+                    inverse_w * rotation,
+                );
+                put_matrix(
+                    &mut values[HIP_START + 12..],
+                    rotation_w.transpose() * rotation,
+                );
+                mask |= HIP_MASK;
+                self.ensure_hip_subsets();
+            }
+        }
         values.iter().all(|v| v.is_finite()).then_some(Frame {
             mask,
             values,
@@ -430,7 +498,10 @@ impl Ridge {
             return Observation::Invalid;
         }
         self.observed_us = Some(sample.at_us);
-        let full = &self.subsets[usize::from(frame.mask)];
+        let Some(full) = self.subsets.iter().find(|subset| subset.mask == frame.mask) else {
+            self.interrupt();
+            return Observation::Invalid;
+        };
         if full.ready(params)
             && let Some(prediction) = full.frozen().and_then(|f| f.predict(frame))
         {
@@ -440,8 +511,10 @@ impl Ridge {
                 let since = *self.outlier_since.get_or_insert(sample.at_us);
                 if seconds(sample.at_us.saturating_sub(since)) >= params.outlier_reset_s {
                     let outliers = self.outliers;
+                    let torso = self.torso;
                     *self = Self::new();
                     self.outliers = outliers;
+                    self.torso = torso;
                     return Observation::Reset;
                 }
                 return Observation::Outlier;
@@ -449,8 +522,9 @@ impl Ridge {
         }
         self.outlier_since = None;
         let mut accepted = false;
+        let torso_slot = self.torso_slot();
         for subset in &mut self.subsets {
-            if subset.mask & frame.mask == subset.mask {
+            if valid_mask(subset.mask, torso_slot) && subset.mask & frame.mask == subset.mask {
                 accepted |= subset.observe(frame, sample, previous, params);
             }
         }
@@ -498,9 +572,10 @@ impl Ridge {
             })
             .collect();
         candidates.sort_by(|a, b| {
-            b.mask
+            (b.mask & SLOT_MASK)
                 .count_ones()
-                .cmp(&a.mask.count_ones())
+                .cmp(&(a.mask & SLOT_MASK).count_ones())
+                .then_with(|| (b.mask & HIP_MASK).cmp(&(a.mask & HIP_MASK)))
                 .then_with(|| b.samples.cmp(&a.samples))
                 .then_with(|| lex_slots(a.mask).cmp(&lex_slots(b.mask)))
         });
@@ -534,6 +609,13 @@ impl Ridge {
             self.min[i] = f64::INFINITY;
             self.max[i] = f64::NEG_INFINITY;
         }
+        if self
+            .torso
+            .is_some_and(|torso| id == ReferenceId::Tracker(torso))
+        {
+            self.min[HIP_START..].fill(f64::INFINITY);
+            self.max[HIP_START..].fill(f64::NEG_INFINITY);
+        }
         self.interrupt();
         Some(1 << slot)
     }
@@ -550,7 +632,11 @@ impl Ridge {
             subsets: self
                 .subsets
                 .iter()
-                .filter(|s| usize::from(s.mask) < 1 << params.ridge_slots.min(MAX_SLOTS))
+                .filter(|s| {
+                    usize::from(s.mask & SLOT_MASK) < 1 << params.ridge_slots.min(MAX_SLOTS)
+                        && (s.mask & HIP_MASK == 0
+                            || (params.ridge_hip == 1.0 && valid_mask(s.mask, self.torso_slot())))
+                })
                 .map(|s| RidgeSubsetStatus {
                     mask: s.mask,
                     samples: s.samples,
@@ -570,7 +656,7 @@ impl Ridge {
     }
 }
 
-fn horizontal(hmd: &Reference) -> Option<Mat3> {
+pub(super) fn horizontal(hmd: &Reference) -> Option<Mat3> {
     let rotation = hmd.rotation.normalized()?;
     let forward = rotation.rotate(Vec3::new(0.0, 0.0, -1.0));
     let mut h = Vec3::new(forward.x, 0.0, forward.z);
@@ -596,11 +682,19 @@ fn put_matrix(target: &mut [f64], matrix: Mat3) {
     }
 }
 fn indices(mask: u8) -> impl Iterator<Item = usize> {
-    (0..BASE).chain(
-        (0..MAX_SLOTS)
-            .filter(move |k| mask & (1 << k) != 0)
-            .flat_map(|k| BASE + SLOT * k..BASE + SLOT * (k + 1)),
-    )
+    (0..BASE)
+        .chain(
+            (0..MAX_SLOTS)
+                .filter(move |k| mask & (1 << k) != 0)
+                .flat_map(|k| BASE + SLOT * k..BASE + SLOT * (k + 1)),
+        )
+        .chain((HIP_START..FEATURES).filter(move |_| mask & HIP_MASK != 0))
+}
+fn dimension(mask: u8) -> usize {
+    BASE + SLOT * (mask & SLOT_MASK).count_ones() as usize + HIP * usize::from(mask & HIP_MASK != 0)
+}
+fn valid_mask(mask: u8, torso_slot: Option<u8>) -> bool {
+    mask & HIP_MASK == 0 || torso_slot.is_some_and(|slot| mask & slot != 0)
 }
 fn lex_slots(mask: u8) -> Vec<usize> {
     (0..MAX_SLOTS).filter(|k| mask & (1 << k) != 0).collect()
@@ -670,5 +764,10 @@ fn solve(matrix: &[f64], rhs: &[[f64; 3]]) -> Option<Vec<[f64; 3]>> {
         .then_some(solution)
 }
 
+#[cfg(test)]
+mod le17_tests;
+#[cfg(test)]
+#[path = "../../tests/common/loss_ridge_body.rs"]
+mod leg_body;
 #[cfg(test)]
 mod tests;

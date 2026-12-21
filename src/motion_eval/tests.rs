@@ -145,7 +145,7 @@ fn parameters_are_validated_without_echoing_operands() {
 }
 
 #[test]
-fn turn_experiment_parameters_are_available_only_as_binary_evaluation_values() {
+fn turn_experiment_parameters_validate_binary_flags_and_ternary_ood() {
     for flags in 0..8 {
         let settings = [
             format!("turn_select={}", flags & 1),
@@ -161,8 +161,20 @@ fn turn_experiment_parameters_are_available_only_as_binary_evaluation_values() {
         assert_eq!(options.params.turn_ood, f64::from((flags >> 1) & 1));
         assert_eq!(options.params.resume_fix, f64::from((flags >> 2) & 1));
     }
+    for value in 0..=2 {
+        let setting = format!("turn_ood={value}");
+        let options = parse_args(
+            ["input.jsonl", "--set", &setting]
+                .map(OsString::from)
+                .into_iter(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(options.params.turn_ood, f64::from(value));
+    }
     for name in ["turn_select", "turn_ood", "resume_fix"] {
-        for value in ["2", "0.5", "-1", "NaN", "inf", "-inf"] {
+        let invalid_integer = if name == "turn_ood" { "3" } else { "2" };
+        for value in [invalid_integer, "0.5", "-1", "NaN", "inf", "-inf"] {
             let setting = format!("{name}={value}");
             let error = parse_args(
                 ["private-path", "--set", &setting]

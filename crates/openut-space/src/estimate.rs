@@ -6,6 +6,7 @@
 mod engine;
 mod model;
 mod params;
+mod parts;
 mod ridge;
 
 use crate::{Quat, Vec3};
@@ -13,6 +14,7 @@ pub use engine::{
     Diagnostics, Estimator, LearningGuardStatistics, PairStatus, ScoreObservation, Statistics,
 };
 pub use params::{ParameterError, Params};
+pub use parts::{PartEvent, PartEventKind, PartStatus};
 pub use ridge::{RidgeScoreObservation, RidgeStatus, RidgeSubsetStatus};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
