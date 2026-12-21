@@ -193,8 +193,8 @@
       // The switch of the position estimate while a tracker has lost tracking (loss-estimation.md 9.2; #1034).
       // On (default): while tracking has stopped, the position follows the body. Off: the position stays where tracking
       // stopped (R-5, as before). No sound and no notice either way (D-342): the row says 位置を推定中 (cardWord).
-      // "トラッキングが止まる" is the word of the row hint (トラッキングが{W}止まっています).
-      estimate: "トラッキングが止まっても、位置を体の動きに合わせて動かす",
+      // The switch label is owner-specified (D-361); its behavior and placement stay unchanged.
+      estimate: "トラッキング喪失時にトラッカー位置を推定する",
       on: "オン",
       off: "オフ",
       app: "OpenUT",
