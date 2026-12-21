@@ -9,8 +9,27 @@ use super::{
 use crate::{Quat, Vec3};
 
 #[cfg(test)]
+#[path = "learn_guard_tests.rs"]
+mod learn_guard_tests;
+#[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LearningGuardStatistics {
+    pub hmd: u64,
+    pub jump: u64,
+    pub starts: u64,
+    pub samples: u64,
+}
+
+impl LearningGuardStatistics {
+    fn detect(&mut self, jump: bool, far: bool, started: bool) {
+        self.jump = self.jump.saturating_add(u64::from(jump));
+        self.hmd = self.hmd.saturating_add(u64::from(far));
+        self.starts = self.starts.saturating_add(u64::from(started));
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Statistics {
@@ -23,6 +42,7 @@ pub struct Statistics {
     pub reference_guard_jump: u64,
     pub reference_guard_hmd: u64,
     pub ignored_ridge_references: u64,
+    pub learning_guard: LearningGuardStatistics,
 }
 
 /// Coordinate-free state from the most recently prepared/learned sample.
@@ -159,6 +179,8 @@ pub struct Estimator {
     method: Method,
     gate: Gate,
     guards: BTreeMap<u32, ReferenceGuard>,
+    learning_guards: BTreeMap<u32, ReferenceGuard>,
+    learning_guard_statistics: BTreeMap<u32, LearningGuardStatistics>,
     floor: Option<f64>,
     trackers: BTreeMap<u32, Tracker>,
     statistics: Statistics,
@@ -176,6 +198,13 @@ impl Estimator {
     }
     pub fn statistics(&self) -> &Statistics {
         &self.statistics
+    }
+    /// Cumulative, coordinate-free counters; model resets do not erase them.
+    pub fn learning_guard_statistics(&self, dev: u32) -> LearningGuardStatistics {
+        self.learning_guard_statistics
+            .get(&dev)
+            .copied()
+            .unwrap_or_default()
     }
     pub fn set_runaway(&mut self, enabled: bool) {
         self.runaway = enabled;
@@ -229,6 +258,7 @@ impl Estimator {
     }
     pub fn reset_all(&mut self, reason: Reason, at_us: u64) -> Vec<Event> {
         self.guards.clear();
+        self.learning_guards.clear();
         if matches!(reason, Reason::Calibration | Reason::SpaceChange) {
             self.floor = None;
         }
@@ -240,6 +270,7 @@ impl Estimator {
     /// A reconnect resets this tracker and every pair which used it as a reference.
     pub fn reset_tracker(&mut self, dev: u32, reason: Reason, at_us: u64) -> Vec<Event> {
         self.guards.remove(&dev);
+        self.learning_guards.remove(&dev);
         let mut events = Vec::new();
         if let Some(t) = self.trackers.get_mut(&dev) {
             events.push(reset(t, dev, reason, at_us));
@@ -251,6 +282,7 @@ impl Estimator {
     /// fixed slot and learned subsets until it actually reconnects.
     pub fn disconnect_tracker(&mut self, dev: u32, at_us: u64) -> Vec<Event> {
         self.guards.remove(&dev);
+        self.learning_guards.remove(&dev);
         let mut events = Vec::new();
         if let Some(tracker) = self.trackers.get_mut(&dev) {
             events.push(reset(tracker, dev, Reason::Reconnect, at_us));
@@ -362,6 +394,7 @@ impl Estimator {
                 t.last_status != 3 && t.last_at.is_none_or(|at| sample.at_us >= at)
             });
         let dependent_events = if state3_reset {
+            self.learning_guards.remove(&sample.dev);
             self.forget_reference(ReferenceId::Tracker(sample.dev), sample.at_us)
         } else {
             Vec::new()
@@ -722,6 +755,22 @@ impl Estimator {
         let Some(pending) = t.pending.take() else {
             return Vec::new();
         };
+        let learning_guard = self.params.learn_guard == 1.0;
+        if pending.sample == sample && pending.referenceable {
+            // Keep the legacy reference guard independent: passive learning
+            // detection in joint mode must not affect a later ridge switch.
+            let guard = self.learning_guards.entry(sample.dev).or_default();
+            let was_excluded = sample.at_us < guard.excluded_until;
+            let (jump, far) = guard.observe(&sample, refs.get(&ReferenceId::Hmd), &self.params);
+            if jump || far {
+                let started = learning_guard && !was_excluded;
+                self.statistics.learning_guard.detect(jump, far, started);
+                self.learning_guard_statistics
+                    .entry(sample.dev)
+                    .or_default()
+                    .detect(jump, far, started);
+            }
+        }
         if pending.sample == sample && pending.referenceable && self.method == Method::Ridge {
             let guard = self.guards.entry(sample.dev).or_default();
             let (jump, far) = guard.observe(&sample, refs.get(&ReferenceId::Hmd), &self.params);
@@ -748,6 +797,32 @@ impl Estimator {
             return Vec::new();
         }
         let bucket = (seconds(sample.at_us) * self.params.sample_hz).floor() as u64;
+        if learning_guard
+            && self
+                .learning_guards
+                .get(&sample.dev)
+                .is_some_and(|guard| sample.at_us < guard.excluded_until)
+        {
+            // Consume the first otherwise-eligible pose in this bucket even
+            // when excluded: a later pose in the same bucket is not a sample.
+            if t.sample_bucket != Some(bucket) && !refs.is_empty() {
+                self.statistics.learning_guard.samples =
+                    self.statistics.learning_guard.samples.saturating_add(1);
+                let statistics = self
+                    .learning_guard_statistics
+                    .entry(sample.dev)
+                    .or_default();
+                statistics.samples = statistics.samples.saturating_add(1);
+            }
+            t.sample_bucket = Some(bucket);
+            for pair in t.pairs.values_mut() {
+                pair.interrupt();
+            }
+            if let Some(ridge) = &mut t.ridge {
+                ridge.interrupt();
+            }
+            return Vec::new();
+        }
         if t.sample_bucket == Some(bucket) {
             return Vec::new();
         }

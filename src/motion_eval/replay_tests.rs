@@ -362,6 +362,8 @@ fn missing_follow_up_is_not_a_false_positive_observation() {
 #[test]
 fn start_offset_uses_the_selected_pairs_sigma_threshold() {
     let params = Params {
+        // The alternating 0.4 m jumps deliberately exercise the legacy sigma.
+        learn_guard: 0.0,
         start_m: 0.6,
         start_sigma: 5.0,
         outlier_m: 10.0,

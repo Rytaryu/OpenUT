@@ -70,7 +70,17 @@ fn tick(e: &mut Estimator, at_us: u64, q: Vec3) {
 }
 
 fn trained() -> Estimator {
-    let mut e = estimator(Method::Ridge, params());
+    trained_with_learning_guard(1.0)
+}
+
+fn trained_with_learning_guard(learn_guard: f64) -> Estimator {
+    let mut e = estimator(
+        Method::Ridge,
+        Params {
+            learn_guard,
+            ..params()
+        },
+    );
     for i in 0..40 {
         tick(&mut e, i * STEP, Vec3::new(0.0, 1.0, 0.0));
     }
@@ -196,8 +206,9 @@ fn nonreferenceable_q_does_not_poison_the_guard() {
 }
 
 #[test]
-fn ridge_guard_parameters_cannot_change_the_joint_path() {
+fn ridge_guard_parameters_cannot_change_the_joint_path_when_learning_guard_is_disabled() {
     let mut strict_params = params();
+    strict_params.learn_guard = 0.0;
     strict_params.ready_samples = 10;
     strict_params.ready_pairs = 1;
     strict_params.horizon_s = [0.1, 0.2];
@@ -231,7 +242,15 @@ fn ridge_guard_parameters_cannot_change_the_joint_path() {
         estimated,
         "invariance must also cover actual joint estimation"
     );
-    assert_eq!(a.statistics(), b.statistics());
+    // Passive detector counters now expose the threshold differences even
+    // while exclusion is disabled. Every legacy statistic remains unchanged.
+    let mut strict_statistics = a.statistics().clone();
+    let mut relaxed_statistics = b.statistics().clone();
+    assert!(strict_statistics.learning_guard.hmd > 0);
+    assert_eq!(relaxed_statistics.learning_guard.hmd, 0);
+    strict_statistics.learning_guard = Default::default();
+    relaxed_statistics.learning_guard = Default::default();
+    assert_eq!(strict_statistics, relaxed_statistics);
 }
 
 fn assert_slot_reset(before: &RidgeStatus, after: &RidgeStatus) {
@@ -360,7 +379,7 @@ fn invalid_and_backwards_samples_do_not_train_or_panic() {
 
 #[test]
 fn ten_seconds_of_continuous_ridge_outliers_discards_the_model() {
-    let mut e = trained();
+    let mut e = trained_with_learning_guard(0.0);
     let before = e.ridge_status(1).unwrap();
     let mut observed_outliers = false;
     for i in 40..=140 {
@@ -385,9 +404,13 @@ fn ten_seconds_of_continuous_ridge_outliers_discards_the_model() {
 fn unused_ridge_outlier_reset_preserves_every_joint_output_and_event_bit() {
     let bits = |value: Vec3| [value.x.to_bits(), value.y.to_bits(), value.z.to_bits()];
     for gate in [Gate::Score, Gate::Turn] {
-        let mut joint = estimator(Method::Joint, Params::default());
+        let legacy = Params {
+            learn_guard: 0.0,
+            ..Params::default()
+        };
+        let mut joint = estimator(Method::Joint, legacy.clone());
         joint.set_gate(gate);
-        let mut ridge = estimator(Method::Ridge, Params::default());
+        let mut ridge = estimator(Method::Ridge, legacy);
         ridge.set_gate(gate);
         let input = |tick: u64, x: f64| {
             let at_us = tick * STEP;
