@@ -7,7 +7,7 @@ use openut_space::estimate::{
 use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 
 use crate::motion_record::{
-    DeviceClass, Hand, ReadError, Reader, Row, Space, SpaceCause, SteamVrEvent,
+    DeviceClass, Hand, ReadError, Reader, Record, Row, Space, SpaceCause, SteamVrEvent,
 };
 use crate::run::pipeline::MAX_VELOCITY_M_S;
 
@@ -183,11 +183,16 @@ impl Context {
         forgotten
     }
 
-    fn before_row(&mut self, row: &Row, estimator: &mut Estimator) -> bool {
-        self.before_row_resets(row, estimator).0
+    fn before_row(&mut self, record: &Record, estimator: &mut Estimator) -> bool {
+        self.before_row_resets(record, estimator).0
     }
 
-    fn before_row_resets(&mut self, row: &Row, estimator: &mut Estimator) -> (bool, Vec<u32>) {
+    fn before_row_resets(
+        &mut self,
+        record: &Record,
+        estimator: &mut Estimator,
+    ) -> (bool, Vec<u32>) {
+        let row = &record.row;
         let t = row.t().unwrap_or(0);
         let mut reset = false;
         let mut discarded = Vec::new();
@@ -222,21 +227,19 @@ impl Context {
                     .previous_space
                     .as_ref()
                     .is_some_and(|last| last != &normalized);
+                // Segment headers repeat the latest transform and its cause.
+                // Only physical snapshots can suppress a repeated reset cause;
+                // a same-valued in-stream event still starts a new epoch.
+                let repeated_snapshot =
+                    record.space_snapshot && self.previous_space.as_ref() == Some(&normalized);
                 reset = changed
-                    || self.previous_space.as_ref().is_some_and(|last| {
-                        last.calibration.is_some() != space.calibration.is_some()
-                    })
-                    || matches!(
-                        space.cause,
-                        SpaceCause::Calibration | SpaceCause::File | SpaceCause::SpaceChange
-                    );
+                    || (!repeated_snapshot
+                        && matches!(
+                            space.cause,
+                            SpaceCause::Calibration | SpaceCause::File | SpaceCause::SpaceChange
+                        ));
                 estimator.set_calibrated(space.calibration.is_some(), t);
-                if changed
-                    || matches!(
-                        space.cause,
-                        SpaceCause::Calibration | SpaceCause::File | SpaceCause::SpaceChange
-                    )
-                {
+                if reset {
                     estimator.reset_all(
                         if space.cause == SpaceCause::SpaceChange {
                             Reason::SpaceChange
@@ -763,7 +766,7 @@ fn artificial_replay_observed(
             }
         }
         for (target, (window, interval, fork, source)) in &mut active {
-            source.before_row(&record.row, fork);
+            source.before_row(&record, fork);
             if variant.is_some() {
                 Learning::reconnect(&record.row, fork);
             }
@@ -791,7 +794,7 @@ fn artificial_replay_observed(
                 }
             }
         }
-        let (reset, discarded) = context.before_row_resets(&record.row, &mut estimator);
+        let (reset, discarded) = context.before_row_resets(&record, &mut estimator);
         if variant.is_some() {
             learning.before_row(&record.row, reset, &mut estimator);
             if !reset {
@@ -1155,7 +1158,7 @@ fn actual_replay(
             Err(error) => return Err(error),
         };
         learning.origin(record.row.t());
-        let (reset, discarded) = context.before_row_resets(&record.row, &mut estimator);
+        let (reset, discarded) = context.before_row_resets(&record, &mut estimator);
         if variant.is_some() {
             learning.before_row(&record.row, reset, &mut estimator);
             if !reset {

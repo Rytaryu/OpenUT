@@ -253,6 +253,74 @@ fn motion_reader_joins_numeric_segments_prefers_gzip_and_ignores_unrelated_files
 }
 
 #[test]
+fn motion_reader_keeps_physical_space_snapshot_provenance_after_reordering() {
+    for compressed in [false, true] {
+        let scratch = Scratch::new();
+        let session = scratch.session();
+        let transform = |t| space(t, Some(1.0)).replace("\"start\"", "\"calibration\"");
+        fs::write(
+            session.join("synthetic-session-001.jsonl"),
+            recording(&[transform(0), clock(6, 6)]),
+        )
+        .unwrap();
+        // A client row in the previous file can have a later time than the
+        // copied main-thread transform, so physical and emitted order differ.
+        let second = recording(&[transform(2), transform(2), clock(4, 4)]);
+        let (name, bytes) = if compressed {
+            ("synthetic-session-002.jsonl.gz", gzip(&second))
+        } else {
+            ("synthetic-session-002.jsonl", second)
+        };
+        fs::write(session.join(name), bytes).unwrap();
+        fs::write(
+            session.join("synthetic-session-003.jsonl"),
+            recording(&[clock(5, 5), transform(5)]),
+        )
+        .unwrap();
+        let mut reader = Reader::open(&session).unwrap();
+        let rows = reader
+            .by_ref()
+            .map(|row| row.expect("synthetic row"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows.iter()
+                .filter_map(|record| match &record.row {
+                    Row::Space(space) => Some((space.t, record.space_snapshot)),
+                    _ => {
+                        assert!(!record.space_snapshot);
+                        None
+                    }
+                })
+                .collect::<Vec<_>>(),
+            [(0, true), (2, true), (2, false), (5, false)]
+        );
+        assert!(matches!(rows.last().unwrap().row, Row::Clock(ref clock) if clock.t == 6));
+        assert_eq!(reader.stats().segments, 3);
+        assert_eq!(reader.stats().compressed_segments, u64::from(compressed));
+        assert_eq!(reader.stats().order_late, 0);
+    }
+}
+
+#[test]
+fn motion_reader_does_not_promote_space_after_a_skipped_first_line_to_a_snapshot() {
+    for first in [
+        clock(0, 1),
+        "not json\n".to_owned(),
+        "{\"type\":\"future-kind\",\"t\":0}\n".to_owned(),
+        "\n".to_owned(),
+        HEADER.to_owned(),
+    ] {
+        let reader =
+            Reader::from_reader(Cursor::new(recording(&[first, space(1, Some(1.0))]))).unwrap();
+        let transform = reader
+            .map(|row| row.expect("synthetic row"))
+            .find(|record| matches!(record.row, Row::Space(_)))
+            .unwrap();
+        assert!(!transform.space_snapshot);
+    }
+}
+
+#[test]
 fn motion_reader_preserves_non_duration_footers_between_segments() {
     for (name, reason) in [
         ("limit", FooterReason::Limit),
