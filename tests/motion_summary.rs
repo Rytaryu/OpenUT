@@ -32,6 +32,7 @@ fn record(value: Value) -> Record {
     Record {
         row: serde_json::from_value::<Row>(value).unwrap(),
         space: None,
+        space_snapshot: false,
     }
 }
 

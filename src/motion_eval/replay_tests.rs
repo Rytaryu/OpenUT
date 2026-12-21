@@ -1,6 +1,14 @@
 use super::*;
 use openut_space::estimate::{Event, Params};
 
+fn record(row: Row) -> Record {
+    Record {
+        row,
+        space: None,
+        space_snapshot: false,
+    }
+}
+
 #[test]
 fn together_hides_openut_inputs_and_boundary_references_before_the_target_row() {
     use crate::motion_record::{BodyOrigin, Calibration, Pose, Space};
@@ -107,14 +115,14 @@ fn role_swap_replaces_replay_references_before_removing_obsolete_owners() {
         (20, [(Hand::Right, 0.3), (Hand::Left, 0.4)]),
     ] {
         context.before_row(
-            &Row::Vr(Vr {
+            &record(Row::Vr(Vr {
                 t,
                 dev: hands
                     .into_iter()
                     .enumerate()
                     .map(|(index, (hand, x))| controller(index as u32 + 1, hand, x))
                     .collect(),
-            }),
+            })),
             &mut estimator,
         );
     }
@@ -159,15 +167,98 @@ fn steamvr_disconnect_resets_all_replay_learning_including_tracker_references() 
     assert!(estimator.pair_status(1, ReferenceId::Tracker(2)).is_some());
     assert!(estimator.ridge_status(1).unwrap().subsets[0].samples > 0);
     context.before_row(
-        &Row::SteamVr(SteamVr {
+        &record(Row::SteamVr(SteamVr {
             t: 2_100_000,
             event: SteamVrEvent::Disconnected,
             cause: None,
-        }),
+        })),
         &mut estimator,
     );
     assert!(estimator.pair_status(1, ReferenceId::Tracker(2)).is_none());
     assert!(estimator.ridge_status(1).is_none());
+}
+
+#[test]
+fn only_unchanged_segment_snapshots_preserve_replay_learning() {
+    use crate::motion_record::{BodyOrigin, Calibration};
+    use openut_space::estimate::Method;
+
+    for cause in [
+        SpaceCause::Calibration,
+        SpaceCause::File,
+        SpaceCause::SpaceChange,
+    ] {
+        let transform = Space {
+            t: 0,
+            cause,
+            axis_map: "+x+y+z".to_owned(),
+            calibration: Some(Calibration {
+                yaw_rad: 0.0,
+                translation: [0.0; 3],
+                scale: 1.0,
+            }),
+            body_rotation: "+x+y+z".to_owned(),
+            body_origin: BodyOrigin::Dongle,
+            origin_offset: [0.0; 3],
+        };
+        let mut context = Context::default();
+        let mut estimator = Estimator::default();
+        estimator.set_method(Method::Ridge);
+        let mut initial = record(Row::Space(transform.clone()));
+        initial.space_snapshot = true;
+        assert!(context.before_row(&initial, &mut estimator));
+        for t in (0..=2_000_000).step_by(100_000) {
+            let mut sample = value(t, 2).sample;
+            sample.position = Vec3::new(0.0, 1.0, 0.0);
+            estimator.step(
+                sample,
+                &[Reference {
+                    id: ReferenceId::Hmd,
+                    at_us: t,
+                    position: Vec3::new(0.0, 1.7, 0.0),
+                    rotation: Quat::IDENTITY,
+                    valid: true,
+                    worn: Some(true),
+                }],
+            );
+        }
+        let pair_samples = estimator.pair_status(1, ReferenceId::Hmd).unwrap().samples;
+        let ridge_samples = estimator.ridge_status(1).unwrap().subsets[0].samples;
+        assert!(pair_samples > 0);
+        assert!(ridge_samples > 0);
+
+        let mut repeated = transform.clone();
+        // The recorder rewrites snapshot time to the latest main-thread row.
+        repeated.t = 2_100_000;
+        let mut snapshot = record(Row::Space(repeated.clone()));
+        snapshot.space_snapshot = true;
+        assert!(!context.before_row(&snapshot, &mut estimator));
+        assert_eq!(
+            estimator.pair_status(1, ReferenceId::Hmd).unwrap().samples,
+            pair_samples
+        );
+        assert_eq!(
+            estimator.ridge_status(1).unwrap().subsets[0].samples,
+            ridge_samples
+        );
+
+        // A real event can trigger rotation and follow its identical snapshot.
+        // Its source position, rather than its values or timestamp, distinguishes it.
+        let mut event_context = context.clone();
+        let mut event_estimator = estimator.clone();
+        assert!(event_context.before_row(&record(Row::Space(repeated)), &mut event_estimator));
+        assert!(event_estimator.pair_status(1, ReferenceId::Hmd).is_none());
+        assert!(event_estimator.ridge_status(1).is_none());
+
+        let mut changed = transform;
+        changed.t = 2_200_000;
+        changed.origin_offset[0] = 0.1;
+        let mut snapshot = record(Row::Space(changed));
+        snapshot.space_snapshot = true;
+        assert!(context.before_row(&snapshot, &mut estimator));
+        assert!(estimator.pair_status(1, ReferenceId::Hmd).is_none());
+        assert!(estimator.ridge_status(1).is_none());
+    }
 }
 
 fn value(t: u64, status: i8) -> Converted {

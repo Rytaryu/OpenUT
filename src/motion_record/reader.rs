@@ -35,6 +35,8 @@ pub struct Record {
     pub row: Row,
     /// Only poses carry the transform preceding them in emitted order.
     pub space: Option<Arc<Space>>,
+    /// A space on the first physical line after a segment header is a snapshot.
+    pub space_snapshot: bool,
 }
 
 /// Errors intentionally retain neither paths nor input values.
@@ -76,7 +78,7 @@ pub struct Reader {
     pending: std::vec::IntoIter<PathBuf>,
     header: serde_json::Value,
     first: Option<Record>,
-    buffer: BTreeMap<(u64, u64), Row>,
+    buffer: BTreeMap<(u64, u64), Record>,
     line: Vec<u8>,
     ordinal: u64,
     max_seen: Option<u64>,
@@ -85,6 +87,7 @@ pub struct Reader {
     finished: bool,
     pending_error: Option<ReadError>,
     segment_active: bool,
+    segment_start: bool,
     stats: ReadStats,
 }
 
@@ -130,7 +133,11 @@ impl Reader {
             input: Some(input),
             pending,
             header,
-            first: Some(Record { row, space: None }),
+            first: Some(Record {
+                row,
+                space: None,
+                space_snapshot: false,
+            }),
             buffer: BTreeMap::new(),
             line,
             ordinal: 0,
@@ -140,6 +147,7 @@ impl Reader {
             finished: false,
             pending_error: None,
             segment_active: !compressed,
+            segment_start: true,
             stats: ReadStats {
                 unknown_fields: parsed.unknown_fields,
                 segments: 1,
@@ -179,11 +187,12 @@ impl Reader {
         self.stats.active_segments += u64::from(!compressed);
         self.stats.unjoined_segments = 0;
         self.segment_active = !compressed;
+        self.segment_start = true;
         self.input = Some(input);
         Ok(true)
     }
 
-    fn read_next_row(&mut self) -> Result<Option<Row>, ReadError> {
+    fn read_next_row(&mut self) -> Result<Option<Record>, ReadError> {
         loop {
             if self.input.is_none() && !self.open_next()? {
                 return Ok(None);
@@ -199,6 +208,7 @@ impl Reader {
                 self.input = None;
                 continue;
             }
+            let segment_start = std::mem::take(&mut self.segment_start);
             if !self.line.ends_with(b"\n") {
                 self.stats.malformed_lines += 1;
                 self.input = None;
@@ -234,13 +244,18 @@ impl Reader {
                 }
                 _ => {}
             }
-            return Ok(Some(row));
+            let space_snapshot = segment_start && matches!(row, Row::Space(_));
+            return Ok(Some(Record {
+                row,
+                space: None,
+                space_snapshot,
+            }));
         }
     }
 
-    fn emit(&mut self, t: u64, row: Row) -> Record {
+    fn emit(&mut self, t: u64, mut record: Record) -> Record {
         self.last_emitted = Some(t);
-        match &row {
+        match &record.row {
             Row::Space(space) => self.space = Some(Arc::new(space.clone())),
             Row::Gap(gap)
                 if gap.reason == GapReason::Queue
@@ -251,7 +266,7 @@ impl Reader {
             }
             _ => {}
         }
-        let space = if matches!(row, Row::Pose(_)) {
+        record.space = if matches!(record.row, Row::Pose(_)) {
             if self.space.is_none() {
                 self.stats.unknown_transform_poses += 1;
             }
@@ -259,7 +274,7 @@ impl Reader {
         } else {
             None
         };
-        Record { row, space }
+        record
     }
 }
 
@@ -278,15 +293,15 @@ impl Iterator for Reader {
                         .and_then(|max| max.checked_sub(REORDER_US))
                         .is_some_and(|threshold| t <= threshold)
             });
-            if ready && let Some(((t, _), row)) = self.buffer.pop_first() {
-                return Some(Ok(self.emit(t, row)));
+            if ready && let Some(((t, _), record)) = self.buffer.pop_first() {
+                return Some(Ok(self.emit(t, record)));
             }
             if self.finished {
                 return self.pending_error.take().map(Err);
             }
             match self.read_next_row() {
-                Ok(Some(row)) => {
-                    let Some(t) = row.t() else {
+                Ok(Some(record)) => {
+                    let Some(t) = record.row.t() else {
                         continue;
                     };
                     if self.last_emitted.is_some_and(|last| t < last) {
@@ -294,7 +309,7 @@ impl Iterator for Reader {
                         continue;
                     }
                     self.max_seen = Some(self.max_seen.map_or(t, |max| max.max(t)));
-                    self.buffer.insert((t, self.ordinal), row);
+                    self.buffer.insert((t, self.ordinal), record);
                     self.ordinal += 1;
                     self.stats.max_buffered_rows =
                         self.stats.max_buffered_rows.max(self.buffer.len());
