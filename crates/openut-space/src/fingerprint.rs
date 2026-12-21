@@ -6,6 +6,8 @@ use crate::{Pose, Vec3};
 
 const POSITION_THRESHOLD_M: f64 = 0.05;
 const ROTATION_THRESHOLD_RAD: f64 = 2.0_f64.to_radians();
+const IDENTITY_POSITION_THRESHOLD_M: f64 = 0.001;
+const IDENTITY_ROTATION_THRESHOLD_RAD: f64 = 0.01_f64.to_radians();
 // Compensate only for floating-point arithmetic at an inclusive boundary.
 const COMPARISON_ROUNDOFF: f64 = 8.0 * f64::EPSILON;
 
@@ -29,6 +31,7 @@ pub enum SpaceChange {
 pub enum SpaceChangeCause {
     #[default]
     Connection,
+    ConnectionSettled,
     ChaperoneUniverseHasChanged,
     ChaperoneRoomSetupCommitted,
     StandingZeroPoseReset,
@@ -39,6 +42,7 @@ impl fmt::Display for SpaceChangeCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Connection => "connection",
+            Self::ConnectionSettled => "connection_settled",
             Self::ChaperoneUniverseHasChanged => "ChaperoneUniverseHasChanged",
             Self::ChaperoneRoomSetupCommitted => "ChaperoneRoomSetupCommitted",
             Self::StandingZeroPoseReset => "StandingZeroPoseReset",
@@ -86,6 +90,21 @@ impl SpaceFingerprint {
             standing_origin,
             play_area_m,
         })
+    }
+
+    /// Reports a nearly identity origin independently of change thresholds.
+    pub fn origin_is_identity(&self) -> bool {
+        let distance = self.standing_origin.position.norm();
+        if !distance.is_finite() || distance >= IDENTITY_POSITION_THRESHOLD_M {
+            return false;
+        }
+        let Some(rotation) = self.standing_origin.rotation.normalized() else {
+            return false;
+        };
+        let imaginary_norm = Vec3::new(rotation.x, rotation.y, rotation.z).norm();
+        let (sin, cos) = (IDENTITY_ROTATION_THRESHOLD_RAD * 0.5).sin_cos();
+        // Compare half angles directly: atan2 can round the exact boundary down.
+        imaginary_norm * cos < rotation.w.abs() * sin
     }
 
     /// Measures differences independently of the recalibration thresholds.
@@ -194,6 +213,80 @@ mod tests {
             (actual.unwrap() - expected).abs() < 1e-10,
             "{actual:?} != {expected}"
         );
+    }
+
+    #[test]
+    fn settled_connection_cause_has_a_distinct_diagnostic_name() {
+        assert_eq!(SpaceChangeCause::default(), SpaceChangeCause::Connection);
+        assert_eq!(SpaceChangeCause::Connection.to_string(), "connection");
+        assert_eq!(
+            SpaceChangeCause::ConnectionSettled.to_string(),
+            "connection_settled"
+        );
+    }
+
+    #[test]
+    fn origin_identity_uses_strict_independent_translation_and_rotation_limits() {
+        let identity = fingerprint(1, Vec3::ZERO, Quat::IDENTITY);
+        assert!(identity.origin_is_identity());
+        for (distance, degrees, expected) in [
+            (0.000_999, 0.009_999_f64, true),
+            (0.001, 0.0, false),
+            (0.001_001, 0.0, false),
+            (0.002, 0.0, false),
+            (0.0, 0.01, false),
+            (0.0, 0.010_001, false),
+            (0.0, 1.0, false),
+        ] {
+            let (sin, cos) = (degrees.to_radians() * 0.5).sin_cos();
+            for rotation in [
+                Quat::new(cos, sin, 0.0, 0.0),
+                Quat::new(cos, 0.0, sin, 0.0),
+                Quat::new(cos, 0.0, 0.0, sin),
+            ] {
+                let current = fingerprint(1, Vec3::new(distance, 0.0, 0.0), rotation);
+                assert_eq!(
+                    current.origin_is_identity(),
+                    expected,
+                    "{distance} m, {degrees} degrees, {rotation:?}"
+                );
+                // Identity diagnostics must not reuse the 5 cm / 2 degree limits.
+                assert_eq!(identity.compare(&current), Same);
+            }
+        }
+        assert!(
+            !fingerprint(1, Vec3::new(0.000_6, 0.000_8, 0.0), Quat::IDENTITY).origin_is_identity()
+        );
+    }
+
+    #[test]
+    fn origin_identity_ignores_quaternion_sign_scale_universe_and_play_area() {
+        for rotation in [Quat::IDENTITY, Quat::new(-2.0, 0.0, 0.0, 0.0)] {
+            let mut current = fingerprint(7, Vec3::ZERO, rotation);
+            assert!(current.origin_is_identity());
+            current.universe_hash = current.universe_hash.wrapping_add(1);
+            current.play_area_m = None;
+            assert!(current.origin_is_identity());
+        }
+    }
+
+    #[test]
+    fn origin_identity_rejects_invalid_public_pose_fields() {
+        let identity = fingerprint(1, Vec3::ZERO, Quat::IDENTITY);
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+            let mut current = identity;
+            current.standing_origin.position.x = invalid;
+            assert!(!current.origin_is_identity());
+        }
+        for rotation in [
+            Quat::new(0.0, 0.0, 0.0, 0.0),
+            Quat::new(f64::NAN, 0.0, 0.0, 0.0),
+            Quat::new(1.0, f64::INFINITY, 0.0, 0.0),
+        ] {
+            let mut current = identity;
+            current.standing_origin.rotation = rotation;
+            assert!(!current.origin_is_identity());
+        }
     }
 
     #[test]

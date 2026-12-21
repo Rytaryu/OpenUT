@@ -5,6 +5,8 @@ use openut_space::{Quat, Vec3};
 
 use super::*;
 
+mod space;
+
 const TEST_TIMEOUT: Duration = Duration::from_secs(3);
 const POSE: Pose = Pose {
     position: Vec3::ZERO,
@@ -28,6 +30,8 @@ struct MockBackend {
     poses: Vec<TrackedPose>,
     scripted_poses: Option<Box<PoseScript>>,
     fingerprint: Option<SpaceFingerprint>,
+    fingerprint_reads: usize,
+    fingerprint_script: VecDeque<Option<SpaceFingerprint>>,
     dashboard_hidden: bool,
     hmd_worn: Option<bool>,
     controller_hands: BTreeMap<u32, ControllerHand>,
@@ -103,7 +107,10 @@ impl Backend for MockBackend {
     }
 
     fn fingerprint(&mut self) -> Option<SpaceFingerprint> {
-        self.fingerprint
+        self.fingerprint_reads += 1;
+        self.fingerprint_script
+            .pop_front()
+            .unwrap_or(self.fingerprint)
     }
 
     fn overlay(&mut self, command: OverlayCommand) -> OverlayResult {
@@ -1181,6 +1188,7 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
         ClientState {
             connected: true,
             connection_epoch: 1,
+            since_connection: Some(Duration::ZERO),
             fingerprint: initial,
             calibration_visible: true,
             fingerprint_cause: SpaceChangeCause::Connection,
@@ -1227,6 +1235,7 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
         ClientState {
             connected: true,
             connection_epoch: 2,
+            since_connection: Some(Duration::ZERO),
             fingerprint: changed,
             calibration_visible: true,
             fingerprint_cause: SpaceChangeCause::Connection,

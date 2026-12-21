@@ -25,7 +25,10 @@ pub mod devices;
 mod origin;
 
 pub use devices::CalibrationDevices;
-pub use origin::{CalibrationComparisonDiagnostic, OriginChangeAction};
+pub use origin::{CalibrationComparisonDiagnostic, OriginChangeAction, SpaceObservationDiagnostic};
+
+#[cfg(test)]
+mod cs3_tests;
 
 const SAVE_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const SAVE_RETRY_DEADLINE: Duration = Duration::from_secs(2);
@@ -500,6 +503,9 @@ pub struct CalibrationFlow {
     pending_space_change: Option<SpaceChangeDiagnostic>,
     origin_change_policy: OriginChangePolicy,
     space_change_cause: SpaceChangeCause,
+    space_connection_settled: bool,
+    last_space_observation: Option<(Option<SpaceFingerprint>, SpaceChangeCause)>,
+    last_judged_space_change: Option<(SpaceChangeCause, OriginChangeAction)>,
     handled_origin: Option<SpaceFingerprint>,
     pending_origin_follow: Option<CalibrationRecord>,
     pending_calibration_comparison: Option<CalibrationComparisonDiagnostic>,
@@ -538,8 +544,11 @@ impl CalibrationFlow {
             fingerprint: None,
             needs_recalibration: false,
             pending_space_change: None,
-            origin_change_policy: OriginChangePolicy::Notify,
+            origin_change_policy: OriginChangePolicy::default(),
             space_change_cause: SpaceChangeCause::Connection,
+            space_connection_settled: true,
+            last_space_observation: None,
+            last_judged_space_change: None,
             handled_origin: None,
             pending_origin_follow: None,
             pending_calibration_comparison: None,
@@ -941,7 +950,17 @@ impl CalibrationFlow {
         self.set_fingerprint_at(fingerprint, now);
     }
 
+    /// Applies cause-free evidence immediately, including replay and offline tools.
     pub fn set_fingerprint_at(&mut self, fingerprint: Option<SpaceFingerprint>, now: Duration) {
+        self.observe_fingerprint_at(fingerprint, now, true);
+    }
+
+    fn observe_fingerprint_at(
+        &mut self,
+        fingerprint: Option<SpaceFingerprint>,
+        now: Duration,
+        judge: bool,
+    ) {
         let was_calibrating = matches!(self.state, State::Collecting(_) | State::Saving(_));
         let previous_diagnostic = self.pending_space_change;
         self.pending_origin_follow = None;
@@ -963,8 +982,12 @@ impl CalibrationFlow {
         {
             self.buttons.invalidate();
         }
+        if fingerprint.is_none() {
+            self.last_space_observation = None;
+            self.handled_origin = None;
+        }
         self.fingerprint = fingerprint;
-        if let Some(current) = fingerprint {
+        if judge && let Some(current) = fingerprint {
             let changed = self
                 .record
                 .is_some_and(|record| record.fingerprint.compare(&current) == SpaceChange::Changed);
@@ -1009,7 +1032,9 @@ impl CalibrationFlow {
                 self.fail_attempt(now, failure);
             }
         }
-        self.handle_origin_change(fingerprint, was_calibrating, previous_diagnostic, now);
+        if judge {
+            self.handle_origin_change(fingerprint, was_calibrating, previous_diagnostic, now);
+        }
         self.refresh_button_context(now);
     }
 
@@ -1375,6 +1400,8 @@ impl CalibrationFlow {
             self.record,
             record,
             mean,
+            self.origin_change_policy,
+            self.last_judged_space_change,
         ));
         if let State::Collecting(attempt) =
             std::mem::replace(&mut self.state, State::Saving(Box::new(save)))
@@ -1402,6 +1429,7 @@ impl CalibrationFlow {
                     .map(|attempt| attempt.trace.started_at_unix_ms)
             });
             self.record = Some(save.record);
+            self.last_judged_space_change = None;
             self.last_calibration_completed_at = Some(self.last_observed_at);
             self.needs_recalibration = self.fingerprint.is_some_and(|current| {
                 save.record.fingerprint.compare(&current) == SpaceChange::Changed
@@ -1480,6 +1508,7 @@ impl CalibrationFlow {
                 });
                 save.written_at = Some(result.finished_at);
                 self.record = Some(save.record);
+                self.last_judged_space_change = None;
                 self.last_calibration_completed_at = Some(result.finished_at);
                 self.provisional = None;
                 self.needs_recalibration = self.fingerprint.is_some_and(|current| {
@@ -1812,6 +1841,7 @@ fn replay_attempt_observed(
         rotation: Quat::IDENTITY,
     };
     let mut flow = CalibrationFlow::new(config, AxisMap::IDENTITY, None);
+    flow.set_origin_change_policy(OriginChangePolicy::Notify);
     flow.set_fingerprint(SpaceFingerprint::new(1, REPLAY_ORIGIN, None));
     flow.start_attempt(Duration::ZERO, trace.started_at_unix_ms, trace.button_start);
     for event in &trace.events {
@@ -2499,6 +2529,7 @@ mod tests {
             AxisMap::IDENTITY,
             Some(saved),
         );
+        flow.set_origin_change_policy(OriginChangePolicy::Notify);
         let active = flow.active();
         let mut lines = Vec::new();
         // Include both observations in a live poll, disconnect/reconnect, and

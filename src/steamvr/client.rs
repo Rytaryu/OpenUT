@@ -31,12 +31,14 @@ pub struct ImageUpload {
 }
 
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
+const SPACE_SETTLE_INTERVAL: Duration = Duration::from_secs(10);
 const EVENT_INTERVAL: Duration = Duration::from_millis(500);
 const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const DISTANCE_INTERVAL: Duration = Duration::from_secs(1);
 #[cfg(any(windows, test))]
 const RECORD_INTERVAL: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(60));
 const EVENT_CAPACITY: usize = 64;
+const SPACE_OBSERVATION_CAPACITY: usize = 64;
 const SAMPLE_CAPACITY: usize = 64;
 #[cfg(any(windows, test))]
 const REFERENCE_CAPACITY: usize = 64;
@@ -401,7 +403,8 @@ pub enum ClientEvent {
     Connected,
     Disconnected,
     ConnectionFailed(String),
-    /// Read after connecting, when first available, or after a space-change event.
+    /// Read after connecting, when first available, after a space-change event,
+    /// or when the connection settles.
     Fingerprint(Option<SpaceFingerprint>),
     CalibrationVisibility {
         visible: bool,
@@ -415,12 +418,26 @@ pub enum ClientEvent {
     },
 }
 
+/// One completed fingerprint read, retained independently of client notifications.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpaceObservation {
+    pub fingerprint: Option<SpaceFingerprint>,
+    pub cause: SpaceChangeCause,
+    pub since_connection: Duration,
+    pub settled: bool,
+    pub connection_epoch: u64,
+}
+
 /// Current runtime state, retained even if the notification queue is full.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClientState {
     pub connected: bool,
     /// Changes on every successful connection.
     pub connection_epoch: u64,
+    /// True after this connection's one scheduled fingerprint reread.
+    pub space_settled: bool,
+    /// Age of the current connection at the worker's most recent poll or read.
+    pub since_connection: Option<Duration>,
     pub fingerprint: Option<SpaceFingerprint>,
     pub hmd_worn: Option<bool>,
     pub calibration_visible: bool,
@@ -694,6 +711,7 @@ struct Control {
     after_pair: Mutex<Option<(u32, u32, Option<u32>)>>,
     motion: Mutex<CalibrationMotion>,
     state: Mutex<ClientState>,
+    space_observations: Mutex<VecDeque<SpaceObservation>>,
     controller_devices: Mutex<Vec<ControllerDevice>>,
     dashboard_uploads: Mutex<DashboardUploads>,
     #[cfg(any(windows, test))]
@@ -703,6 +721,18 @@ struct Control {
 impl Control {
     fn state(&self) -> ClientState {
         *self.state.lock().expect("SteamVR state lock")
+    }
+
+    fn observe_space(&self, observation: SpaceObservation) {
+        // Publishers hold the state lock so state and this queue share a snapshot.
+        let mut observations = self
+            .space_observations
+            .lock()
+            .expect("SteamVR space observation lock");
+        if observations.len() == SPACE_OBSERVATION_CAPACITY {
+            observations.pop_front();
+        }
+        observations.push_back(observation);
     }
 
     fn set_calibration(&self, enabled: bool) {
@@ -1086,6 +1116,20 @@ impl Client {
         self.control.state()
     }
 
+    /// Atomically snapshots state and drains reads in order. If a consumer
+    /// falls behind, retain the latest 64 reads; epochs identify old connections.
+    pub fn space_observations(&self) -> (ClientState, Vec<SpaceObservation>) {
+        let state = self.control.state.lock().expect("SteamVR state lock");
+        let observations = self
+            .control
+            .space_observations
+            .lock()
+            .expect("SteamVR space observation lock")
+            .drain(..)
+            .collect();
+        (*state, observations)
+    }
+
     /// Drains completed uploads for the attempt, rejecting any later stale replies.
     /// Call after the dashboard has acknowledged the attempt's final status image.
     #[cfg(any(windows, test))]
@@ -1267,6 +1311,8 @@ struct Worker<B: Backend> {
     backend: B,
     origin: Instant,
     connected: bool,
+    connected_since: Option<Instant>,
+    space_settle_at: Option<Instant>,
     next_connect: Instant,
     next_event: Instant,
     next_sample: Option<(Option<u64>, Instant)>,
@@ -1299,6 +1345,8 @@ impl<B: Backend> Worker<B> {
             backend,
             origin,
             connected: false,
+            connected_since: None,
+            space_settle_at: None,
             next_connect: now,
             next_event: now,
             next_sample: None,
@@ -1345,7 +1393,10 @@ impl<B: Backend> Worker<B> {
             }
             match self.backend.connect() {
                 Ok(()) => {
+                    let connected_at = clock();
                     self.connected = true;
+                    self.connected_since = Some(connected_at);
+                    self.space_settle_at = Some(connected_at + SPACE_SETTLE_INTERVAL);
                     self.next_after_discovery = None;
                     self.after_devices.clear();
                     self.next_event = clock();
@@ -1353,6 +1404,7 @@ impl<B: Backend> Worker<B> {
                         return;
                     }
                     let fingerprint = self.backend.fingerprint();
+                    let since_connection = clock().saturating_duration_since(connected_at);
                     let hmd_worn = self.backend.hmd_worn();
                     let calibration_visible = self.backend.calibration_visible();
                     {
@@ -1360,11 +1412,20 @@ impl<B: Backend> Worker<B> {
                         *state = ClientState {
                             connected: true,
                             connection_epoch: state.connection_epoch.wrapping_add(1),
+                            space_settled: false,
+                            since_connection: Some(since_connection),
                             fingerprint,
                             hmd_worn,
                             calibration_visible,
                             fingerprint_cause: SpaceChangeCause::Connection,
                         };
+                        control.observe_space(SpaceObservation {
+                            fingerprint,
+                            cause: SpaceChangeCause::Connection,
+                            since_connection,
+                            settled: false,
+                            connection_epoch: state.connection_epoch,
+                        });
                     }
                     let _ = outbox.events.try_send(ClientEvent::Connected);
                     #[cfg(any(windows, test))]
@@ -1382,6 +1443,7 @@ impl<B: Backend> Worker<B> {
         }
 
         let now = clock();
+        self.update_connection_age(now, control);
         let mut visible = None;
         if now >= self.next_event {
             self.next_event = now + EVENT_INTERVAL;
@@ -1401,9 +1463,10 @@ impl<B: Backend> Worker<B> {
                     }
                     Some(SteamVrEvent::SpaceChanged) => {
                         let fingerprint = self.backend.fingerprint();
-                        Self::publish_fingerprint(
+                        self.publish_fingerprint(
                             fingerprint,
                             SpaceChangeCause::UnknownEvent,
+                            clock(),
                             control,
                             outbox,
                         );
@@ -1416,7 +1479,7 @@ impl<B: Backend> Worker<B> {
                     }
                     Some(SteamVrEvent::SpaceChangedBy(cause)) => {
                         let fingerprint = self.backend.fingerprint();
-                        Self::publish_fingerprint(fingerprint, cause, control, outbox);
+                        self.publish_fingerprint(fingerprint, cause, clock(), control, outbox);
                         #[cfg(any(windows, test))]
                         self.motion_event(
                             clock(),
@@ -1450,18 +1513,39 @@ impl<B: Backend> Worker<B> {
             if !connecting
                 && !control.stopping.load(Ordering::Acquire)
                 && control.state().fingerprint.is_none()
-                && let Some(fingerprint) = self.backend.fingerprint()
+                && self
+                    .space_settle_at
+                    .is_none_or(|deadline| clock() < deadline)
             {
-                Self::publish_fingerprint(
-                    Some(fingerprint),
-                    control.state().fingerprint_cause,
-                    control,
-                    outbox,
-                );
+                let fingerprint = self.backend.fingerprint();
+                let cause = match control.state().fingerprint_cause {
+                    // Settling describes only the one scheduled reread.
+                    SpaceChangeCause::ConnectionSettled => SpaceChangeCause::Connection,
+                    cause => cause,
+                };
+                if fingerprint.is_some() {
+                    self.publish_fingerprint(fingerprint, cause, clock(), control, outbox);
+                } else {
+                    self.observe_fingerprint(fingerprint, cause, clock(), control);
+                }
             }
             if visible.is_none() {
                 visible = Some(self.update_calibration_visibility(&clock, control, outbox));
             }
+        }
+        let now = clock();
+        if self.space_settle_at.is_some_and(|deadline| now >= deadline)
+            && !control.stopping.load(Ordering::Acquire)
+        {
+            self.space_settle_at = None;
+            let fingerprint = self.backend.fingerprint();
+            self.publish_fingerprint(
+                fingerprint,
+                SpaceChangeCause::ConnectionSettled,
+                clock(),
+                control,
+                outbox,
+            );
         }
         let now = clock();
         #[cfg(any(windows, test))]
@@ -1902,8 +1986,11 @@ impl<B: Backend> Worker<B> {
             self.next_event
         };
         let deadline = if self.connected {
-            self.next_distance
-                .map_or(deadline, |distance| deadline.min(distance))
+            let deadline = self
+                .next_distance
+                .map_or(deadline, |distance| deadline.min(distance));
+            self.space_settle_at
+                .map_or(deadline, |settle| deadline.min(settle))
         } else {
             deadline
         };
@@ -1918,9 +2005,41 @@ impl<B: Backend> Worker<B> {
         deadline.saturating_duration_since(now)
     }
 
-    fn publish_fingerprint(
+    fn update_connection_age(&self, now: Instant, control: &Control) {
+        let since_connection = self
+            .connected_since
+            .map(|started| now.saturating_duration_since(started));
+        control
+            .state
+            .lock()
+            .expect("SteamVR state lock")
+            .since_connection = since_connection;
+    }
+
+    fn observe_fingerprint(
+        &self,
         fingerprint: Option<SpaceFingerprint>,
         cause: SpaceChangeCause,
+        now: Instant,
+        control: &Control,
+    ) {
+        let mut state = control.state.lock().expect("SteamVR state lock");
+        let since_connection = now.saturating_duration_since(self.connected_since.unwrap_or(now));
+        state.since_connection = Some(since_connection);
+        control.observe_space(SpaceObservation {
+            fingerprint,
+            cause,
+            since_connection,
+            settled: state.space_settled,
+            connection_epoch: state.connection_epoch,
+        });
+    }
+
+    fn publish_fingerprint(
+        &self,
+        fingerprint: Option<SpaceFingerprint>,
+        cause: SpaceChangeCause,
+        now: Instant,
         control: &Control,
         outbox: &Outbox,
     ) {
@@ -1928,10 +2047,26 @@ impl<B: Backend> Worker<B> {
             let mut state = control.state.lock().expect("SteamVR state lock");
             // Several OpenVR events can describe the same new fingerprint in
             // one poll. Retain the event that first supplied the changed value.
-            if state.fingerprint != fingerprint || fingerprint.is_none() {
+            if state.fingerprint != fingerprint
+                || fingerprint.is_none()
+                || cause == SpaceChangeCause::ConnectionSettled
+            {
                 state.fingerprint_cause = cause;
             }
             state.fingerprint = fingerprint;
+            if cause == SpaceChangeCause::ConnectionSettled {
+                state.space_settled = true;
+            }
+            let since_connection =
+                now.saturating_duration_since(self.connected_since.unwrap_or(now));
+            state.since_connection = Some(since_connection);
+            control.observe_space(SpaceObservation {
+                fingerprint,
+                cause,
+                since_connection,
+                settled: state.space_settled,
+                connection_epoch: state.connection_epoch,
+            });
         }
         let _ = outbox
             .events
@@ -1985,6 +2120,8 @@ impl<B: Backend> Worker<B> {
                 self.motion_devices.clear();
             }
             self.next_sample = None;
+            self.connected_since = None;
+            self.space_settle_at = None;
             self.next_distance = None;
             control
                 .hmd_distances
@@ -2000,6 +2137,8 @@ impl<B: Backend> Worker<B> {
             {
                 let mut state = control.state.lock().expect("SteamVR state lock");
                 state.connected = false;
+                state.space_settled = false;
+                state.since_connection = None;
                 state.hmd_worn = None;
                 state.calibration_visible = false;
                 state.fingerprint = None;

@@ -54,7 +54,7 @@ impl Default for RunConfig {
             body_origin: BodyOrigin::default(),
             calibration_fix_scale: false,
             calibration_scale_history: true,
-            space_origin_change: OriginChangePolicy::Notify,
+            space_origin_change: OriginChangePolicy::default(),
             record_motion: false,
             estimate: EstimateSettings::default(),
             k4: K4Settings::default(),
@@ -267,10 +267,18 @@ mod origin_policy_tests {
     use super::*;
 
     #[test]
-    fn parses_origin_change_policies_and_keeps_notify_as_the_omitted_default() {
+    fn parses_origin_change_policies_and_keeps_calibration_by_default() {
         assert_eq!(
             RunConfig::parse("").unwrap().space_origin_change,
-            OriginChangePolicy::Notify
+            OriginChangePolicy::Keep
+        );
+        assert_eq!(
+            RunConfig::default().space_origin_change,
+            OriginChangePolicy::default()
+        );
+        assert_eq!(
+            RunConfig::parse("[space]").unwrap().space_origin_change,
+            OriginChangePolicy::Keep
         );
         for (name, expected) in [
             ("notify", OriginChangePolicy::Notify),
@@ -285,7 +293,14 @@ mod origin_policy_tests {
             assert_eq!(settings.port, 32167);
             assert_eq!(settings.axis_map, RunConfig::default().axis_map);
         }
-        for value in ["'synthetic-private-value'", "42", "true", "[]"] {
+        for value in [
+            "'Notify'",
+            "1",
+            "'synthetic-private-value'",
+            "42",
+            "true",
+            "[]",
+        ] {
             assert_eq!(
                 RunConfig::parse(&format!("[space]\norigin_change={value}")),
                 Err(ConfigWarning::OriginChange)
@@ -776,7 +791,7 @@ impl RunConfig {
             Some(_) => return Err(ConfigWarning::BodyOrigin),
         };
         let space_origin_change = match config.space.origin_change {
-            None => OriginChangePolicy::Notify,
+            None => OriginChangePolicy::default(),
             Some(Value::String(value)) => {
                 OriginChangePolicy::from_name(&value).ok_or(ConfigWarning::OriginChange)?
             }
