@@ -627,6 +627,7 @@ mod windows {
         let mut console = io::stdout().lock();
         let calibration_origin = runtime_clock.0;
         let preparation_clock = runtime_clock;
+        let prior_started_unix_s = u64::try_from(runtime_clock.now().wall_ms / 1_000).unwrap_or(0);
         let startup_log = &mut *log;
         let mut finished_pipeline = None;
         let result = capture_prepared(
@@ -639,7 +640,7 @@ mod windows {
                     super::estimate_prior::EstimatePrior::start(
                         config.estimate,
                         prior_path,
-                        u64::try_from(runtime_clock.now().wall_ms / 1_000).unwrap_or(0),
+                        prior_started_unix_s,
                     );
                 if let Some(notice) = prior_notice {
                     startup_log.write(format_args!("{}", notice.message()));
