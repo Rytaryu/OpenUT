@@ -178,6 +178,7 @@ fn disabled_history_joint_and_hold_preserve_files_without_read_or_write_notices(
         },
         EstimateSettings {
             method: EstimateMethod::Joint,
+            gate: crate::config::EstimateGate::Score,
             ..settings()
         },
         EstimateSettings {
@@ -232,7 +233,13 @@ fn history_false_preserves_every_outgoing_packet_through_learning_loss_and_recov
     let actual = replay(&mut disabled, 0, 3_220, 3_000);
     assert!(expected.packets.len() >= 9_660);
     assert_eq!(expected.loss_poses, 200);
-    assert!(expected.events.iter().any(|event| event.event == "start"));
+    assert!(
+        expected
+            .events
+            .iter()
+            .any(|event| { event.event == "hold" && event.reason.as_deref() == Some("still") })
+    );
+    assert!(expected.events.iter().any(|event| event.event == "resume"));
     assert!(expected.events.iter().any(|event| event.event == "recover"));
     assert_eq!(actual.packets, expected.packets);
     assert_eq!(actual.events, expected.events);

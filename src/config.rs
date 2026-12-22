@@ -84,6 +84,7 @@ pub enum EstimateReport {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EstimateMethod {
+    // Historical motion-record headers without this field used the joint model.
     #[default]
     Joint,
     Ridge,
@@ -101,6 +102,7 @@ impl From<EstimateMethod> for openut_space::estimate::Method {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EstimateGate {
+    // Historical motion-record headers without this field used score selection.
     #[default]
     Score,
     Turn,
@@ -131,8 +133,8 @@ impl Default for EstimateSettings {
             mode: EstimateMode::Estimate,
             report: EstimateReport::Tracked,
             runaway: false,
-            method: EstimateMethod::Joint,
-            gate: EstimateGate::Score,
+            method: EstimateMethod::Ridge,
+            gate: EstimateGate::Turn,
             history: true,
         }
     }
@@ -396,8 +398,8 @@ impl EstimateFile {
                 mode: mode.unwrap_or(EstimateSettings::default().mode),
                 report: report.unwrap_or(EstimateSettings::default().report),
                 runaway: runaway.unwrap_or_default(),
-                method: method.unwrap_or_default(),
-                gate: gate.unwrap_or_default(),
+                method: method.unwrap_or(EstimateSettings::default().method),
+                gate: gate.unwrap_or(EstimateSettings::default().gate),
                 history: history.unwrap_or(EstimateSettings::default().history),
             },
             invalid.then_some(ConfigWarning::Estimate),

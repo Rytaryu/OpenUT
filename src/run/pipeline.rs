@@ -2089,7 +2089,11 @@ mod part_log_tests {
     #[test]
     fn replacing_an_adapter_preserves_pending_part_decisions_and_a_final_reset() {
         let pipeline = recognized_pipeline();
-        let mut pipeline = pipeline.with_estimation(EstimateSettings::default());
+        let mut pipeline = pipeline.with_estimation(EstimateSettings {
+            method: EstimateMethod::Joint,
+            gate: crate::config::EstimateGate::Score,
+            ..EstimateSettings::default()
+        });
         assert_eq!(pipeline.estimate_counts().unwrap().parts, None);
         let lines = pipeline.take_estimate_part_logs();
         let decided = lines

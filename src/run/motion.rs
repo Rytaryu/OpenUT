@@ -20,6 +20,25 @@ pub(crate) const PRIVATE_MOTION_NOTICE: &str =
 pub(crate) const TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub(crate) const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
+/// Use the resolved runtime settings for every new motion-record header.
+pub(super) fn settings(config: crate::config::RunConfig) -> Settings {
+    Settings {
+        send_velocity: config.bridge.send_velocity,
+        angular_velocity: match config.bridge.angular_velocity {
+            crate::config::AngularVelocity::Off => crate::motion_record::AngularVelocity::Off,
+            crate::config::AngularVelocity::Body => crate::motion_record::AngularVelocity::Body,
+            crate::config::AngularVelocity::Local => crate::motion_record::AngularVelocity::Local,
+        },
+        extra_prediction_ms: config.bridge.extra_prediction_ms,
+        stop_horizon_ms: 0,
+        estimate_mode: config.estimate.mode,
+        estimate_report: config.estimate.report,
+        estimate_runaway: config.estimate.runaway,
+        estimate_method: config.estimate.method,
+        estimate_gate: config.estimate.gate,
+    }
+}
+
 pub(crate) struct MotionRecording {
     recording: Recording,
     at: Stamp,

@@ -1066,7 +1066,11 @@ mod part_reporting_tests {
     fn periodic_part_status_is_optional_and_preserves_the_joint_log_bytes() {
         let legacy = "推定開始 0 回、固定 0 回、走り出し 0 回、復帰補間 0 回、学習リセット {}、利用可能な組 0 個 / リッジ準備完了 0 台、リッジ回帰での推定開始 0 回、組み合わせ変更 0 回、静止による固定 0 回、静止による固定からの推定開始 0 回、学習範囲外による固定 0 回、走り出しの検知（急な移動）0 姿勢、走り出しの検知（HMD からの距離）0 姿勢、学習から外す期間の開始 0 回、学習から外した見本 0 件、参照の枠の超過 0 件";
         assert_eq!(Counts::default().to_string().as_bytes(), legacy.as_bytes());
-        let joint = RuntimeEstimate::new(EstimateSettings::default());
+        let joint = RuntimeEstimate::new(EstimateSettings {
+            method: EstimateMethod::Joint,
+            gate: crate::config::EstimateGate::Score,
+            ..EstimateSettings::default()
+        });
         assert_eq!(joint.counts().parts, None);
         assert_eq!(joint.counts().to_string().as_bytes(), legacy.as_bytes());
         for (torso, left, right, state) in [

@@ -1,6 +1,9 @@
 use std::num::NonZeroU32;
 
-use openut::config::{AngularVelocity, EstimateMode, EstimateReport, EstimateSettings, RunConfig};
+use openut::config::{
+    AngularVelocity, EstimateGate, EstimateMethod, EstimateMode, EstimateReport, EstimateSettings,
+    RunConfig,
+};
 use openut::motion_record::{DeviceClass, Est, Vr, VrDevice};
 use openut::run::pipeline::Pipeline;
 use openut_bridge::{Packet, Payload, Pose as BridgePose, TrackingState};
@@ -29,6 +32,9 @@ fn settings(report: EstimateReport) -> EstimateSettings {
         mode: EstimateMode::Estimate,
         report,
         runaway: false,
+        // Keep report and reference regressions on their original model path.
+        method: EstimateMethod::Joint,
+        gate: EstimateGate::Score,
         ..EstimateSettings::default()
     }
 }
@@ -208,14 +214,23 @@ fn hmd_motion_moves_loss_output_with_zero_velocity_and_recovers_smoothly() {
             TrackingState::Tracked,
         ),
     ] {
+        let turn = estimate.gate == EstimateGate::Turn;
         let (mut pipeline, mut bridge, last) = train_with_settings(estimate, true, true);
         assert!(pipeline.estimate_counts().unwrap().ready_pairs >= 1);
-        let (tracker, hmd) = body(299.9);
+        if turn {
+            assert_eq!(estimate.method, EstimateMethod::Ridge);
+            assert!(pipeline.estimate_counts().unwrap().ready_ridge_trackers >= 1);
+        }
+        let (mut tracker, hmd) = body(299.9);
+        let loss_rotation = tracker.rotation;
         let mut first = None;
         let mut last_loss = last;
         let mut started = false;
         for i in 0..201 {
             let at = 300_000_000 + i * 10_000;
+            if turn && i > 0 {
+                tracker.rotation = Quat::yaw(0.2) * loss_rotation;
+            }
             let shift = Vec3::new(i as f64 * 0.001, 0.0, 0.0);
             pipeline.observe_vr_references(vr(
                 at,
@@ -239,13 +254,44 @@ fn hmd_motion_moves_loss_output_with_zero_velocity_and_recovers_smoothly() {
                 ),
                 true,
             );
-            started |= events
-                .iter()
-                .any(|event| event.event == "start" && event.reference.as_deref() == Some("hmd"));
-            assert_eq!(output.state, expected_state);
+            if turn {
+                if i == 0 {
+                    assert!(events.iter().any(|event| {
+                        event.event == "hold" && event.reason.as_deref() == Some("still")
+                    }));
+                    assert_eq!(output.position, last.position);
+                }
+                started |= events.iter().any(|event| {
+                    event.event == "resume"
+                        && matches!(event.reference.as_deref(), Some("ridge" | "hmd"))
+                });
+            } else {
+                started |= events.iter().any(|event| {
+                    event.event == "start" && event.reference.as_deref() == Some("hmd")
+                });
+            }
+            assert_eq!(
+                output.state,
+                if turn && i == 0 {
+                    TrackingState::RotationOnly
+                } else {
+                    expected_state
+                }
+            );
             assert_eq!(output.velocity, [0.0; 3]);
             assert_eq!(output.angular_velocity, [0.25, -0.5, 1.0]);
-            assert_eq!(output.rotation, last.rotation);
+            if turn {
+                for (actual, expected) in output.rotation.into_iter().zip([
+                    tracker.rotation.w,
+                    tracker.rotation.x,
+                    tracker.rotation.y,
+                    tracker.rotation.z,
+                ]) {
+                    assert!((f64::from(actual) - expected).abs() < 1e-6);
+                }
+            } else {
+                assert_eq!(output.rotation, last.rotation);
+            }
             first.get_or_insert(output);
             last_loss = output;
         }
@@ -298,7 +344,15 @@ fn hmd_motion_moves_loss_output_with_zero_velocity_and_recovers_smoothly() {
         }
         assert!(recovered && tracked);
         assert!((position(last_output) - measured.position).norm() < 1e-6);
-        assert_eq!(pipeline.estimate_counts().unwrap().starts, 1);
+        assert_eq!(pipeline.estimate_counts().unwrap().starts, u64::from(!turn));
+        assert_eq!(
+            pipeline.estimate_counts().unwrap().still_holds,
+            u64::from(turn)
+        );
+        assert_eq!(
+            pipeline.estimate_counts().unwrap().still_resumes,
+            u64::from(turn)
+        );
         assert_eq!(pipeline.estimate_counts().unwrap().recoveries, 1);
     }
 }
@@ -447,8 +501,14 @@ fn an_estimated_tracker_is_never_a_reference_even_when_reported_as_tracked() {
         }
     };
     for estimated_reference in [false, true] {
-        let (mut pipeline, mut bridge, _) =
-            train_with_settings(RunConfig::parse("").unwrap().estimate, true, true);
+        // This isolates reference eligibility from Ridge subset selection and Turn gating.
+        let (mut pipeline, mut bridge, _) = train_with_settings(
+            RunConfig::parse("[estimate]\nmethod='joint'\ngate='score'\n")
+                .unwrap()
+                .estimate,
+            true,
+            true,
+        );
         assert_eq!(pipeline.estimate_counts().unwrap().ready_pairs, 1);
         for i in 0..TRAIN_SAMPLES {
             let at = 300_000_000 + i * 100_000;
