@@ -1,4 +1,4 @@
-# UI/UX デザイン担当の手順書（Claude Opus 5.5 xhigh）
+# UI/UX デザイン担当の手順書（Claude Opus 5.6 xhigh）
 
 先に `docs/project/roles/README.md` を読むこと。対象は `role:ux` の付いた Issue と PR。範囲は `docs/design/ui/`（画面、通知、VR の中の表示の見た目と、そのモックアップ）。
 

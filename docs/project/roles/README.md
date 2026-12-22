@@ -38,8 +38,8 @@
 |---|---|---|
 | `role:impl` | 実装担当（GPT-6.2 Sol／ウルトラ）。テストも書く | `roles/impl.md` |
 | `role:review` | レビュー担当（GPT-6.3 Astra／マックス）。実装・設計・デザイン・PM の PR を、すべてレビューする | `roles/review.md` |
-| `role:design` | 設計担当（Claude Opus 5.5 xhigh） | `roles/design.md` |
-| `role:ux` | UI/UX デザイン担当（Claude Opus 5.5 xhigh。frontend-design スキルを使う） | `roles/ux.md` |
+| `role:design` | 設計担当（Claude Opus 5.6 xhigh） | `roles/design.md` |
+| `role:ux` | UI/UX デザイン担当（Claude Opus 5.6 xhigh。frontend-design スキルを使う） | `roles/ux.md` |
 | `role:docs` | ドキュメント担当（Gemini 4 Hydrogen。Gemini API の Antigravity agent。GitHub Actions が動かす）。`README.md` と `docs/guide/`（D-84、D-140） | `roles/docs.md` |
 | `role:pm` | PM・PdM（Claude Fable 5.2 high） | `roles/pm.md` |
 | `needs-human` | オーナー（人間）。返事は 8 章の仕組みで行き先へ届く | — |
