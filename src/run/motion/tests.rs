@@ -264,18 +264,20 @@ fn runtime_defaults_reach_the_actual_motion_file_header() {
         let recording =
             MotionRecording::open(&output.0, at(123), None, super::settings(config), space())
                 .unwrap();
+        let session_name = recording.recording.session_name();
         let notices = recording.finish(at(1000), EndReason::Complete);
         assert!(
             notices
                 .iter()
                 .any(|line| line.starts_with("動きの記録を始めました（motion\\"))
         );
-        let session = std::fs::read_dir(output.0.join("OpenUT/motion"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+        // The root also contains .lock; use the writer's published session,
+        // independent of the filesystem's directory-entry order.
+        let session = output.0.join("OpenUT/motion").join(
+            session_name
+                .get()
+                .expect("the writer must publish its session"),
+        );
         let mut reader = crate::motion_record::Reader::open(&session).unwrap();
         let Row::Header(header) = reader.next().unwrap().unwrap().row else {
             panic!("the real writer must start with a header");
