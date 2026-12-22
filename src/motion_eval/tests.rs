@@ -3,6 +3,7 @@ mod arguments;
 mod learning_guard;
 mod more;
 mod pipeline;
+mod prior;
 mod variants;
 use std::fs;
 use std::path::Path;

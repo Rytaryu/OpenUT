@@ -1,6 +1,8 @@
 //! Coordinate-free, deterministic offline evaluation of motion recordings.
 
 mod comparison;
+mod prior;
+mod prior_diagnostics;
 mod replay;
 mod report;
 mod select;
@@ -15,8 +17,8 @@ use openut_space::estimate::{Gate, Method, Params};
 pub use report::Report;
 pub use select::{GridWindow, Rejected, select_windows};
 
-pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv]";
-pub const HELP: &str = "動きの記録を再生し、喪失中の位置推定と位置の固定を比較します。座標は出力せず、入力を書き換えません。PATHにはJSONL、gzipで圧縮した記録、またはセッションのフォルダーを指定します。複数のPATHは別々の記録として再生します。\n--json で集計結果をJSONで出力します。\n--set NAME=VALUE ですべての方式に共通の仮の値を指定します。\n--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]... で比較する方式を指定します。繰り返して指定できます。先頭の NAME には英数字と _ を使い、方式ごとに別の名前を付けます。METHOD は joint または ridge、gate は score または turn です。--variant 内の値を --set より優先します。\n--intervals で集計表の代わりに区間ごとの JSON Lines を出力します。\n--together で他の OpenUT トラッカーも同時に隠した評価を追加します。\n--cv で夜ごとの交差検証を行います。1つの PATH を1夜として扱います。PATH が3つ以上、--variant が2つ以上必要です。";
+pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap]";
+pub const HELP: &str = "動きの記録を再生し、喪失中の位置推定と位置の固定を比較します。座標は出力せず、入力を書き換えません。PATHにはJSONL、gzipで圧縮した記録、またはセッションのフォルダーを指定します。複数のPATHは別々の記録として再生します。\n--json で集計結果をJSONで出力します。\n--set NAME=VALUE ですべての方式に共通の仮の値を指定します。\n--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]... で比較する方式を指定します。繰り返して指定できます。先頭の NAME には英数字と _ を使い、方式ごとに別の名前を付けます。METHOD は joint または ridge、gate は score または turn です。--variant 内の値を --set より優先します。\n--intervals で集計表の代わりに区間ごとの JSON Lines を出力します。\n--together で他の OpenUT トラッカーも同時に隠した評価を追加します。\n--cv で夜ごとの交差検証を行います。1つの PATH を1夜として扱います。PATH が3つ以上、--variant が2つ以上必要です。\n--prior chain で各 PATH を1夜として渡した順に並べ、部位ごとに保存条件を満たす過去の夜から最新の学習記録を使います。最初の夜は記録なしです。\n--prior cyclic は過去に条件を満たす夜がない部位で、最後の夜から逆順に記録を選びます。未来の夜の記録を使うため、実際のランタイムより良い結果になる場合があります。夜が3つ以上あるときは chain を使ってください。\n--prior-swap は --prior と一緒に指定し、学習記録の左足と右足を入れ替えます。\n--variant ridge_np=ridge,gate=turn,prior=0 で、学習記録を使わない方式を比較に追加できます。\n--prior を指定した場合だけ、夜・方式ごとの部位が決まるまでの秒数、未決の理由、変更回数と、トラッカーごとの記録の使用状況を表示します。確認で拒否した記録は誤差 r_p（cm）も表示します。--intervals も指定すると、part（部位）、prior（区間の開始時に記録を使用）、hip（腰の座標の特徴を使用）を追加します。座標は出力しません。";
 const READ_ERROR: &str = "動きの記録を読めませんでした。";
 const WRITE_ERROR: &str = "評価結果を表示できませんでした。";
 const VARIANT_ERROR: &str = "比較する方式の名前、方式、設定値を確認できませんでした。openut motion eval --help で指定方法を確認してください。";
@@ -42,11 +44,23 @@ pub struct Options {
     pub intervals: bool,
     pub together: bool,
     pub cv: bool,
+    pub prior: Option<PriorMode>,
+    pub prior_swap: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PriorMode {
+    Chain,
+    Cyclic,
 }
 
 impl Options {
     fn comparison(&self) -> bool {
-        !self.variants.is_empty() || self.intervals || self.together || self.cv
+        !self.variants.is_empty()
+            || self.intervals
+            || self.together
+            || self.cv
+            || self.prior.is_some()
     }
 
     fn default_variant(&self) -> Variant {
@@ -117,6 +131,8 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
         intervals: false,
         together: false,
         cv: false,
+        prior: None,
+        prior_swap: false,
     };
     let args: Vec<_> = args.collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -141,6 +157,16 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
             options.together = true;
         } else if arg == "--cv" && !options.cv {
             options.cv = true;
+        } else if arg == "--prior" && options.prior.is_none() {
+            options.prior = Some(
+                match args.next().as_deref().and_then(|value| value.to_str()) {
+                    Some("chain") => PriorMode::Chain,
+                    Some("cyclic") => PriorMode::Cyclic,
+                    _ => return Err(USAGE.to_owned()),
+                },
+            );
+        } else if arg == "--prior-swap" && !options.prior_swap {
+            options.prior_swap = true;
         } else if arg == "--variant" {
             let value = args.next().ok_or_else(|| USAGE.to_owned())?;
             variants.push(value.into_string().map_err(|_| VARIANT_ERROR.to_owned())?);
@@ -171,6 +197,9 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
         }
     }
     if options.paths.is_empty() {
+        return Err(USAGE.to_owned());
+    }
+    if options.prior_swap && options.prior.is_none() {
         return Err(USAGE.to_owned());
     }
     for value in variants {
