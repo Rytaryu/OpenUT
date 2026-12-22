@@ -1,4 +1,4 @@
-# 設計担当の手順書（Claude Opus 5.5 xhigh）
+# 設計担当の手順書（Claude Opus 5.6 xhigh）
 
 先に `docs/project/roles/README.md` を読むこと。対象は `role:design` の付いた Issue と PR。範囲は `docs/design/`（`ui/` を除く）。**設計の PR に入れるのは `docs/design/` の下だけ**にする（`docs/project/` や `docs/product/` は PM のもの。README の 6 章）。決定の記録の案は、PR の説明の「決定の記録（案）」の節に、`DECISIONS.md` と同じ書式（番号、日付、決定、理由、確かめていないこと）で書く。その PR が main に入ったあと、PM が定期の回で `DECISIONS.md` に書く。記録だけの別の PR は作らない。
 

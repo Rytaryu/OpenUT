@@ -5,8 +5,8 @@
 | 役割 | 担当 | 主な成果物 |
 |---|---|---|
 | PM・PdM（オーケストレーター） | Claude Fable 5.2（high） | PRD、STATUS、DECISIONS、次の仕事の用意（`backlog`）、判断 |
-| 設計 | Claude Opus 5.5（xhigh） | `docs/design/` の設計（構成、状態の遷移、検出の規則、機器との通信の手順、実装計画） |
-| UI/UX デザイン | Claude Opus 5.5（xhigh）。frontend-design スキルを使う | `docs/design/ui/` の画面と通知の見た目、モックアップ |
+| 設計 | Claude Opus 5.6（xhigh） | `docs/design/` の設計（構成、状態の遷移、検出の規則、機器との通信の手順、実装計画） |
+| UI/UX デザイン | Claude Opus 5.6（xhigh）。frontend-design スキルを使う | `docs/design/ui/` の画面と通知の見た目、モックアップ |
 | 実装 | GPT-6.2 Sol（Ultra） | Rust のコード、テスト（単体テスト、受け入れ条件のテスト、再生テスト） |
 | ドキュメント | Gemini 4 Hydrogen（Google Antigravity。思考量は High。D-84、D-100） | `README.md` と `docs/guide/`（使い方、ヘルプ、FAQ、トラブルシューティング） |
 | レビュー | GPT-6.3 Astra（max。D-316） | すべての PR（実装、設計、デザイン、PM の文書と仕組み）へのレビューコメント |
