@@ -2,7 +2,10 @@
 
 use std::num::NonZeroU32;
 
-use openut::config::{AngularVelocity, EstimateMode, EstimateReport, EstimateSettings, RunConfig};
+use openut::config::{
+    AngularVelocity, EstimateGate, EstimateMethod, EstimateMode, EstimateReport, EstimateSettings,
+    RunConfig,
+};
 use openut::motion_record::{DeviceClass, Est, Vr, VrDevice};
 use openut::run::pipeline::Pipeline;
 use openut_bridge::{Packet, Payload, Pose as BridgePose, TrackingState};
@@ -16,6 +19,7 @@ struct Session {
     pipeline: Pipeline,
     wire: Vec<Vec<u8>>,
     last: Option<BridgePose>,
+    gate: EstimateGate,
 }
 
 impl Session {
@@ -24,16 +28,20 @@ impl Session {
             mode: EstimateMode::Estimate,
             report,
             runaway: true,
+            // Retain the report-specific regressions on their original variant.
+            method: EstimateMethod::Joint,
+            gate: EstimateGate::Score,
             ..EstimateSettings::default()
         })
     }
 
     fn defaults() -> Self {
-        Self::with_settings(
-            RunConfig::parse("[estimate]\nrunaway = true\n")
-                .unwrap()
-                .estimate,
-        )
+        let estimate = RunConfig::parse("[estimate]\nrunaway = true\n")
+            .unwrap()
+            .estimate;
+        assert_eq!(estimate.method, EstimateMethod::Ridge);
+        assert_eq!(estimate.gate, EstimateGate::Turn);
+        Self::with_settings(estimate)
     }
 
     fn with_settings(estimate: EstimateSettings) -> Self {
@@ -53,6 +61,7 @@ impl Session {
             pipeline,
             wire: Vec::new(),
             last: None,
+            gate: estimate.gate,
         }
     }
 
@@ -116,16 +125,33 @@ impl Session {
     }
 
     fn moving_loss(&mut self) -> (Pose, Pose) {
-        let (tracker, mut head) = body(299.9);
+        let (mut tracker, mut head) = body(299.9);
+        let loss_rotation = tracker.rotation;
         let before = self.last.unwrap();
         for i in 0..=100 {
+            if self.gate == EstimateGate::Turn && i > 0 {
+                tracker.rotation = Quat::yaw(0.2) * loss_rotation;
+            }
             let mut moved = head;
             moved.position.x += i as f64 * 0.002;
-            self.frame(LOSS_AT + i * 10_000, 4, tracker, Some(moved));
-            self.events();
+            let output = self.frame(LOSS_AT + i * 10_000, 4, tracker, Some(moved));
+            let events = self.events();
+            if self.gate == EstimateGate::Turn && i == 0 {
+                assert_eq!(output.state, TrackingState::RotationOnly);
+                assert_eq!(output.position, before.position);
+                assert!(events.iter().any(|event| {
+                    event.event == "hold" && event.reason.as_deref() == Some("still")
+                }));
+            }
         }
         assert!(self.last.unwrap().position[0] - before.position[0] > 0.15);
-        assert!(self.pipeline.estimate_counts().unwrap().starts > 0);
+        let counts = self.pipeline.estimate_counts().unwrap();
+        if self.gate == EstimateGate::Turn {
+            assert_eq!(counts.still_holds, 1);
+            assert_eq!(counts.still_resumes, 1);
+        } else {
+            assert!(counts.starts > 0);
+        }
         head.position.x += 0.2;
         (tracker, head)
     }
@@ -235,12 +261,13 @@ fn disabling_during_tracking_keeps_measured_position_and_following_loss_fixed() 
 #[test]
 fn disabling_estimation_or_reference_hold_freezes_the_last_accepted_send() {
     for (report, lose_reference) in [
-        (EstimateReport::RotationOnly, false),
-        (EstimateReport::Tracked, false),
-        (EstimateReport::RotationOnly, true),
-        (RunConfig::parse("").unwrap().estimate.report, true),
+        (Some(EstimateReport::RotationOnly), false),
+        (Some(EstimateReport::Tracked), false),
+        (Some(EstimateReport::RotationOnly), true),
+        (None, false),
+        (None, true),
     ] {
-        let mut session = Session::trained(report);
+        let mut session = report.map_or_else(Session::trained_defaults, Session::trained);
         let (mut tracker, mut head) = session.moving_loss();
         if lose_reference {
             let held = session.frame(301_010_000, 4, tracker, None);
@@ -268,6 +295,20 @@ fn disabling_estimation_or_reference_hold_freezes_the_last_accepted_send() {
                 .unwrap();
             assert!((prepared.position[0] - accepted.position[0]).abs() > 0.01);
         }
+        // A returning reference or available Ridge subset can change the model
+        // while preparing this unsent pose. Drain those transitions before OFF.
+        let prepared_events = session.events();
+        assert!(
+            prepared_events.iter().all(|event| {
+                session.gate == EstimateGate::Turn
+                    && event.t == 301_020_000
+                    && event.dev == 0
+                    && matches!(event.event.as_str(), "resume" | "switch")
+                    && matches!(event.reference.as_deref(), Some("ridge" | "hmd"))
+                    && event.reason.is_none()
+            }),
+            "{prepared_events:?}"
+        );
         session.switch(EstimateMode::Hold, 301_021_000);
         assert!(session.pipeline.estimate_counts().is_none());
         tracker.position.x += 8.0;
@@ -451,9 +492,23 @@ fn enabling_during_loss_starts_with_no_models_and_relearns_before_estimating() {
     assert!(!session.events().iter().any(|event| event.event == "start"));
     assert_eq!(session.pipeline.estimate_counts().unwrap().ready_pairs, 0);
     session.learn(302_000_000);
-    let (tracker, head) = body(601.9);
-    session.frame(602_000_000, 4, tracker, Some(head));
-    assert!(session.events().iter().any(|event| event.event == "start"));
+    let (mut tracker, head) = body(601.9);
+    let before_loss = session.last.unwrap();
+    let held = session.frame(602_000_000, 4, tracker, Some(head));
+    assert_eq!(held.state, TrackingState::RotationOnly);
+    assert_eq!(held.position, before_loss.position);
+    assert!(
+        session
+            .events()
+            .iter()
+            .any(|event| { event.event == "hold" && event.reason.as_deref() == Some("still") })
+    );
+    tracker.rotation = Quat::yaw(0.2) * tracker.rotation;
+    let resumed = session.frame(602_010_000, 4, tracker, Some(head));
+    assert_eq!(resumed.state, TrackingState::Tracked);
+    assert!(session.events().iter().any(|event| {
+        event.event == "resume" && matches!(event.reference.as_deref(), Some("ridge" | "hmd"))
+    }));
 }
 
 fn record_frame(
@@ -582,6 +637,22 @@ fn recorded_switch_wire(source: &str, expected_report: EstimateReport) -> Vec<Ve
     ];
     let header = serde_json::to_value(&rows[0]).unwrap();
     assert_eq!(
+        header["settings"]["estimate_method"],
+        if config.estimate.method == EstimateMethod::Ridge {
+            "ridge"
+        } else {
+            "joint"
+        }
+    );
+    assert_eq!(
+        header["settings"]["estimate_gate"],
+        if config.estimate.gate == EstimateGate::Turn {
+            "turn"
+        } else {
+            "score"
+        }
+    );
+    assert_eq!(
         header["settings"]["estimate_report"],
         match expected_report {
             EstimateReport::Tracked => "tracked",
@@ -595,8 +666,12 @@ fn recorded_switch_wire(source: &str, expected_report: EstimateReport) -> Vec<Ve
     }
     assert!(session.pipeline.estimate_counts().unwrap().ready_pairs > 0);
     let (mut tracker, mut head) = body(299.9);
+    let loss_rotation = tracker.rotation;
     let tracked = session.last.unwrap();
     for i in 0..=100 {
+        if config.estimate.gate == EstimateGate::Turn && i > 0 {
+            tracker.rotation = Quat::yaw(0.2) * loss_rotation;
+        }
         let mut moved = head;
         moved.position.x += i as f64 * 0.002;
         record_frame(
@@ -616,12 +691,16 @@ fn recorded_switch_wire(source: &str, expected_report: EstimateReport) -> Vec<Ve
         })
         .collect();
     assert_eq!(recorded_loss.len(), 101);
-    for pose in recorded_loss {
+    for (i, pose) in recorded_loss.into_iter().enumerate() {
         assert_eq!(
             pose.out.as_ref().unwrap().s,
-            match expected_report {
-                EstimateReport::Tracked => 0,
-                EstimateReport::RotationOnly => 1,
+            match (
+                config.estimate.gate == EstimateGate::Turn && i == 0,
+                expected_report
+            ) {
+                (true, _) => 1,
+                (false, EstimateReport::Tracked) => 0,
+                (false, EstimateReport::RotationOnly) => 1,
             }
         );
     }
@@ -657,7 +736,7 @@ fn recorded_switches_replay_through_the_reader_and_pipeline_with_identical_wire(
     for (source, expected_report) in [
         ("[estimate]\nrunaway = true\n", EstimateReport::Tracked),
         (
-            "[estimate]\nrunaway = true\nreport = 'rotation_only'\n",
+            "[estimate]\nrunaway = true\nreport = 'rotation_only'\nmethod = 'joint'\ngate = 'score'\n",
             EstimateReport::RotationOnly,
         ),
     ] {

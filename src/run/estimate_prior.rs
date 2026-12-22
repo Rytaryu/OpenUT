@@ -747,6 +747,9 @@ mod tests {
             }
         }
         for settings in [
+            crate::config::RunConfig::parse("[estimate]\nmethod='joint'\ngate='score'")
+                .unwrap()
+                .estimate,
             EstimateSettings {
                 history: false,
                 ..settings()
@@ -773,6 +776,28 @@ mod tests {
             store.snapshot(Duration::MAX, snapshot());
             assert!(store.finish(snapshot()).is_empty());
         }
+    }
+
+    #[test]
+    fn runtime_defaults_read_and_write_the_actual_prior_file() {
+        let directory = TestDirectory::new().unwrap();
+        let path = directory.0.join("estimate-prior.json");
+        let expected = snapshot();
+        fs::write(&path, json(&saved(expected.clone(), NOW))).unwrap();
+        let estimate = crate::config::RunConfig::read(None).0.estimate;
+        assert_eq!(estimate.method, EstimateMethod::Ridge);
+        assert_eq!(estimate.gate, crate::config::EstimateGate::Turn);
+        assert!(estimate.history);
+        let (mut store, loaded, notice) = EstimatePrior::start(estimate, Some(path.clone()), NOW);
+        assert_eq!(notice, None);
+        assert_eq!(loaded, Some(expected.clone()));
+        assert!(!store.due(Duration::from_secs(599)));
+        assert!(store.due(Duration::from_secs(600)));
+        fs::write(&path, b"must be replaced by the default runtime writer").unwrap();
+        store.snapshot(Duration::from_secs(600), expected.clone());
+        assert!(store.finish(expected.clone()).is_empty());
+        let saved = SavedPrior::decode(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.parts[0].snapshot(), expected.parts[0]);
     }
 
     #[test]

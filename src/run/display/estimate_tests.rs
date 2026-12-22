@@ -6,7 +6,9 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use crate::bridge_out::{BridgeOut, DatagramSink};
-use crate::config::{AngularVelocity, EstimateMode, EstimateReport, EstimateSettings};
+use crate::config::{
+    AngularVelocity, EstimateGate, EstimateMethod, EstimateMode, EstimateReport, EstimateSettings,
+};
 use crate::motion_record::{DeviceClass, Vr, VrDevice};
 use crate::run::{latency::PoseLatency, pipeline::Pipeline, send_measured_packet};
 use openut_bridge::{Payload, Pose as BridgePose};
@@ -65,6 +67,9 @@ impl Session {
             mode,
             report: EstimateReport::RotationOnly,
             runaway,
+            // Display projection is independent of the estimator's default variant.
+            method: EstimateMethod::Joint,
+            gate: EstimateGate::Score,
             ..EstimateSettings::default()
         });
         pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);

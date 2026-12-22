@@ -225,6 +225,87 @@ fn actual_file_has_matching_dongle_session_and_preserves_wire_values() {
 }
 
 #[test]
+fn runtime_defaults_reach_the_actual_motion_file_header() {
+    use crate::config::{EstimateGate, EstimateMethod, RunConfig};
+
+    let directory = Directory::new();
+    let missing = directory.0.join("missing-config.toml");
+    let invalid = RunConfig::parse_with_warning("[estimate]\nmethod=42\ngate='invalid'").unwrap();
+    assert_eq!(invalid.1, Some(crate::config::ConfigWarning::Estimate));
+    for (config, method, gate) in [
+        (
+            RunConfig::read(None).0,
+            EstimateMethod::Ridge,
+            EstimateGate::Turn,
+        ),
+        (
+            RunConfig::read(Some(&missing)).0,
+            EstimateMethod::Ridge,
+            EstimateGate::Turn,
+        ),
+        (
+            RunConfig::parse("").unwrap(),
+            EstimateMethod::Ridge,
+            EstimateGate::Turn,
+        ),
+        (
+            RunConfig::parse("[estimate]").unwrap(),
+            EstimateMethod::Ridge,
+            EstimateGate::Turn,
+        ),
+        (invalid.0, EstimateMethod::Ridge, EstimateGate::Turn),
+        (
+            RunConfig::parse("[estimate]\nmethod='joint'\ngate='score'").unwrap(),
+            EstimateMethod::Joint,
+            EstimateGate::Score,
+        ),
+    ] {
+        let output = Directory::new();
+        let recording =
+            MotionRecording::open(&output.0, at(123), None, super::settings(config), space())
+                .unwrap();
+        let session_name = recording.recording.session_name();
+        let notices = recording.finish(at(1000), EndReason::Complete);
+        assert!(
+            notices
+                .iter()
+                .any(|line| line.starts_with("動きの記録を始めました（motion\\"))
+        );
+        // The root also contains .lock; use the writer's published session,
+        // independent of the filesystem's directory-entry order.
+        let session = output.0.join("OpenUT/motion").join(
+            session_name
+                .get()
+                .expect("the writer must publish its session"),
+        );
+        let mut reader = crate::motion_record::Reader::open(&session).unwrap();
+        let Row::Header(header) = reader.next().unwrap().unwrap().row else {
+            panic!("the real writer must start with a header");
+        };
+        assert_eq!(header.settings.estimate_method, method);
+        assert_eq!(header.settings.estimate_gate, gate);
+        assert_eq!(header.settings.estimate_mode, config.estimate.mode);
+        assert_eq!(header.settings.estimate_report, config.estimate.report);
+        assert_eq!(header.settings.estimate_runaway, config.estimate.runaway);
+        let value = serde_json::to_value(header).unwrap();
+        assert_eq!(
+            value["settings"]["estimate_method"],
+            match method {
+                EstimateMethod::Joint => "joint",
+                EstimateMethod::Ridge => "ridge",
+            }
+        );
+        assert_eq!(
+            value["settings"]["estimate_gate"],
+            match gate {
+                EstimateGate::Score => "score",
+                EstimateGate::Turn => "turn",
+            }
+        );
+    }
+}
+
+#[test]
 fn each_main_send_rejection_keeps_new_transform_before_recorded_poses() {
     use std::collections::VecDeque;
     use std::sync::Mutex;

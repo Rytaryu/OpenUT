@@ -274,9 +274,9 @@ mod variant_tests {
         for invalid in ["'private-invalid-value'", "1", "true", "[]", "{}", "1.5"] {
             for name in ["method", "gate"] {
                 let valid = if name == "method" {
-                    "gate='turn'"
+                    "gate='score'"
                 } else {
-                    "method='ridge'"
+                    "method='joint'"
                 };
                 let (config, warning) = RunConfig::parse_with_warning(&format!("[bridge]\nport=12345\n[estimate]\nmode='hold'\nreport='rotation_only'\nrunaway=true\n{valid}\n{name}={invalid}")).unwrap();
                 assert_eq!(config.port, 12345);
@@ -285,17 +285,17 @@ mod variant_tests {
                 assert_eq!(
                     config.estimate.method,
                     if name == "method" {
-                        EstimateMethod::Joint
-                    } else {
                         EstimateMethod::Ridge
+                    } else {
+                        EstimateMethod::Joint
                     }
                 );
                 assert_eq!(
                     config.estimate.gate,
                     if name == "gate" {
-                        EstimateGate::Score
-                    } else {
                         EstimateGate::Turn
+                    } else {
+                        EstimateGate::Score
                     }
                 );
                 assert_eq!(warning, Some(ConfigWarning::Estimate));

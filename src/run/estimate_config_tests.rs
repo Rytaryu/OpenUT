@@ -113,15 +113,21 @@ fn parsed(text: &str) -> RunConfig {
 }
 
 #[test]
-fn omitted_method_and_gate_preserve_the_encoded_default_replay() {
-    let expected = replay(RunConfig::default());
+fn omitted_method_and_gate_match_the_explicit_ridge_turn_replay() {
+    let expected = replay(parsed("[estimate]\nmethod='ridge'\ngate='turn'\n"));
     let directory = crate::paths::TestDirectory::new().unwrap();
     assert!(expected.packets.len() >= 2_800);
     assert!(expected.ready_before_reset > 0);
     assert_eq!(expected.ready_after_reset, 0);
     assert!(expected.tracked_poses > 2_000);
     assert!(expected.rotation_only_poses > 0);
-    assert!(expected.events.iter().any(|e| e.event == "start"));
+    assert!(
+        expected
+            .events
+            .iter()
+            .any(|e| e.event == "hold" && e.reason.as_deref() == Some("still"))
+    );
+    assert!(expected.events.iter().any(|e| e.event == "resume"));
     assert!(expected.events.iter().any(|e| e.event == "recover"));
     assert!(
         expected
@@ -134,11 +140,79 @@ fn omitted_method_and_gate_preserve_the_encoded_default_replay() {
         RunConfig::read(Some(&directory.0.join("missing.toml"))).0,
         parsed(""),
         parsed("[estimate]\n"),
-        parsed("[estimate]\nmethod='joint'\ngate='score'\n"),
+        parsed("[estimate]\nmethod='ridge'\ngate='turn'\n"),
     ] {
         let actual = replay(config);
         assert_eq!(actual.packets, expected.packets);
         assert_eq!(actual.events, expected.events);
+    }
+}
+
+// Captured from unchanged main e81751c before LE-20. This uses exactly the same
+// synthetic input loop and encoded datagram boundary as the new-default replay.
+#[test]
+fn explicit_joint_score_preserves_the_pre_le20_encoded_wire() {
+    let trace = replay(parsed("[estimate]\nmethod='joint'\ngate='score'\n"));
+    let expected = replay(RunConfig {
+        estimate: crate::config::EstimateSettings {
+            mode: crate::config::EstimateMode::Estimate,
+            report: crate::config::EstimateReport::Tracked,
+            runaway: false,
+            method: crate::config::EstimateMethod::Joint,
+            gate: crate::config::EstimateGate::Score,
+            history: true,
+        },
+        ..RunConfig::default()
+    });
+    assert_eq!(trace.packets, expected.packets);
+    assert_eq!(trace.events, expected.events);
+    assert!(trace.ready_before_reset > 0);
+    assert_eq!(trace.ready_after_reset, 0);
+    for event in ["start", "hold", "recover"] {
+        assert!(
+            trace.events.iter().any(|item| item.event == event),
+            "{event}"
+        );
+    }
+    assert!(
+        trace.events.iter().any(|event| {
+            event.event == "reset" && event.reason.as_deref() == Some("calibration")
+        })
+    );
+
+    // The actual old/new raw bytes, framing, lengths and events are also
+    // compared outside the test; the fixed hashes retain that known baseline.
+    // std floating-point trigonometry is platform-dependent. Keep its captured
+    // byte golden on Linux, while every platform checks the semantic coverage.
+    #[cfg(target_os = "linux")]
+    {
+        use sha2::{Digest, Sha256};
+        assert_eq!(trace.packets.len(), 2_941);
+        assert_eq!(trace.packets.iter().map(Vec::len).sum::<usize>(), 214_655);
+        assert_eq!(trace.tracked_poses, 2_766);
+        assert_eq!(trace.rotation_only_poses, 30);
+        let mut raw = Sha256::new();
+        let mut framed = Sha256::new();
+        for packet in &trace.packets {
+            raw.update(packet);
+            framed.update((packet.len() as u32).to_le_bytes());
+            framed.update(packet);
+        }
+        assert_eq!(
+            raw.finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+            "7a556a280de9292e43d550fdcd7c2d97b7c5f6a56636ebe1f1ae56708d1a1881"
+        );
+        assert_eq!(
+            framed
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+            "1d22e463104c04599755c408031d9e3561a63d8be00e3e9282a4cf99cfdda26e"
+        );
     }
 }
 

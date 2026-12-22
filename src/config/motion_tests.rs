@@ -130,6 +130,48 @@ fn estimate_settings_default_and_invalid_values_are_private_and_independent() {
 }
 
 #[test]
+fn runtime_method_and_gate_defaults_are_independent_of_historical_header_defaults() -> io::Result<()>
+{
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("config.toml");
+    for config in [RunConfig::read(None).0, RunConfig::read(Some(&path)).0] {
+        assert_eq!(config.estimate.method, EstimateMethod::Ridge);
+        assert_eq!(config.estimate.gate, EstimateGate::Turn);
+        assert!(config.estimate.history);
+    }
+    for (source, method, gate) in [
+        ("", EstimateMethod::Ridge, EstimateGate::Turn),
+        ("[estimate]", EstimateMethod::Ridge, EstimateGate::Turn),
+        (
+            "[estimate]\nmethod='joint'",
+            EstimateMethod::Joint,
+            EstimateGate::Turn,
+        ),
+        (
+            "[estimate]\ngate='score'",
+            EstimateMethod::Ridge,
+            EstimateGate::Score,
+        ),
+        (
+            "[estimate]\nmethod='joint'\ngate='score'",
+            EstimateMethod::Joint,
+            EstimateGate::Score,
+        ),
+    ] {
+        fs::write(&path, source)?;
+        let (config, warning) = RunConfig::read(Some(&path));
+        assert_eq!(config.estimate.method, method);
+        assert_eq!(config.estimate.gate, gate);
+        assert!(config.estimate.history);
+        assert_eq!(warning, None);
+        assert_eq!(fs::read_to_string(&path)?, source);
+    }
+    assert_eq!(EstimateMethod::default(), EstimateMethod::Joint);
+    assert_eq!(EstimateGate::default(), EstimateGate::Score);
+    Ok(())
+}
+
+#[test]
 fn missing_report_uses_the_application_default_without_changing_other_settings() -> io::Result<()> {
     let directory = TestDirectory::new()?;
     let path = directory.0.join("config.toml");

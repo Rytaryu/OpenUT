@@ -665,27 +665,7 @@ mod windows {
                         let local = env::var_os("LOCALAPPDATA")
                             .map(PathBuf::from)
                             .unwrap_or_default();
-                        let settings = crate::motion_record::Settings {
-                            send_velocity: config.bridge.send_velocity,
-                            angular_velocity: match config.bridge.angular_velocity {
-                                crate::config::AngularVelocity::Off => {
-                                    crate::motion_record::AngularVelocity::Off
-                                }
-                                crate::config::AngularVelocity::Body => {
-                                    crate::motion_record::AngularVelocity::Body
-                                }
-                                crate::config::AngularVelocity::Local => {
-                                    crate::motion_record::AngularVelocity::Local
-                                }
-                            },
-                            extra_prediction_ms: config.bridge.extra_prediction_ms,
-                            stop_horizon_ms: 0,
-                            estimate_mode: config.estimate.mode,
-                            estimate_report: config.estimate.report,
-                            estimate_runaway: config.estimate.runaway,
-                            estimate_method: config.estimate.method,
-                            estimate_gate: config.estimate.gate,
-                        };
+                        let settings = super::motion::settings(config);
                         match super::motion::MotionRecording::open(
                             &local,
                             recording_at,
