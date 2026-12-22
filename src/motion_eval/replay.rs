@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
 use openut_space::estimate::{
-    EstimateOutput, Estimator, EventKind, Phase, Reason, Reference, ReferenceId, TrackerSample,
+    EstimateOutput, Estimator, EventKind, Phase, PriorSnapshot, Reason, Reference, ReferenceId,
+    TrackerSample,
 };
 use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 
@@ -12,6 +13,7 @@ use crate::motion_record::{
 use crate::run::pipeline::MAX_VELOCITY_M_S;
 
 use super::comparison::{IntervalSample, NightReplay, ReadySample, VariantReplay};
+use super::prior_diagnostics::{Collector, NightParts};
 use super::report::{
     Distribution, Errors, Horizon, LearningGuard, ReadCounts, RealLoss, Report, Runaway, ScoreBin,
     Tracker, Tracking,
@@ -613,7 +615,11 @@ impl Artificial {
     }
 }
 
-fn new_estimator(options: &Options, variant: Option<&Variant>) -> Result<Estimator, ReadError> {
+fn new_estimator(
+    options: &Options,
+    variant: Option<&Variant>,
+    prior: Option<&PriorSnapshot>,
+) -> Result<Estimator, ReadError> {
     let mut estimator =
         Estimator::new(variant.map_or_else(|| options.params.clone(), |v| v.params.clone()))
             .map_err(|_| ReadError::InvalidInput)?;
@@ -621,6 +627,11 @@ fn new_estimator(options: &Options, variant: Option<&Variant>) -> Result<Estimat
     if let Some(variant) = variant {
         estimator.set_method(variant.method);
         estimator.set_gate(variant.gate);
+    }
+    if let Some(prior) = prior {
+        estimator
+            .set_prior(prior.clone())
+            .map_err(|_| ReadError::InvalidInput)?;
     }
     Ok(estimator)
 }
@@ -630,7 +641,7 @@ fn artificial(
     length: u64,
     options: &Options,
 ) -> Result<(BTreeMap<Key, Artificial>, crate::motion_record::ReadStats), ReadError> {
-    artificial_replay(path, length, options, None, false)
+    artificial_replay(path, length, options, None, false, None)
 }
 
 fn artificial_replay(
@@ -639,6 +650,7 @@ fn artificial_replay(
     options: &Options,
     variant: Option<&Variant>,
     together: bool,
+    prior: Option<&PriorSnapshot>,
 ) -> Result<(BTreeMap<Key, Artificial>, crate::motion_record::ReadStats), ReadError> {
     artificial_replay_observed(
         path,
@@ -646,6 +658,7 @@ fn artificial_replay(
         options,
         variant,
         together,
+        prior,
         &mut |_, _, _, _| {},
     )
 }
@@ -656,6 +669,7 @@ fn artificial_replay_observed(
     options: &Options,
     variant: Option<&Variant>,
     together: bool,
+    prior: Option<&PriorSnapshot>,
     observe: &mut impl FnMut(Key, &TrackerSample, &[Reference], &EstimateOutput),
 ) -> Result<(BTreeMap<Key, Artificial>, crate::motion_record::ReadStats), ReadError> {
     let selected = select(path, length)?;
@@ -679,7 +693,7 @@ fn artificial_replay_observed(
         })
         .collect();
     let mut active: BTreeMap<Key, (GridWindow, Interval, Estimator, Context)> = BTreeMap::new();
-    let mut estimator = new_estimator(options, variant)?;
+    let mut estimator = new_estimator(options, variant, prior)?;
     let mut context = Context::default();
     let mut learning = Learning::default();
     let mut reader = Reader::open(path)?;
@@ -748,13 +762,15 @@ fn artificial_replay_observed(
                             window.clone(),
                             Interval {
                                 details: variant.map(|_| {
-                                    IntervalDetails::new(
+                                    let mut details = IntervalDetails::new(
                                         window.start_us,
                                         length,
                                         learning.start(key),
                                         learning.origin_us(),
                                         estimator.statistics().guarded_references,
-                                    )
+                                    );
+                                    details.prior_enabled(options.prior.is_some());
+                                    details
                                 }),
                                 ..Interval::default()
                             },
@@ -847,7 +863,16 @@ pub(super) fn observe_artificial(
     together: bool,
     observe: &mut impl FnMut(Key, &TrackerSample, &[Reference], &EstimateOutput),
 ) -> Result<(), ReadError> {
-    artificial_replay_observed(path, length, options, Some(variant), together, observe).map(|_| ())
+    artificial_replay_observed(
+        path,
+        length,
+        options,
+        Some(variant),
+        together,
+        None,
+        observe,
+    )
+    .map(|_| ())
 }
 
 #[derive(Clone, Debug)]
@@ -1140,17 +1165,28 @@ impl ActualTracker {
 }
 
 fn actual(path: &Path, options: &Options) -> Result<BTreeMap<Key, ActualTracker>, ReadError> {
-    actual_replay(path, options, None).map(|(trackers, _)| trackers)
+    actual_replay(path, options, None, None).map(|replay| replay.trackers)
+}
+
+struct ActualReplay {
+    trackers: BTreeMap<Key, ActualTracker>,
+    readiness: Vec<ReadySample>,
+    snapshot: PriorSnapshot,
+    parts: Option<NightParts>,
 }
 
 fn actual_replay(
     path: &Path,
     options: &Options,
     variant: Option<&Variant>,
-) -> Result<(BTreeMap<Key, ActualTracker>, Vec<ReadySample>), ReadError> {
+    prior: Option<&PriorSnapshot>,
+) -> Result<ActualReplay, ReadError> {
     let mut context = Context::default();
-    let mut estimator = new_estimator(options, variant)?;
+    let mut estimator = new_estimator(options, variant, prior)?;
     let mut learning = Learning::default();
+    let mut parts = options.prior.map(|_| {
+        Collector::new(variant.is_some_and(|v| v.method == openut_space::estimate::Method::Ridge))
+    });
     let mut reader = Reader::open(path)?;
     let mut trackers: BTreeMap<Key, ActualTracker> = BTreeMap::new();
     for record in reader.by_ref() {
@@ -1160,6 +1196,9 @@ fn actual_replay(
             Err(error) => return Err(error),
         };
         learning.origin(record.row.t());
+        if let Some(parts) = &mut parts {
+            parts.origin(record.row.t());
+        }
         let (reset, discarded) = context.before_row_resets(&record, &mut estimator);
         if variant.is_some() {
             learning.before_row(&record.row, reset, &mut estimator);
@@ -1167,17 +1206,26 @@ fn actual_replay(
                 learning.models_discarded(&discarded, record.row.t().unwrap_or(0));
             }
         }
+        if let Some(parts) = &mut parts {
+            parts.observe(&mut estimator);
+        }
         let Row::Pose(pose) = &record.row else {
             continue;
         };
         let Some(dev) = pose.dev else { continue };
         let key = Key(pose.slot, dev);
+        if let Some(parts) = &mut parts {
+            parts.tracker(u32::from(dev), key.name());
+        }
         let Some(value) = context.convert(pose, record.space.as_deref(), false) else {
             trackers.entry(key).or_default().unusable(pose.t, pose.st);
             continue;
         };
         let before = estimator.learning_guard_statistics(value.sample.dev);
         let output = estimator.step(value.sample, &context.refs());
+        if let Some(parts) = &mut parts {
+            parts.observe(&mut estimator);
+        }
         let guarded = LearningGuard::between(
             before,
             estimator.learning_guard_statistics(value.sample.dev),
@@ -1199,7 +1247,24 @@ fn actual_replay(
     for tracker in trackers.values_mut() {
         tracker.complete();
     }
-    Ok((trackers, learning.finish()))
+    Ok(ActualReplay {
+        trackers,
+        readiness: learning.finish(),
+        snapshot: estimator.prior_snapshot(),
+        parts: parts.map(|parts| parts.finish(&estimator)),
+    })
+}
+
+pub(super) fn record_prior(
+    path: &Path,
+    options: &Options,
+    variant: &Variant,
+) -> Result<PriorSnapshot, ReadError> {
+    let mut variant = variant.clone();
+    variant.params.prior = 0.0;
+    let mut options = options.clone();
+    options.prior = None;
+    actual_replay(path, &options, Some(&variant), None).map(|replay| replay.snapshot)
 }
 
 fn merge_actual(target: &mut ActualTracker, source: ActualTracker) {
@@ -1221,14 +1286,23 @@ fn merge_actual(target: &mut ActualTracker, source: ActualTracker) {
 }
 
 pub(super) fn evaluate(options: &Options) -> Result<Report, ReadError> {
-    evaluate_configured(options, None, false).map(|(report, _, _)| report)
+    evaluate_configured(options, None, false, None).map(|(report, _, _, _)| report)
 }
 
 fn evaluate_configured(
     options: &Options,
     variant: Option<&Variant>,
     together: bool,
-) -> Result<(Report, Vec<IntervalSample>, Vec<ReadySample>), ReadError> {
+    prior: Option<&PriorSnapshot>,
+) -> Result<
+    (
+        Report,
+        Vec<IntervalSample>,
+        Vec<ReadySample>,
+        Option<NightParts>,
+    ),
+    ReadError,
+> {
     let mut report = Report {
         recordings: options.paths.len() as u64,
         overrides: options.overrides.clone(),
@@ -1240,10 +1314,11 @@ fn evaluate_configured(
     let mut actual_all: BTreeMap<Key, ActualTracker> = BTreeMap::new();
     let mut intervals = Vec::new();
     let mut readiness = Vec::new();
+    let mut parts = None;
     for path in &options.paths {
         for (index, length) in LENGTHS.into_iter().enumerate() {
             let (trackers, stats) = if variant.is_some() {
-                artificial_replay(path, length, options, variant, together)?
+                artificial_replay(path, length, options, variant, together, prior)?
             } else {
                 artificial(path, length, options)?
             };
@@ -1268,9 +1343,10 @@ fn evaluate_configured(
             }
         }
         let actual = if variant.is_some() {
-            let (actual, ready) = actual_replay(path, options, variant)?;
-            readiness.extend(ready);
-            actual
+            let replay = actual_replay(path, options, variant, prior)?;
+            readiness.extend(replay.readiness);
+            parts = replay.parts;
+            replay.trackers
         } else {
             actual(path, options)?
         };
@@ -1318,25 +1394,32 @@ fn evaluate_configured(
     intervals.sort_by(|a, b| {
         (&a.tracker, a.length_us, a.start_us).cmp(&(&b.tracker, b.length_us, b.start_us))
     });
-    Ok((report, intervals, readiness))
+    Ok((report, intervals, readiness, parts))
 }
 
 pub(super) fn evaluate_variant(
     options: &Options,
     variant: &Variant,
     together: bool,
+    priors: Option<&[PriorSnapshot]>,
 ) -> Result<VariantReplay, ReadError> {
     let mut nights = Vec::new();
     for (index, path) in options.paths.iter().enumerate() {
         let mut one = options.clone();
         one.paths = vec![path.clone()];
         one.overrides = variant.overrides.clone();
-        let (report, intervals, readiness) = evaluate_configured(&one, Some(variant), together)?;
+        let (report, intervals, readiness, parts) = evaluate_configured(
+            &one,
+            Some(variant),
+            together,
+            priors.and_then(|priors| priors.get(index)),
+        )?;
         nights.push(NightReplay {
             night: index + 1,
             report,
             intervals,
             readiness,
+            parts,
         });
     }
     Ok(VariantReplay { nights })

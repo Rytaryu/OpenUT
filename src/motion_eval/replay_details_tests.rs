@@ -187,6 +187,116 @@ fn interval_metadata_uses_the_first_actual_ridge_subset_and_turn_time() {
     assert!(details.score_m.is_some());
 }
 
+fn prior_references(at_us: u64) -> Vec<Reference> {
+    let mut refs = vec![reference(at_us, ReferenceId::Hmd)];
+    for (dev, position) in [
+        (1, Vec3::new(0.0, 1.0, 0.0)),
+        (2, Vec3::new(-0.2, 0.2, 0.0)),
+        (3, Vec3::new(0.2, 0.2, 0.0)),
+    ] {
+        let mut value = reference(at_us, ReferenceId::Tracker(dev));
+        value.position = position;
+        refs.push(value);
+    }
+    refs
+}
+
+fn train_prior_estimator(estimator: &mut Estimator) {
+    for tick in 0..80 {
+        let t = tick * 100_000;
+        let refs = prior_references(t);
+        for dev in 1..=3 {
+            let mut value = sample(t, dev, 2);
+            value.position = refs[dev as usize].position;
+            estimator.step(value, &refs);
+        }
+    }
+}
+
+#[test]
+fn interval_prior_flags_match_the_first_core_output_and_stay_at_the_start_value() {
+    let params = Params {
+        settle_s: 0.0,
+        ready_samples: 1,
+        ready_pairs: 1,
+        ridge_ready_samples: 1,
+        ridge_solve_s: 1.0,
+        ridge_range_margin: 10.0,
+        prior_min_samples: 1,
+        prior_check_samples: 1,
+        part_votes: 1,
+        turn_select: 0.0,
+        turn_ood: 0.0,
+        ..Params::default()
+    };
+    let make = |params| {
+        let mut estimator = Estimator::new(params).unwrap();
+        estimator.set_method(Method::Ridge);
+        estimator.set_gate(Gate::Turn);
+        estimator.set_calibrated(true, 0);
+        estimator
+    };
+    let mut source_params = params.clone();
+    source_params.prior = 0.0;
+    let mut source = make(source_params);
+    train_prior_estimator(&mut source);
+    let snapshot = source.prior_snapshot();
+    assert_eq!(snapshot.parts.len(), 3);
+    let mut estimator = make(params);
+    estimator.set_prior(snapshot).unwrap();
+    train_prior_estimator(&mut estimator);
+    assert_eq!(estimator.parts_status().left, Some(2));
+    assert_eq!(
+        estimator.prior_status(2).state,
+        openut_space::estimate::PriorState::Accepted
+    );
+
+    let start = 9 * SECOND;
+    let mut value = converted(start, 0.0);
+    value.sample.dev = 2;
+    value.sample.position = Vec3::new(-0.2, 0.2, 0.0);
+    let output = estimator.step(value.sample, &prior_references(start));
+    assert_eq!(output.phase, Phase::Holding);
+    let mut held = IntervalDetails::new(start, SECOND, 0, 0, 0);
+    held.prior_enabled(true);
+    held.add(&output, &value, &estimator);
+    assert_eq!(held.part.as_deref(), Some("left"));
+    assert!(!held.prior);
+    assert!(!held.hip);
+
+    value.sample.at_us += 100_000;
+    value.sample.rotation = Quat::yaw(15_f64.to_radians());
+    let output = estimator.step(value.sample, &prior_references(value.sample.at_us));
+    assert_eq!(output.phase, Phase::Estimating);
+    let mask = estimator.diagnostics(2).unwrap().ridge_active_mask.unwrap();
+    assert_ne!(
+        mask & (1 << 4),
+        0,
+        "the selected subset must include hip features"
+    );
+    assert!(estimator.ridge_uses_prior(2, mask));
+    let mut estimating = IntervalDetails::new(value.sample.at_us, SECOND, 0, 0, 0);
+    estimating.prior_enabled(true);
+    estimating.add(&output, &value, &estimator);
+    assert_eq!(estimating.part.as_deref(), Some("left"));
+    assert!(estimating.prior);
+    assert!(estimating.hip);
+    held.add(&output, &value, &estimator);
+    assert!(
+        !held.prior,
+        "later connections must not replace the start flag"
+    );
+    assert!(!held.hip);
+
+    let empty = Estimator::default();
+    let mut unknown = IntervalDetails::new(start, SECOND, 0, 0, 0);
+    unknown.prior_enabled(true);
+    unknown.add(&output, &value, &empty);
+    assert_eq!(unknown.part, None);
+    assert!(!unknown.prior);
+    assert!(!unknown.hip);
+}
+
 #[test]
 fn learning_epochs_follow_only_global_resets_and_the_matching_physical_reconnect() {
     use crate::motion_record::Est;

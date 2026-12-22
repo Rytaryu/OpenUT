@@ -5,8 +5,9 @@ use std::io::{self, Write};
 
 use serde::{Serialize, Serializer};
 
+use super::prior_diagnostics::NightParts;
 use super::report::{Distribution, ReadCounts, Report};
-use super::{Options, replay};
+use super::{Options, prior, replay};
 use crate::motion_record::ReadError;
 
 #[derive(Clone, Debug, Default)]
@@ -33,6 +34,9 @@ pub(super) struct VariantInterval {
     pub turn_s: Option<f64>,
     pub ood_s: f64,
     pub guard: u64,
+    pub part: Option<Option<String>>,
+    pub prior: Option<bool>,
+    pub hip: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +65,7 @@ pub(super) struct NightReplay {
     pub report: Report,
     pub intervals: Vec<IntervalSample>,
     pub readiness: Vec<ReadySample>,
+    pub parts: Option<NightParts>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -160,6 +165,12 @@ pub(super) struct IntervalVariant {
     #[serde(serialize_with = "decimal")]
     pub ood_s: f64,
     pub guard: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hip: Option<bool>,
 }
 
 impl From<&VariantInterval> for IntervalVariant {
@@ -180,6 +191,9 @@ impl From<&VariantInterval> for IntervalVariant {
             turn_s: value.turn_s,
             ood_s: value.ood_s,
             guard: value.guard,
+            part: value.part.clone(),
+            prior: value.prior,
+            hip: value.hip,
         }
     }
 }
@@ -309,6 +323,14 @@ pub(super) struct Actual {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub(super) struct PartRow {
+    pub night: usize,
+    pub variant: String,
+    #[serde(flatten)]
+    pub details: NightParts,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub(super) struct Scenario {
     pub together: bool,
     pub groups: Vec<Group>,
@@ -319,6 +341,8 @@ pub(super) struct Scenario {
     pub nights: Vec<NightScore>,
     pub actual: Vec<Actual>,
     pub cv: Option<CrossValidation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<PartRow>>,
     #[serde(skip)]
     pub intervals: Vec<IntervalRow>,
 }
@@ -351,6 +375,21 @@ pub(super) fn evaluate(options: &Options) -> Result<Comparison, ReadError> {
         &options.variants
     };
     let names: Vec<_> = variants.iter().map(|v| v.name.clone()).collect();
+    // Build each variant's records once, also when adding the together replay.
+    // The source replay always disables priors, so cyclic inputs cannot feed
+    // back into the records from which they were constructed.
+    let priors: Vec<_> = variants
+        .iter()
+        .map(|variant| {
+            options
+                .prior
+                .map(|mode| {
+                    prior::recordings(options, variant)
+                        .map(|records| prior::inputs(&records, mode, options.prior_swap))
+                })
+                .transpose()
+        })
+        .collect::<Result<_, _>>()?;
     let mut result = Comparison {
         settings: variants
             .iter()
@@ -379,8 +418,13 @@ pub(super) fn evaluate(options: &Options) -> Result<Comparison, ReadError> {
             break;
         }
         let mut runs = Vec::new();
-        for variant in variants {
-            runs.push(replay::evaluate_variant(options, variant, together)?);
+        for (variant, priors) in variants.iter().zip(&priors) {
+            runs.push(replay::evaluate_variant(
+                options,
+                variant,
+                together,
+                priors.as_deref(),
+            )?);
         }
         if !together && let Some(first) = runs.first() {
             for night in &first.nights {
@@ -422,9 +466,17 @@ fn assemble(
     let mut aligned: BTreeMap<IntervalKey, IntervalRow> = BTreeMap::new();
     let mut readiness = Vec::new();
     let mut actual = Vec::new();
+    let mut parts = None;
     for (index, (name, run)) in names.iter().zip(runs).enumerate() {
         let mut seen = 0;
         for night in run.nights {
+            if let Some(details) = night.parts {
+                parts.get_or_insert_with(Vec::new).push(PartRow {
+                    night: night.night,
+                    variant: name.clone(),
+                    details,
+                });
+            }
             for sample in night.intervals {
                 let key = (
                     night.night,
@@ -533,6 +585,7 @@ fn assemble(
         nights,
         actual,
         cv,
+        parts,
         intervals,
     })
 }
@@ -883,6 +936,53 @@ pub(super) fn write_text(report: &Comparison, out: &mut impl Write) -> io::Resul
                 distance(row.m_cm),
                 distance(row.hold_m_cm)
             )?;
+        }
+        if let Some(parts) = &scenario.parts {
+            writeln!(
+                out,
+                "部位が決まるまで（秒）: 夜 方式 やり直し時刻 胴 左足 右足 決まらなかった理由 変更回数"
+            )?;
+            for row in parts {
+                for epoch in &row.details.epochs {
+                    writeln!(
+                        out,
+                        "{} {} {:.1} {} {} {} {} {}",
+                        row.night,
+                        row.variant,
+                        epoch.reset_s,
+                        number(epoch.torso_s),
+                        number(epoch.left_s),
+                        number(epoch.right_s),
+                        match epoch.reason {
+                            Some("tracker_count") => "トラッカーが3つでない",
+                            Some("votes") => "票が足りない",
+                            Some(_) => "対象外",
+                            None => "-",
+                        },
+                        row.details.changes
+                    )?;
+                }
+            }
+            writeln!(out, "学習記録: 夜 方式 tracker 部位 使用状況 r_p(cm)")?;
+            for row in parts {
+                for tracker in &row.details.trackers {
+                    writeln!(
+                        out,
+                        "{} {} {} {} {} {}",
+                        row.night,
+                        row.variant,
+                        tracker.tracker,
+                        tracker.part.unwrap_or("-"),
+                        match tracker.state {
+                            "used" => "使った",
+                            "rejected" => "確認に通らなかった",
+                            "checking" => "確認中",
+                            _ => "記録なし",
+                        },
+                        distance(tracker.r_p_cm)
+                    )?;
+                }
+            }
         }
         if let Some(cv) = &scenario.cv {
             writeln!(

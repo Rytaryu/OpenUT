@@ -31,6 +31,10 @@ pub(super) struct IntervalDetails {
     ood_us: u64,
     guard_start: u64,
     guard: u64,
+    prior_enabled: bool,
+    part: Option<String>,
+    prior: bool,
+    hip: bool,
 }
 
 impl IntervalDetails {
@@ -61,7 +65,15 @@ impl IntervalDetails {
             ood_us: 0,
             guard_start,
             guard: 0,
+            prior_enabled: false,
+            part: None,
+            prior: false,
+            hip: false,
         }
+    }
+
+    pub(super) fn prior_enabled(&mut self, enabled: bool) {
+        self.prior_enabled = enabled;
     }
 
     pub(super) fn add(
@@ -75,6 +87,25 @@ impl IntervalDetails {
             self.early_hold_max_m = self.early_hold_max_m.max((value.hold - value.truth).norm());
         }
         if self.first {
+            if self.prior_enabled {
+                let parts = estimator.parts_status();
+                self.part = if parts.torso == Some(value.sample.dev) {
+                    Some("torso")
+                } else if parts.left == Some(value.sample.dev) {
+                    Some("left")
+                } else if parts.right == Some(value.sample.dev) {
+                    Some("right")
+                } else {
+                    None
+                }
+                .map(str::to_owned);
+                let mask = estimator
+                    .diagnostics(value.sample.dev)
+                    .and_then(|state| state.ridge_active_mask);
+                self.prior =
+                    mask.is_some_and(|mask| estimator.ridge_uses_prior(value.sample.dev, mask));
+                self.hip = mask.is_some_and(|mask| mask & (1 << 4) != 0);
+            }
             self.reason = output
                 .events
                 .iter()
@@ -232,6 +263,9 @@ impl IntervalDetails {
                 turn_s: self.turn_s,
                 ood_s: self.ood_us as f64 / SECOND as f64,
                 guard: self.guard,
+                part: self.prior_enabled.then(|| self.part.clone()),
+                prior: self.prior_enabled.then_some(self.prior),
+                hip: self.prior_enabled.then_some(self.hip),
             },
         }
     }

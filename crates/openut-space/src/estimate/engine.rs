@@ -264,6 +264,17 @@ impl Estimator {
             .and_then(|t| t.ridge.as_ref())
             .map_or_else(PriorStatus::default, Ridge::prior_status)
     }
+    /// Whether the selected subset's coefficients include the startup prior.
+    pub fn ridge_uses_prior(&self, dev: u32, mask: u8) -> bool {
+        self.trackers
+            .get(&dev)
+            .and_then(|tracker| tracker.ridge.as_ref())
+            .is_some_and(|ridge| ridge.uses_prior(mask))
+    }
+    /// Connected OpenUT devices, independent of temporary reference eligibility.
+    pub fn connected_tracker_count(&self) -> usize {
+        self.connected.len()
+    }
     /// These diagnostics stay separate from the motion recording format.
     pub fn take_prior_events(&mut self) -> Vec<PriorEvent> {
         std::mem::take(&mut self.prior_events)
