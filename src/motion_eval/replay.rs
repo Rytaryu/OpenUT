@@ -1286,7 +1286,14 @@ fn merge_actual(target: &mut ActualTracker, source: ActualTracker) {
 }
 
 pub(super) fn evaluate(options: &Options) -> Result<Report, ReadError> {
-    evaluate_configured(options, None, false, None).map(|(report, _, _, _)| report)
+    evaluate_configured(options, None, false, None).map(|replay| replay.report)
+}
+
+struct ConfiguredReplay {
+    report: Report,
+    intervals: Vec<IntervalSample>,
+    readiness: Vec<ReadySample>,
+    parts: Option<NightParts>,
 }
 
 fn evaluate_configured(
@@ -1294,15 +1301,7 @@ fn evaluate_configured(
     variant: Option<&Variant>,
     together: bool,
     prior: Option<&PriorSnapshot>,
-) -> Result<
-    (
-        Report,
-        Vec<IntervalSample>,
-        Vec<ReadySample>,
-        Option<NightParts>,
-    ),
-    ReadError,
-> {
+) -> Result<ConfiguredReplay, ReadError> {
     let mut report = Report {
         recordings: options.paths.len() as u64,
         overrides: options.overrides.clone(),
@@ -1394,7 +1393,12 @@ fn evaluate_configured(
     intervals.sort_by(|a, b| {
         (&a.tracker, a.length_us, a.start_us).cmp(&(&b.tracker, b.length_us, b.start_us))
     });
-    Ok((report, intervals, readiness, parts))
+    Ok(ConfiguredReplay {
+        report,
+        intervals,
+        readiness,
+        parts,
+    })
 }
 
 pub(super) fn evaluate_variant(
@@ -1408,7 +1412,7 @@ pub(super) fn evaluate_variant(
         let mut one = options.clone();
         one.paths = vec![path.clone()];
         one.overrides = variant.overrides.clone();
-        let (report, intervals, readiness, parts) = evaluate_configured(
+        let replay = evaluate_configured(
             &one,
             Some(variant),
             together,
@@ -1416,10 +1420,10 @@ pub(super) fn evaluate_variant(
         )?;
         nights.push(NightReplay {
             night: index + 1,
-            report,
-            intervals,
-            readiness,
-            parts,
+            report: replay.report,
+            intervals: replay.intervals,
+            readiness: replay.readiness,
+            parts: replay.parts,
         });
     }
     Ok(VariantReplay { nights })
