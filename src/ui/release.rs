@@ -13,6 +13,8 @@ pub(crate) const ISSUE_URL: &str =
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Tone {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Hint,
     Ok,
     Waiting,
     Fault,
@@ -485,6 +487,20 @@ impl ReleaseState {
         }
     }
 
+    pub(crate) fn beta_enabled(&mut self, enabled: bool) {
+        self.preferences.update_beta = enabled;
+        self.available = None;
+    }
+
+    pub(crate) fn beta_waiting(&self, version: &str) -> bool {
+        self.preferences.update_check
+            && !self.preferences.update_beta
+            && self.available.is_none()
+            && self.install_target.is_none()
+            && semver::Version::parse(version)
+                .is_ok_and(|version| version.major >= 1 && !version.pre.is_empty())
+    }
+
     pub(crate) fn begin_install(&mut self, busy: Busy) -> bool {
         let reason = if !self.installed {
             Some(UpdateFailure::NotInstalled)
@@ -584,11 +600,73 @@ pub(crate) enum Action {
     Update,
     CancelUpdate,
     Check(bool),
+    Beta(bool),
+}
+
+pub(crate) fn beta_row_visible(version: &str) -> bool {
+    semver::Version::parse(version).is_ok_and(|version| version.major >= 1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beta_controls_follow_the_running_version_and_wait_only_without_another_update() {
+        for (version, row, hint) in [
+            ("0.9.3", false, false),
+            ("1.0.0", true, false),
+            ("1.1.0", true, false),
+            ("1.1.0-beta.1", true, true),
+            ("invalid", false, false),
+        ] {
+            assert_eq!(beta_row_visible(version), row);
+            for check in [false, true] {
+                for beta in [false, true] {
+                    let mut state = ReleaseState::default();
+                    state.preferences.update_check = check;
+                    state.preferences.update_beta = beta;
+                    assert_eq!(state.beta_waiting(version), hint && check && !beta);
+                    state.available = Some(latest());
+                    assert!(!state.beta_waiting(version));
+                    state.available = None;
+                    state.install_target = Some(latest());
+                    assert!(!state.beta_waiting(version));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_beta_preference_clears_the_notification_and_preserves_each_install_phase() {
+        for check in [false, true] {
+            for phase in [
+                InstallPhase::Idle,
+                InstallPhase::Downloading {
+                    read: 25,
+                    total: 100,
+                },
+                InstallPhase::Preparing,
+                InstallPhase::Restarting,
+            ] {
+                let mut state = ReleaseState::new(true, false, ReleaseSettings::default());
+                state.preferences.update_check = check;
+                state.available = Some(latest());
+                state.install_target = Some(latest());
+                state.install_phase = phase;
+                state.install_worker_active = true;
+                for beta in [true, false] {
+                    state.beta_enabled(beta);
+                    assert_eq!(state.preferences.update_beta, beta);
+                    assert!(state.available.is_none());
+                    assert!(!state.banner());
+                    assert_eq!(state.install_target, Some(latest()));
+                    assert_eq!(state.install_phase, phase);
+                    assert!(state.install_worker_active);
+                }
+            }
+        }
+    }
 
     #[test]
     fn startup_driver_values_are_unknown_until_a_complete_result_arrives() {
@@ -974,6 +1052,90 @@ mod tests {
 #[cfg(test)]
 mod replay_tests {
     use super::*;
+
+    #[test]
+    fn beta_switch_replay_discards_previous_results_without_interrupting_downloads() {
+        use openut::update::{CheckSchedule, select_release};
+        let mut state = ReleaseState::new(true, false, ReleaseSettings::default());
+        state.installed = true;
+        let mut schedule = CheckSchedule::new(true, Duration::ZERO);
+        let response = br#"[{"draft":false,"prerelease":false,"tag_name":"v1.0.1"},{"draft":false,"prerelease":true,"tag_name":"v1.1.0-beta.1"}]"#;
+        let view = |notice: &openut::update::ReleaseNotice| AvailableRelease {
+            version: notice.version.clone(),
+            page_url: notice.page_url.clone(),
+            notes: None,
+            installable: true,
+        };
+        let mut previous_check = None;
+        let mut previous_at = Duration::ZERO;
+        for line in include_str!("../../tests/fixtures/release/beta-flow.csv")
+            .lines()
+            .skip(1)
+        {
+            let (at, event) = line.split_once(',').unwrap();
+            let now = Duration::from_millis(at.parse().unwrap());
+            assert!(now >= previous_at);
+            previous_at = now;
+            match event {
+                "check-before-switch" => previous_check = schedule.tick(now),
+                "beta-on" | "beta-off" | "beta-on-while-disabled" => {
+                    state.beta_enabled(event != "beta-off");
+                    schedule.reselect(now);
+                    assert!(!state.banner());
+                    assert!(state.available.is_none());
+                    if event != "beta-on" {
+                        assert_eq!(
+                            state.install_target.as_ref().unwrap().version,
+                            "1.1.0-beta.1"
+                        );
+                        assert_eq!(
+                            state.install_phase,
+                            InstallPhase::Downloading {
+                                read: 25,
+                                total: 100
+                            }
+                        );
+                        assert!(state.install_worker_active);
+                    }
+                }
+                "old-result" => assert!(!schedule.complete(
+                    previous_check.unwrap(),
+                    select_release("1.0.0", false, response)
+                )),
+                "check-beta" | "check-stable" => {
+                    let ticket = schedule.tick(now).unwrap();
+                    assert!(schedule.tick(now).is_none());
+                    assert!(schedule.complete(
+                        ticket,
+                        select_release("1.0.0", state.preferences.update_beta, response)
+                    ));
+                    state.checked(schedule.notice().map(view));
+                    assert_eq!(
+                        state.available.as_ref().unwrap().version,
+                        if event == "check-beta" {
+                            "1.1.0-beta.1"
+                        } else {
+                            "1.0.1"
+                        }
+                    );
+                }
+                "begin-update" => assert!(state.begin_install(Busy::default())),
+                "download-progress" => {
+                    state.install_phase = InstallPhase::Downloading {
+                        read: 25,
+                        total: 100,
+                    }
+                }
+                "disable-check" => {
+                    state.check_enabled(false);
+                    schedule.set_enabled(false, now);
+                    assert!(!state.preferences.update_beta);
+                }
+                "no-disabled-check" => assert!(schedule.tick(now).is_none()),
+                _ => panic!("unknown synthetic beta event"),
+            }
+        }
+    }
 
     #[test]
     fn recorded_desktop_events_preserve_prompts_and_cancelled_worker_order() {

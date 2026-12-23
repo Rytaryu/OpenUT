@@ -24,6 +24,10 @@ pub fn current() -> BuildInfo<'static> {
 }
 
 impl BuildInfo<'_> {
+    pub fn channel(self) -> crate::experiment::Channel {
+        crate::experiment::channel(self.version, self.kind)
+    }
+
     pub fn version_output(self) -> String {
         self.version_output_for_catalog(COMMANDS)
     }
@@ -89,6 +93,25 @@ mod tests {
     use super::*;
 
     const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
+
+    #[test]
+    fn running_channel_does_not_change_identity_output() {
+        for kind in [BuildKind::Development, BuildKind::Release] {
+            for version in ["0.2.0", "1.0.0", "1.1.0-beta.1"] {
+                let info = BuildInfo {
+                    version,
+                    kind,
+                    commit: "1234567",
+                };
+                assert_eq!(info.channel(), crate::experiment::channel(version, kind));
+                assert_eq!(info.version_output().lines().count(), 4);
+                assert_eq!(
+                    info.startup_line(),
+                    format!("OpenUT {version}　コミット 1234567　種類 {}", kind.label())
+                );
+            }
+        }
+    }
 
     #[test]
     fn release_tags_must_match_the_unmodified_package_version() {

@@ -22,7 +22,129 @@ pub(super) fn installable(version: &str) -> Value {
 }
 
 fn select(current: &str, entries: Vec<Value>) -> Option<ReleaseNotice> {
-    select_release(current, &serde_json::to_vec(&entries).unwrap()).unwrap()
+    select_release(current, false, &serde_json::to_vec(&entries).unwrap()).unwrap()
+}
+
+#[test]
+fn beta_preference_matches_every_design_15_3_example_in_both_positions() {
+    for (current, versions, off, on) in [
+        ("1.0.0", vec!["1.0.1"], Some("1.0.1"), Some("1.0.1")),
+        (
+            "1.0.0",
+            vec!["1.0.1", "1.1.0-beta.1"],
+            Some("1.0.1"),
+            Some("1.1.0-beta.1"),
+        ),
+        ("1.0.0", vec!["1.1.0-beta.1"], None, Some("1.1.0-beta.1")),
+        (
+            "1.1.0-beta.1",
+            vec!["1.1.0-beta.2"],
+            None,
+            Some("1.1.0-beta.2"),
+        ),
+        (
+            "1.1.0-beta.2",
+            vec!["1.1.0-beta.10"],
+            None,
+            Some("1.1.0-beta.10"),
+        ),
+        ("1.1.0-beta.2", vec!["1.0.1"], None, None),
+        ("1.1.0-beta.2", vec!["1.1.0"], Some("1.1.0"), Some("1.1.0")),
+        (
+            "1.1.0-beta.3",
+            vec!["1.1.0", "1.2.0-beta.1"],
+            Some("1.1.0"),
+            Some("1.2.0-beta.1"),
+        ),
+        ("1.1.0", vec!["1.1.0-beta.3"], None, None),
+        ("1.1.0", vec!["1.1.0"], None, None),
+        ("2.0.0-beta.1", vec!["1.9.0"], None, None),
+        ("0.1.0", vec!["0.1.1"], Some("0.1.1"), Some("0.1.1")),
+        ("0.1.1", vec!["0.2.0"], Some("0.2.0"), Some("0.2.0")),
+        ("0.1.0", vec!["0.1.0"], None, None),
+        ("0.1.1", vec!["0.1.0"], None, None),
+        ("0.9.3", vec!["1.0.0"], Some("1.0.0"), Some("1.0.0")),
+        (
+            "0.9.3",
+            vec!["1.0.0", "1.1.0-beta.1"],
+            Some("1.0.0"),
+            Some("1.1.0-beta.1"),
+        ),
+        (
+            "0.1.0-beta.1",
+            vec!["0.1.0-beta.2"],
+            Some("0.1.0-beta.2"),
+            Some("0.1.0-beta.2"),
+        ),
+        (
+            "0.1.0-beta.2",
+            vec!["0.1.0-beta.10"],
+            Some("0.1.0-beta.10"),
+            Some("0.1.0-beta.10"),
+        ),
+        ("0.1.0-beta.1", vec!["0.1.0"], Some("0.1.0"), Some("0.1.0")),
+    ] {
+        let bytes = serde_json::to_vec(
+            &versions
+                .iter()
+                .map(|version| release(version))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        for (beta, expected) in [(false, off), (true, on)] {
+            assert_eq!(
+                select_release(current, beta, &bytes)
+                    .unwrap()
+                    .as_ref()
+                    .map(|notice| notice.version.as_str()),
+                expected,
+                "{current}, beta={beta}, candidates={versions:?}"
+            );
+        }
+    }
+    let mut flagged = release("1.1.0");
+    flagged["prerelease"] = json!(true);
+    let bytes = serde_json::to_vec(&vec![flagged]).unwrap();
+    assert!(select_release("1.0.0", false, &bytes).unwrap().is_none());
+    assert_eq!(
+        select_release("1.0.0", true, &bytes)
+            .unwrap()
+            .unwrap()
+            .version,
+        "1.1.0"
+    );
+    // Neither a false GitHub flag on 0.x nor a true opt-in makes a draft eligible.
+    let mut zero = release("0.9.9");
+    zero["prerelease"] = json!(false);
+    let mut draft = release("9.0.0");
+    draft["draft"] = json!(true);
+    let bytes = serde_json::to_vec(&vec![zero, draft]).unwrap();
+    assert!(select_release("1.0.0", true, &bytes).unwrap().is_none());
+}
+
+#[test]
+fn candidate_preference_changes_drop_old_results_and_schedule_only_one_enabled_check() {
+    for enabled in [false, true] {
+        let mut schedule = CheckSchedule::new(enabled, Duration::ZERO);
+        let first = schedule.tick(Duration::ZERO);
+        let notice = select("0.1.0", vec![release("0.2.0")]).unwrap();
+        if let Some(ticket) = first {
+            assert!(schedule.complete(ticket, Ok(Some(notice.clone()))));
+        }
+        let old = schedule.tick(CHECK_INTERVAL);
+        schedule.reselect(CHECK_INTERVAL + Duration::from_secs(1));
+        assert!(schedule.notice().is_none());
+        if let Some(ticket) = old {
+            assert!(!schedule.complete(ticket, Ok(Some(notice))));
+        }
+        let next = schedule.tick(CHECK_INTERVAL + Duration::from_secs(1));
+        assert_eq!(next.is_some(), enabled);
+        assert!(
+            schedule
+                .tick(CHECK_INTERVAL + Duration::from_secs(1))
+                .is_none()
+        );
+    }
 }
 
 #[test]
@@ -50,8 +172,8 @@ fn design_semver_examples_use_precedence_and_current_release_channel() {
         ("1.2.3", "2.0.0", true),
         ("1.0.0", "1.1.0-beta.1", false),
         ("1.0.0", "2.0.0-rc.1", false),
-        // A suffixed build keeps following pre-releases after 1.0.0.
-        ("2.0.0-rc.1", "2.0.0-rc.2", true),
+        // Suffixed 1.x and later builds require opt-in for another beta.
+        ("2.0.0-rc.1", "2.0.0-rc.2", false),
         ("2.0.0-rc.1", "2.0.0", true),
     ] {
         assert_eq!(
@@ -69,7 +191,7 @@ fn design_semver_examples_use_precedence_and_current_release_channel() {
             .version,
         "1.0.1"
     );
-    assert_eq!(select("0.9.0", vec![flagged]).unwrap().version, "1.1.0");
+    assert!(select("0.9.0", vec![flagged]).is_none());
     let mut unflagged = release("0.1.1");
     unflagged["prerelease"] = json!(false);
     assert_eq!(select("0.1.0", vec![unflagged]).unwrap().version, "0.1.1");
@@ -103,9 +225,9 @@ fn malformed_entries_are_ignored_without_losing_valid_releases() {
     );
     assert!(select("0.1.0", vec![]).is_none());
     assert!(select("1.0.0", vec![release("1.1.0-beta.1")]).is_none());
-    assert!(select_release("0.1.0", b"not JSON").is_err());
-    assert!(select_release("0.1.0", b"{}").is_err());
-    assert!(select_release("0.1.0", &vec![b' '; RESPONSE_LIMIT + 1]).is_err());
+    assert!(select_release("0.1.0", false, b"not JSON").is_err());
+    assert!(select_release("0.1.0", false, b"{}").is_err());
+    assert!(select_release("0.1.0", false, &vec![b' '; RESPONSE_LIMIT + 1]).is_err());
 }
 
 #[test]
@@ -206,6 +328,18 @@ fn disabled_check_has_no_transport_call_and_request_contains_only_public_constan
             self.calls += 1;
             assert_eq!(request, check_request());
             assert_eq!(request.url, RELEASES_URL);
+            assert_eq!(
+                request.url,
+                "https://api.github.com/repos/Rytaryu/OpenUT/releases?per_page=20"
+            );
+            assert_eq!(
+                request.headers,
+                [
+                    ("Accept", "application/vnd.github+json"),
+                    ("X-GitHub-Api-Version", "2022-11-28"),
+                    ("User-Agent", "OpenUT")
+                ]
+            );
             assert_eq!(request.headers.len(), 3);
             assert_eq!(request.headers[2], ("User-Agent", "OpenUT"));
             Ok(Response {
@@ -215,10 +349,11 @@ fn disabled_check_has_no_transport_call_and_request_contains_only_public_constan
         }
     }
     let mut fake = Fake { calls: 0 };
-    assert_eq!(check_with(false, "0.1.0", &mut fake), Ok(None));
+    assert_eq!(check_with(false, "0.1.0", false, &mut fake), Ok(None));
+    assert_eq!(check_with(false, "1.0.0", true, &mut fake), Ok(None));
     assert_eq!(fake.calls, 0);
     assert_eq!(
-        check_with(true, "0.1.0", &mut fake),
+        check_with(true, "0.1.0", false, &mut fake),
         Err(CheckFailure::Http(429))
     );
     assert_eq!(fake.calls, 1);
