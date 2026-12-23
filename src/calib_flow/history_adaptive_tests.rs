@@ -368,3 +368,94 @@ fn map_change_preserves_custom_and_zero_configured_default_widths_in_the_trace()
         }
     }
 }
+
+#[test]
+fn recorded_map_cues_survive_both_replay_apis_without_changing_fits_or_observer_inputs() {
+    let input = source();
+    let baseline = replay_attempt(&input, input.config.clone()).unwrap();
+    let expected = baseline.trace.diagnostics.as_ref().unwrap();
+    let fit = expected.fit.as_ref().unwrap();
+    assert!(fit.scale_prior_source.is_none());
+    assert!(fit.scale_history_update.is_none());
+    let (_, baseline_motion) =
+        replay_attempt_with_motion(&baseline.trace, baseline.trace.config.clone()).unwrap();
+    for check in [
+        ScaleHistoryMapCheck {
+            changed: true,
+            reason: Some(ScaleHistoryMapReason::AxisMap),
+            hand_distance_m: None,
+        },
+        ScaleHistoryMapCheck {
+            changed: true,
+            reason: Some(ScaleHistoryMapReason::Distance),
+            hand_distance_m: Some(0.5),
+        },
+        ScaleHistoryMapCheck {
+            changed: false,
+            reason: None,
+            hand_distance_m: Some(0.01),
+        },
+    ] {
+        let mut trace = baseline.trace.clone();
+        trace
+            .diagnostics
+            .as_mut()
+            .unwrap()
+            .fit
+            .as_mut()
+            .unwrap()
+            .scale_history_map_check = Some(check);
+        let direct = replay_attempt(&trace, trace.config.clone()).unwrap();
+        let (with_motion, motion) =
+            replay_attempt_with_motion(&trace, trace.config.clone()).unwrap();
+        assert_eq!(direct.trace.diagnostics, trace.diagnostics);
+        assert_eq!(with_motion.trace.diagnostics, trace.diagnostics);
+        assert_eq!(motion, baseline_motion);
+        assert_eq!(direct.trace.events, baseline.trace.events);
+        assert_eq!(direct.trace.config, baseline.trace.config);
+        let mut observed = 0;
+        let result = replay_attempt_observed(&trace, trace.config.clone(), |_, _, diagnostic| {
+            observed += 1;
+            assert!(diagnostic.scale_history_map_check.is_none());
+            assert!(diagnostic.scale_prior_source.is_none());
+            assert!(diagnostic.scale_history_update.is_none());
+        })
+        .unwrap();
+        assert!(observed > 0);
+        assert_eq!(result.trace.diagnostics, trace.diagnostics);
+    }
+}
+
+#[test]
+fn replay_config_overrides_do_not_relabel_a_new_fit_with_the_recorded_map_cue() {
+    let input = source();
+    let mut trace = replay_attempt(&input, input.config.clone()).unwrap().trace;
+    trace
+        .diagnostics
+        .as_mut()
+        .unwrap()
+        .fit
+        .as_mut()
+        .unwrap()
+        .scale_history_map_check = Some(ScaleHistoryMapCheck {
+        changed: true,
+        reason: Some(ScaleHistoryMapReason::Distance),
+        hand_distance_m: Some(0.5),
+    });
+    let mut config = trace.config.clone();
+    config.fit.scale_prior_center = 1.02;
+    for config in [config, {
+        let mut config = trace.config.clone();
+        config.fit.theta_orientation_weight += 0.01;
+        config
+    }] {
+        let direct = replay_attempt(&trace, config.clone()).unwrap();
+        let (with_motion, _) = replay_attempt_with_motion(&trace, config).unwrap();
+        for result in [direct, with_motion] {
+            let diagnostic = result.trace.diagnostics.unwrap().fit.unwrap();
+            assert!(diagnostic.scale_history_map_check.is_none());
+            assert!(diagnostic.scale_prior_source.is_none());
+            assert!(diagnostic.scale_history_update.is_none());
+        }
+    }
+}

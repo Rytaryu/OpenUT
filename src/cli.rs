@@ -812,7 +812,6 @@ fn replay_file(
             if let Some(recorded) = trace.diagnostics.as_ref().and_then(|d| d.fit.as_ref()) {
                 fit.scale_prior_source = recorded.scale_prior_source;
                 fit.scale_history_count = recorded.scale_history_count;
-                fit.scale_history_map_check = recorded.scale_history_map_check;
             }
         } else {
             fit.scale_prior_source = Some(openut_space::calib::ScalePriorSource::Disabled);
@@ -1819,10 +1818,28 @@ mod command_tests {
             &mut out,
         )
         .unwrap();
+        let output = String::from_utf8(out).unwrap();
         assert!(
-            String::from_utf8(out).unwrap().contains(
+            output.contains(
                 "scale_prior center 1.040000 sd 0.030000 source disabled history_count 0\n"
             )
+        );
+        assert!(!output.contains("scale_history_map_check"));
+        let mut out = Vec::new();
+        run_calib_replay(
+            [
+                path.clone().into_os_string(),
+                OsString::from("--theta-orientation-weight"),
+                OsString::from("3.01"),
+            ]
+            .into_iter(),
+            &mut out,
+        )
+        .unwrap();
+        assert!(
+            !String::from_utf8(out)
+                .unwrap()
+                .contains("scale_history_map_check")
         );
         for (option, value) in [("--scale-method", "joint"), ("--fix-scale", "true")] {
             let mut out = Vec::new();
@@ -1839,6 +1856,7 @@ mod command_tests {
             let output = String::from_utf8(out).unwrap();
             assert!(output.contains("source disabled history_count 0\n"));
             assert!(!output.contains("source history history_count"));
+            assert!(!output.contains("scale_history_map_check"));
         }
         fs::remove_dir_all(directory).unwrap();
     }

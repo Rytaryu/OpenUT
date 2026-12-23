@@ -1907,6 +1907,7 @@ fn replay_attempt_observed(
     config: CalibrationFlowConfig,
     mut observe: impl FnMut(&FigureEightCollector, &FigureEightConfig, &FigureEightDiagnostics),
 ) -> Option<CalibrationAttempt> {
+    let recorded_config = config == trace.config;
     const REPLAY_ORIGIN: Pose = Pose {
         position: Vec3::ZERO,
         rotation: Quat::IDENTITY,
@@ -1991,6 +1992,14 @@ fn replay_attempt_observed(
     if let (Some(recorded), Some(replayed)) = (&trace.diagnostics, &mut attempt.trace.diagnostics) {
         // Disk writes are external events; pose replay cannot reproduce their count.
         replayed.save_retries = recorded.save_retries;
+        if recorded_config
+            && let (Some(recorded), Some(replayed)) = (&recorded.fit, &mut replayed.fit)
+        {
+            // The previous calibration is not in a trace. Retain its recorded
+            // map comparison as provenance, without recomputing it or changing
+            // the observer's numerical inputs. Overrides describe another fit.
+            replayed.scale_history_map_check = recorded.scale_history_map_check;
+        }
     }
     Some(attempt)
 }
