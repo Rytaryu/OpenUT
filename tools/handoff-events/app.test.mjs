@@ -37,6 +37,7 @@ async function harness(overrides = {}) {
     status: 200,
     statusFor: null,
     hold: null,
+    challengeBarrier: null,
     echo: true,
     alarms: [],
   };
@@ -49,6 +50,7 @@ async function harness(overrides = {}) {
     const parsed = JSON.parse(body);
     const status = state.statusFor?.(req.url, parsed) ?? state.status;
     if (parsed.type === 'verification') {
+      if (state.challengeBarrier) await state.challengeBarrier();
       return Response.json({ challenge: state.echo ? parsed.challenge : 'wrong' }, { status });
     }
     if (state.hold) await state.hold;
@@ -137,13 +139,27 @@ async function harness(overrides = {}) {
     });
     return release;
   };
+  // Holds challenge replies until count callbacks have reached verification.
+  const holdChallenges = (count) => {
+    let release;
+    const ready = new Promise((r) => {
+      release = r;
+    });
+    state.challengeBarrier = () => {
+      if (--count === 0) {
+        state.challengeBarrier = null;
+        release();
+      }
+      return ready;
+    };
+  };
   // Lets the pending promises (and Web Crypto) run until cond() holds, for up to 10 s.
   const until = async (cond) => {
     const end = Date.now() + 10_000;
     while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 2));
     assert.ok(cond(), 'the condition was not reached');
   };
-  return { app, store, state, token, rpc, open, subscribe, subscribeClosed, notify, report, events, hold, until, config, restart };
+  return { app, store, state, token, rpc, open, subscribe, subscribeClosed, notify, report, events, hold, holdChallenges, until, config, restart };
 }
 
 test('canonical JSON sorts keys', () => {
@@ -462,6 +478,7 @@ test('a role has one subscription; a new one replaces it, and gets what waits', 
   assert.equal((await h.open('review')).status, 200);
   h.state.calls.length = 0;
   h.state.bodies.length = 0;
+  h.holdChallenges(2);
   const both = await Promise.all([h.subscribeClosed('review', at(`${CALLBACK}x`)), h.subscribeClosed('review', at(`${CALLBACK}y`))]);
   assert.equal(h.state.calls.length, 2, 'both were open when they came in');
   assert.equal(both.filter((r) => r.result).length, 1);
