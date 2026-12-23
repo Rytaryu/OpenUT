@@ -9,3 +9,6 @@ crates/openut-driver/LICENSE-openvr -text
 
 # Preserve the byte-exact worker recordings on Windows checkouts too.
 src/run/recording/worker/fixtures/*.txt -text
+
+# Keep captured CLI output bytes unchanged on every checkout.
+tests/fixtures/motion-eval-legacy/*.expected -text
