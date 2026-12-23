@@ -216,6 +216,12 @@ impl From<openut_space::estimate::Event> for Est {
                     Reason::NotReady => "not_ready",
                     Reason::Still => "still",
                     Reason::Ood => "ood",
+                    Reason::Far => "far",
+                    Reason::Residual => "residual",
+                    Reason::Agreed => "agreed",
+                    Reason::Timeout => "timeout",
+                    Reason::Runaway => "runaway",
+                    Reason::Guarded => "guarded",
                 }
                 .to_owned()
             }),

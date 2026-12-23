@@ -120,8 +120,10 @@ impl Session {
             }
         }
         if self.project {
-            self.display
-                .update_estimation(self.pipeline.estimating_slots());
+            self.display.update_estimation(
+                self.pipeline.estimating_slots(),
+                self.pipeline.runaway_slots(),
+            );
         }
     }
 
@@ -160,7 +162,9 @@ impl Session {
             self.display
                 .lines()
                 .iter()
-                .any(|line| { line.contains("9002") && line.ends_with(status) })
+                .any(|line| { line.contains("9002") && line.ends_with(status) }),
+            "expected {status}, got {:?}",
+            self.display.lines()
         );
     }
 }
@@ -432,7 +436,7 @@ fn missing_reference_state_three_and_live_switches_never_claim_a_frozen_position
 }
 
 #[test]
-fn real_runaway_phase_with_raw_state_two_stays_connected() {
+fn raw_state_two_runaway_is_waiting_without_starting_the_loss_clock_and_recovers_immediately() {
     let mut session = Session::new(EstimateMode::Estimate, true, true);
     session.train();
     let (base, head) = body(299.9);
@@ -443,15 +447,175 @@ fn real_runaway_phase_with_raw_state_two_stays_connected() {
             ..base
         };
         session.frame(LOSS_US + i * 10_000, 2, tracker, head);
-        session.assert_status(false, "接続済み");
         detected |= session
             .pipeline
             .take_estimate_events()
             .iter()
             .any(|event| event.event == "runaway");
+        if detected {
+            session.assert_status(true, "位置を推定中");
+            assert_eq!(session.client().state, Some(UserState::Waiting));
+            assert_eq!(session.display.model().overall, Overall::Waiting);
+            assert_eq!(session.pipeline.estimating_slots().collect::<Vec<_>>(), [1]);
+            assert_eq!(session.pipeline.runaway_slots().collect::<Vec<_>>(), [1]);
+        } else {
+            session.assert_status(false, "接続済み");
+        }
     }
     assert!(detected, "synthetic drift must actually exercise runaway");
     assert!(session.pipeline.estimate_counts().unwrap().runaways > 0);
+    let far = Pose {
+        position: base.position + Vec3::new(3.0, 0.0, 0.0),
+        ..base
+    };
+    session.reference(LOSS_US + 1_510_000, head, false);
+    session.report(&pose_report(LOSS_US + 1_510_000, 2, far));
+    session.assert_status(false, "同期中");
+    assert_eq!(session.pipeline.runaway_slots().collect::<Vec<_>>(), [1]);
+    assert_eq!(session.client().state, Some(UserState::Waiting));
+    session.frame(LOSS_US + 1_520_000, 2, far, head);
+    session.assert_status(true, "位置を推定中");
+    for i in 1..=650 {
+        session.frame(LOSS_US + 1_500_000 + i * 100_000, 2, far, head);
+    }
+    session.assert_status(true, "位置を推定中");
+    assert_eq!(session.client().tracking_loss_ms, None);
+    assert_eq!(
+        session
+            .display
+            .model()
+            .devices
+            .iter()
+            .filter(|row| row.state == Some(UserState::Ok))
+            .count(),
+        1,
+        "only the unaffected host counts as tracking"
+    );
+    assert_eq!(
+        session
+            .display
+            .calibration_rows(&session.input.pairing_view())
+            .iter()
+            .find(|row| row.slot == Some(1))
+            .unwrap()
+            .state,
+        Some(UserState::Waiting)
+    );
+
+    session.pipeline.take_estimate_events();
+    let mut recovered = false;
+    for i in 1..=20 {
+        session.frame(LOSS_US + 66_520_000 + i * 100_000, 2, base, head);
+        if session
+            .pipeline
+            .take_estimate_events()
+            .iter()
+            .any(|event| event.event == "recover" && event.reason.as_deref() == Some("timeout"))
+        {
+            recovered = true;
+            session.assert_status(false, "接続済み");
+            assert_eq!(session.client().state, Some(UserState::Ok));
+            assert!(session.pipeline.runaway_slots().next().is_none());
+            break;
+        }
+    }
+    assert!(recovered, "the row must recover on the first recovery pose");
+    assert_eq!(
+        session.pipeline.estimate_counts().unwrap().runaway_timeout,
+        1
+    );
+}
+
+#[test]
+fn a_runaway_without_a_model_is_syncing_until_the_next_pose_after_switching_off() {
+    let mut session = Session::new(EstimateMode::Estimate, true, true);
+    let (base, head) = body(0.0);
+    session.frame(START_US, 2, base, head);
+    let far = Pose {
+        position: base.position + Vec3::new(3.0, 0.0, 0.0),
+        ..base
+    };
+    session.frame(START_US + 100_000, 2, far, head);
+    session.assert_status(false, "同期中");
+    assert_eq!(session.client().state, Some(UserState::Waiting));
+    assert_eq!(session.display.model().overall, Overall::Waiting);
+    assert!(session.pipeline.estimating_slots().next().is_none());
+    assert_eq!(session.pipeline.runaway_slots().collect::<Vec<_>>(), [1]);
+    assert_eq!(session.client().tracking_loss_ms, None);
+    assert_eq!(session.pipeline.estimate_counts().unwrap().runaway_loss, 0);
+    assert!(session.pipeline.take_estimate_events().iter().any(|event| {
+        event.event == "hold" && matches!(event.reason.as_deref(), Some("no_model" | "not_ready"))
+    }));
+
+    assert!(
+        session
+            .pipeline
+            .set_estimate_mode(EstimateMode::Hold, START_US + 100_001)
+    );
+    session.frame(START_US + 110_000, 2, far, head);
+    session.assert_status(false, "接続済み");
+    assert_eq!(session.client().state, Some(UserState::Ok));
+    assert!(session.pipeline.runaway_slots().next().is_none());
+    assert_eq!(session.pipeline.estimate_counts(), None);
+    assert_eq!(
+        session.last.unwrap().position,
+        [
+            far.position.x as f32,
+            far.position.y as f32,
+            far.position.z as f32
+        ]
+    );
+}
+
+#[test]
+fn estimating_and_holding_runaways_count_one_loss_end_without_counting_old_or_invalid_poses() {
+    for trained in [false, true] {
+        let mut session = Session::new(EstimateMode::Estimate, true, true);
+        let at = if trained { LOSS_US } else { START_US };
+        if trained {
+            session.train();
+        }
+        let (base, head) = body(if trained { 299.9 } else { 0.0 });
+        session.frame(at, 2, base, head);
+        let far = Pose {
+            position: base.position + Vec3::new(3.0, 0.0, 0.0),
+            ..base
+        };
+        session.frame(at + 100_000, 2, far, head);
+        assert_eq!(session.pipeline.runaway_slots().collect::<Vec<_>>(), [1]);
+        assert_eq!(
+            session.pipeline.estimating_slots().next().is_some(),
+            trained
+        );
+        assert_eq!(session.pipeline.estimate_counts().unwrap().runaway_loss, 0);
+        session.pipeline.take_estimate_events();
+
+        // These raw state-4 reports must not end the stop: one is older than
+        // the detection, and one cannot supply a finite observed rotation.
+        session.frame(at + 90_000, 4, far, head);
+        assert_eq!(session.pipeline.estimate_counts().unwrap().runaway_loss, 0);
+        let mut invalid = pose_report(at + 110_000, 4, far);
+        invalid.bytes[26..28].copy_from_slice(&0x7e00_u16.to_le_bytes());
+        session.report(&invalid);
+        assert_eq!(session.pipeline.estimate_counts().unwrap().runaway_loss, 0);
+        assert_eq!(session.pipeline.runaway_slots().collect::<Vec<_>>(), [1]);
+        session.pipeline.take_estimate_events();
+
+        for step in 0..=1 {
+            session.frame(at + 120_000 + step * 10_000, 4, far, head);
+            assert!(session.pipeline.runaway_slots().next().is_none());
+            assert_eq!(session.pipeline.estimate_counts().unwrap().runaway_loss, 1);
+            let starts = session
+                .pipeline
+                .take_estimate_events()
+                .into_iter()
+                .filter(|event| {
+                    event.event == "start" && event.reason.as_deref() == Some("runaway")
+                })
+                .count();
+            assert_eq!(starts, usize::from(trained && step == 0));
+        }
+    }
 }
 
 fn saved_reports() -> Vec<u8> {
@@ -555,7 +719,7 @@ fn startup_hold_projection_is_inert_and_unknown_slots_and_reversed_time_are_safe
         assert_eq!(projected.display.model(), baseline.display.model());
         assert_eq!(projected.display.lines(), baseline.display.lines());
         assert!(projected.pipeline.estimating_slots().next().is_none());
-        projected.display.update_estimation([u8::MAX]);
+        projected.display.update_estimation([u8::MAX], []);
         assert_eq!(projected.display.model(), baseline.display.model());
     }
     assert_eq!(*projected.sink.0.borrow(), *baseline.sink.0.borrow());

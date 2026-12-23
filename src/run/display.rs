@@ -48,6 +48,7 @@ pub(super) struct TrackingDisplay {
     recorded_slots: Option<bool>,
     identify_stalled: [bool; Slot::COUNT],
     position_estimated: [bool; Slot::COUNT],
+    runaway: [bool; Slot::COUNT],
     #[cfg(test)]
     estimation_probe: Option<Box<dyn FnMut()>>,
     tracking_losses: BTreeMap<TrackerKey, TrackingLoss>,
@@ -69,6 +70,7 @@ impl TrackingDisplay {
             recorded_slots: None,
             identify_stalled: [false; Slot::COUNT],
             position_estimated: [false; Slot::COUNT],
+            runaway: [false; Slot::COUNT],
             #[cfg(test)]
             estimation_probe: None,
             tracking_losses: BTreeMap::new(),
@@ -87,7 +89,11 @@ impl TrackingDisplay {
     }
 
     /// Copy bounded runtime facts without changing the engine or its notices.
-    pub(super) fn update_estimation(&mut self, slots: impl IntoIterator<Item = u8>) {
+    pub(super) fn update_estimation(
+        &mut self,
+        slots: impl IntoIterator<Item = u8>,
+        runaway_slots: impl IntoIterator<Item = u8>,
+    ) {
         #[cfg(test)]
         if let Some(probe) = &mut self.estimation_probe {
             probe();
@@ -95,6 +101,10 @@ impl TrackingDisplay {
         self.position_estimated.fill(false);
         for slot in slots.into_iter().filter_map(Slot::new) {
             self.position_estimated[slot.index()] = true;
+        }
+        self.runaway.fill(false);
+        for slot in runaway_slots.into_iter().filter_map(Slot::new) {
+            self.runaway[slot.index()] = true;
         }
     }
 
@@ -355,17 +365,22 @@ impl TrackingDisplay {
                     .client_wifi_failures
                     .push(client_wifi_label(snapshot, tracker));
             }
-            let estimating = source
+            let slot = source
                 .key
                 .and_then(|key| u8::try_from(key.0).ok())
-                .and_then(Slot::new)
-                .is_some_and(|slot| self.position_estimated[slot.index()]);
-            row.position_estimated = position_estimated(estimating, row);
+                .and_then(Slot::new);
+            row.update_estimation(
+                slot.is_some_and(|slot| self.position_estimated[slot.index()]),
+                slot.is_some_and(|slot| self.runaway[slot.index()]),
+            );
         }
         if !model.client_wifi_failures.is_empty() {
             model.overall = display::Overall::Fault;
         } else if model.overall != display::Overall::Fault
-            && model.devices.iter().any(|row| row.identify_stalled)
+            && model
+                .devices
+                .iter()
+                .any(|row| row.identify_stalled || row.state == Some(UserState::Waiting))
         {
             model.overall = display::Overall::Waiting;
         }
@@ -489,15 +504,6 @@ fn ordered_devices(snapshot: &Snapshot) -> Vec<&openut_core::state::DeviceView> 
     let mut devices: Vec<_> = snapshot.devices.iter().collect();
     devices.sort_by_key(|device| (device.serial.is_none(), device.serial.as_ref(), device.key));
     devices
-}
-
-/// The estimator supplies true only in estimate mode and Phase::Estimating.
-fn position_estimated(estimating: bool, row: &DeviceRow) -> bool {
-    estimating
-        && row.connection != Connection::Disconnected
-        && row.state == Some(UserState::Waiting)
-        && !row.standby
-        && !row.identify_stalled
 }
 
 pub(in crate::run) fn pairing_row_visible(row: &DeviceRow, pairing: &PairingView) -> bool {
@@ -674,7 +680,7 @@ mod tests {
         start_host(&mut display, HOST_SERIAL);
         apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
         assert!(!client_row(&display).position_estimated);
-        display.update_estimation([u8::MAX, 5, CLIENT.0 as u8]);
+        display.update_estimation([u8::MAX, 5, CLIENT.0 as u8], []);
         assert!(client_row(&display).position_estimated);
         assert!(
             !display
@@ -685,7 +691,7 @@ mod tests {
                 .unwrap()
                 .position_estimated
         );
-        display.update_estimation([]);
+        display.update_estimation([], []);
         assert!(!client_row(&display).position_estimated);
     }
 
@@ -718,7 +724,7 @@ mod tests {
                 status: PoseStatus::Lost,
             }],
         );
-        display.update_estimation([CLIENT.0 as u8]);
+        display.update_estimation([CLIENT.0 as u8], []);
         for (at, hint) in [
             (60_009, None),
             (60_010, Some(60_000)),
@@ -771,7 +777,7 @@ mod tests {
                 status: PoseStatus::Lost,
             }],
         );
-        display.update_estimation([CLIENT.0 as u8]);
+        display.update_estimation([CLIENT.0 as u8], []);
         assert!(client_row(&display).position_estimated);
         display.apply(1_011, []);
         assert_eq!(client_row(&display).state, Some(UserState::Fault));

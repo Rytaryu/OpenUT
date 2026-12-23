@@ -10,6 +10,44 @@ const S2: &str = "00XX0000A0002";
 const S3: &str = "00XX0000A0003";
 const S4: &str = "00XX0000B0001";
 
+#[test]
+fn runtime_runaway_projection_preserves_higher_priority_states_and_the_watcher_model() {
+    let source = device(1, Some(S1), Phase::Tracking);
+    let original = view(
+        &snapshot(vec![source]),
+        &[],
+        WatchHealth::Ok,
+        HubLive::Running,
+        false,
+    );
+    assert_eq!(original.devices[0].state, Some(UserState::Ok));
+    assert!(!original.devices[0].position_estimated);
+    for estimating in [false, true] {
+        let mut row = original.devices[0].clone();
+        row.update_estimation(estimating, true);
+        assert_eq!(row.state, Some(UserState::Waiting));
+        assert_eq!(row.position_estimated, estimating);
+        assert_eq!(row.tracking_loss_ms, None);
+    }
+    for kind in 0..4 {
+        let mut row = original.devices[0].clone();
+        match kind {
+            0 => row.state = Some(UserState::Fault),
+            1 => row.standby = true,
+            2 => row.identify_stalled = true,
+            _ => {
+                row.connection = Connection::Disconnected;
+                row.state = None;
+            }
+        }
+        let before = row.clone();
+        row.update_estimation(true, true);
+        assert_eq!(row, before);
+    }
+    assert_eq!(original.devices[0].state, Some(UserState::Ok));
+    assert_eq!(original.overall, Overall::Ok);
+}
+
 fn device(key: u16, serial: Option<&str>, phase: Phase) -> DeviceView {
     let connected = phase != Phase::Disconnected;
     DeviceView {

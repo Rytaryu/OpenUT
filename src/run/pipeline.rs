@@ -587,20 +587,35 @@ impl Pipeline {
     /// Join bridge device identities to the current dongle slots after sending.
     #[cfg(any(windows, test))]
     pub(crate) fn estimating_slots(&self) -> impl Iterator<Item = u8> + '_ {
-        self.connections.iter().filter_map(|(label, connection)| {
-            let device = connection.device?;
-            let current = self.devices.get(usize::from(device))?;
-            if current.last_tracker != TrackerLabel(*label)
-                || !self.estimate.as_ref()?.estimating(u32::from(device))
-            {
-                return None;
-            }
-            // The decoder retains old endpoint hints after a slot is reused.
-            // This map follows the current pairing/data binding, so an old
-            // estimator cannot mark the new occupant of the same slot.
-            self.tracker_slot_hint(TrackerLabel(*label))
-                .filter(|slot| self.long_loss_slots.get(slot) == Some(label))
-        })
+        self.estimate_slots(super::estimate::RuntimeEstimate::estimating)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn runaway_slots(&self) -> impl Iterator<Item = u8> + '_ {
+        self.estimate_slots(super::estimate::RuntimeEstimate::runaway_active)
+    }
+
+    #[cfg(any(windows, test))]
+    fn estimate_slots(
+        &self,
+        active: fn(&super::estimate::RuntimeEstimate, u32) -> bool,
+    ) -> impl Iterator<Item = u8> + '_ {
+        self.connections
+            .iter()
+            .filter_map(move |(label, connection)| {
+                let device = connection.device?;
+                let current = self.devices.get(usize::from(device))?;
+                if current.last_tracker != TrackerLabel(*label)
+                    || !active(self.estimate.as_ref()?, u32::from(device))
+                {
+                    return None;
+                }
+                // The decoder retains old endpoint hints after a slot is reused.
+                // This map follows the current pairing/data binding, so an old
+                // estimator cannot mark the new occupant of the same slot.
+                self.tracker_slot_hint(TrackerLabel(*label))
+                    .filter(|slot| self.long_loss_slots.get(slot) == Some(label))
+            })
     }
 
     /// Configure the output origin before routing reports. The constructor

@@ -33,6 +33,10 @@ pub struct Params {
     pub runaway_ref_speed_m_s: f64,
     pub runaway_end_s: f64,
     pub runaway_max_s: f64,
+    pub runaway_rule: f64,
+    pub runaway_far_move_m: f64,
+    pub runaway_far_window_s: f64,
+    pub guard_start: f64,
     pub ridge_slots: usize,
     pub ridge_refs: f64,
     pub ridge_hip: f64,
@@ -100,6 +104,10 @@ impl Default for Params {
             runaway_ref_speed_m_s: 0.5,
             runaway_end_s: 1.0,
             runaway_max_s: 10.0,
+            runaway_rule: 3.0,
+            runaway_far_move_m: 0.5,
+            runaway_far_window_s: 2.0,
+            guard_start: 1.0,
             ridge_slots: 4,
             ridge_refs: 0.0,
             ridge_hip: 1.0,
@@ -165,6 +173,7 @@ impl Params {
             self.runaway_hold_s,
             self.runaway_end_s,
             self.runaway_max_s,
+            self.runaway_far_window_s,
             self.ridge_tau_s,
             self.ridge_solve_s,
             self.ref_guard_s,
@@ -185,6 +194,7 @@ impl Params {
             self.runaway_m,
             self.runaway_sigma,
             self.runaway_ref_speed_m_s,
+            self.runaway_far_move_m,
             self.ridge_mu,
             self.ridge_range_margin,
             self.turn_deg,
@@ -209,6 +219,7 @@ impl Params {
                 self.turn_select,
                 self.resume_fix,
                 self.learn_guard,
+                self.guard_start,
                 self.ridge_refs,
                 self.ridge_hip,
                 self.prior,
@@ -216,6 +227,7 @@ impl Params {
             .into_iter()
             .any(|value| value != 0.0 && value != 1.0)
             || ![0.0, 1.0, 2.0].contains(&self.turn_ood)
+            || ![1.0, 2.0, 3.0].contains(&self.runaway_rule)
             || self.part_votes == 0
             || self.prior_check_samples == 0
             || self.prior_min_samples == 0
@@ -300,6 +312,10 @@ impl Params {
                 "runaway_ref_speed_m_s" => next.runaway_ref_speed_m_s = v,
                 "runaway_end_s" => next.runaway_end_s = v,
                 "runaway_max_s" => next.runaway_max_s = v,
+                "runaway_rule" => next.runaway_rule = v,
+                "runaway_far_move_m" => next.runaway_far_move_m = v,
+                "runaway_far_window_s" => next.runaway_far_window_s = v,
+                "guard_start" => next.guard_start = v,
                 "ridge_mu" => next.ridge_mu = v,
                 "ridge_refs" => next.ridge_refs = v,
                 "ridge_hip" => next.ridge_hip = v,

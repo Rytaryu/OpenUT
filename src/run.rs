@@ -182,7 +182,7 @@ fn send_measured_packet<S: crate::bridge_out::DatagramSink>(
     if matches!(packet.payload, openut_bridge::Payload::Pose(_))
         && let Some(display) = display
     {
-        display.update_estimation(pipeline.estimating_slots());
+        display.update_estimation(pipeline.estimating_slots(), pipeline.runaway_slots());
     }
     if sent && let openut_bridge::Payload::Pose(pose) = &packet.payload {
         pipeline.note_pose_delivered(pose);
@@ -1370,7 +1370,7 @@ mod windows {
                     // Idle/reset batches may contain no pose packet to publish.
                     progress
                         .display
-                        .update_estimation(pipeline.estimating_slots());
+                        .update_estimation(pipeline.estimating_slots(), pipeline.runaway_slots());
                     super::record_estimate_part_logs(&mut pipeline, |line| {
                         log.write(format_args!("{line}"));
                     });
