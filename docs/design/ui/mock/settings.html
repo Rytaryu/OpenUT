@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="frame.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, ea .. ee (#1034), va .. ve, ra .. rf, ua .. un. The settings page replaces the content of the
+  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, ea .. ee (#1034), va .. ve, ra .. rf, ua .. un, ba .. bf (#1112). The settings page replaces the content of the
      main window (the same window, the same strip at the top); the back button at the left of the title, or Esc, goes
      back to the main view (#521: no × here, so it is not taken for the × of the strip, which ends OpenUT). */
   body { padding: 24px; }
@@ -93,6 +93,20 @@
   .vrc { display: grid; grid-template-columns: 176px 112px; column-gap: 16px; align-items: center; }
   .vrc .val { white-space: nowrap; }
   .vrc .btn { justify-content: center; padding: 0; }
+  /* #1112 (release.md 3.5; design 15.5): ベータ版を受け取る, the child of 新しいバージョンを確認する. Its name, its second
+     line, the divider above it and the lines under it start 24 further in (44), so the row reads as part of the check.
+     Two lines in the row, 72 high: 15, the name (20), 2, what a beta gives and risks (14, ink_2, 20), 15. The switch is
+     centred on the row. While the check is off, the row is disabled: words muted, the switch idle, not focusable. */
+  .item.sub > .row { height: 72px; padding-left: 44px; position: relative; }
+  .item + .item.sub > .row { border-top: none; }
+  .item.sub > .row::before { content: ""; position: absolute; left: 44px; right: 0; top: 0; height: 1px; background: var(--line); }
+  .two { display: flex; flex-direction: column; gap: 2px; line-height: 20px; }
+  .two small { font-size: 14px; color: var(--ink-2); }
+  .item.sub > .note { padding-left: 44px; }
+  .item.sub.dis > .row, .item.sub.dis .two small, .item.sub.dis .sw { color: var(--muted); }
+  .track.on.dis { background: var(--idle); }
+  .track.off.dis { box-shadow: inset 0 0 0 1.5px var(--line); }
+  .track.off.dis::after { background: var(--line); }
 </style>
 </head>
 <body>
@@ -112,6 +126,9 @@
     "足したこと\n- 設定のSteamVRから、VIVE Hubのドライバーを戻せるようにしました\n分かっている問題\n- 5台目をつないだ直後に、ほかのトラッカーが一度切れることがあります";
   const body2 = "直したこと\n- 起動し直したあと、シリアル番号が「—」のまま残ることがあったのを直しました";
   const upd = (state, more) => Object.assign({ v: N, state, body: body6 }, more);
+  // #1112: what a beta and a stable version might say they changed (CHANGELOG.md; design 15.6). Not real.
+  const bodyBeta = "試験的な機能\n- キャリブレーションのあと、トラッカーの高さのずれを自動で直します（設定の全般で無効にできます）\n直したこと\n- ペアリングの画面で、カードの並ぶ順を直しました";
+  const bodyStable = "直したこと\n- ペアリングの画面で、カードの並ぶ順を直しました";
   const scenes = {
     a: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 1 } },
     b: { page: "report", size: [1120, 640] },
@@ -182,12 +199,25 @@
     uk: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["fault", R.fail.place] } },
     // The smallest window, a development build with the switch row and the longest body (10 lines): the page scrolls.
     un: { page: "about", size: [1000, 600], build: "dev", upd: upd("ready", { body: body6 + "\n- ペアリングの画面で、カードの並ぶ順を直しました\n- 電源を切ったあとの表示を直しました\n- 細かな表示を直しました" }) },
+
+    // #1112 (release.md 3.5; design 15.5): ベータ版を受け取る, shown only by versions whose major is 1 or more (cur).
+    // ba: a stable version, as it comes (off). bb: turned on (keyboard focus on it), and a beta is known: the strip and
+    // the newer version show its number only, no （ベータ版）. bc: the check is off: the row is disabled and keeps its
+    // value. bd: a beta runs and the switch is off: the line under the row, with the button to the latest stable version.
+    // be: the same, while a newer stable version is shown: no line (provisional; that version already leads to stable).
+    // bf: the smallest window: a beta runs and turning the switch on could not be saved: back to off, the line, the fault.
+    ba: { page: "about", size: [1120, 640], cur: "1.0.0", beta: { on: false } },
+    bb: { page: "about", size: [1120, 640], cur: "1.0.0", beta: { on: true }, focus: "beta", upd: upd("ready", { v: "1.1.0-beta.1", body: bodyBeta }) },
+    bc: { page: "about", size: [1120, 640], cur: "1.0.0", check: false, beta: { on: true } },
+    bd: { page: "about", size: [1120, 640], cur: "1.1.0-beta.2", beta: { on: false } },
+    be: { page: "about", size: [1120, 640], cur: "1.1.0-beta.2", beta: { on: false }, upd: upd("ready", { v: "1.1.0", body: bodyStable }) },
+    bf: { page: "about", size: [1000, 600], cur: "1.1.0-beta.2", beta: { on: false }, notes: { beta2: ["fault", T.saveFailed] } },
   };
   const sc = scenes[key];
   const [ww, wh] = sc.size;
   const build = sc.build || "release";
 
-  const sw = (on, id) => `<span class="sw"><span>${on ? T.on : T.off}</span><span class="track ${on ? "on" : "off"}${sc.focus === id ? " focus" : ""}"></span></span>`;
+  const sw = (on, id, dis) => `<span class="sw"><span>${on ? T.on : T.off}</span><span class="track ${on ? "on" : "off"}${dis ? " dis" : ""}${sc.focus === id && !dis ? " focus" : ""}"></span></span>`;
   const notes = sc.notes || {};
   const mark = (k) => k === "info" ? I.info(16) : k === "busy" ? I.busy("var(--ink-2)") : I.state(k, 16, `var(--${k})`);
   const noteOf = (n) => `<div class="note${n[0] === "busy" ? " busy" : ""}">${mark(n[0])}<span class="tx">${n[1]}</span>` +
@@ -238,8 +268,19 @@
           : ctl(`<span class="prog">${I.busy("var(--ink-2)")}<span>${R.restarting}</span></span>`);
         top = group(row(`<span class="newer">${R.newer}<b>${u.v}</b></span>`, right, "upd", `<div class="chg">${u.body}</div>`));
       }
-      const ver = `<span class="vals"><span>${V}</span></span>`;
-      return top + group(row(T.app, ver, "app"), row(R.check, sw(sc.check !== false, "check"), "check")) +
+      const cur = sc.cur || V, checkOn = sc.check !== false;
+      const ver = `<span class="vals"><span>${cur}</span></span>`;
+      // #1112: ベータ版を受け取る under the check, for versions whose major is 1 or more (design 15.4). The line under it
+      // shows while the switch is off and a beta runs (a suffix), and the check is on and no newer version is shown.
+      let beta = "";
+      if (sc.beta && Number(cur.split(".")[0]) >= 1) {
+        const B = R.beta, on = sc.beta.on;
+        const stay = !on && cur.includes("-") && checkOn && !u;
+        const lines = (stay ? noteOf(["info", B.stay, B.stable]) : "") + (notes.beta2 ? noteOf(notes.beta2) : "");
+        beta = `<div class="item sub${checkOn ? "" : " dis"}"><div class="row"><span class="two"><span>${B.name}</span>` +
+          `<small>${B.desc}</small></span>${sw(on, "beta", !checkOn)}</div>${lines}</div>`;
+      }
+      return top + group(row(T.app, ver, "app"), row(R.check, sw(checkOn, "check"), "check"), beta) +
         group(row(T.docs.name, btn(T.docs.button), "docs"), row(T.license.name, btn(T.license.button), "license"));
     },
   };

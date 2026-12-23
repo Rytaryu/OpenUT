@@ -430,6 +430,17 @@
     restarting: "再起動しています",
     mb: (a, b) => `${a} / ${b} MB`,
     cancelled: "更新をやめました",
+    // ベータ版を受け取る (release.md 3.5; design release.md 15.5; #1112). A switch under 新しいバージョンを確認する, shown only
+    // by versions whose major is 1 or more (design 15.4). desc: the second line of the row, what a beta gives and what it
+    // risks, for the one deciding to turn it on (D-276 rule 1). stay: the line under the row while the switch is off and
+    // a beta runs (major 1 or more with a suffix): OpenUT stays on this beta until the next stable version; the small
+    // button opens the latest stable release, to go back now (design 15.3, 4.8.7).
+    beta: {
+      name: "ベータ版を受け取る",
+      desc: "試験的な機能を先に使えますが、不具合が残っていることがあります",
+      stay: "次の安定版が出たら通知します",
+      stable: "安定版のページを開く",
+    },
     // Why 更新して再起動 did not start (design 4.8.1, 4.8.4). The user can act, then press again: the waiting mark.
     why: {
       steamvr: "SteamVRを終了してから、もう一度押してください",
