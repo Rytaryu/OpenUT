@@ -53,8 +53,9 @@
   // ended before its main window (design 4.8.6; the console line here is the one of src/paths.rs, worded as in release.md 5 since #680); --try was given
   // (design 1.2), shown the same way when no console is attached.
   const B = W.rel.box, plainLines = (s) => s.split("\n");
+  // #1129: since #667 OpenUT starts the installer, not the new version's OpenUT.exe (design 4.8.5 7, 4.8.6).
   if (key === "upd") {
-    shot.innerHTML = cell("新しいバージョンを起動できなかった（実行ファイルがない）", box([B.launchHead, R.notFound, B.launchTail])) +
+    shot.innerHTML = cell("インストーラーを起動できなかった（インストーラーがない）", box([B.launchHead, B.launchNotFound, B.launchTail])) +
       cell("新しいバージョンが、メインウィンドウを出す前に終わった（名前の表を、ほかのOpenUTが使っている）",
         box([B.earlyHead("0.1.0-beta.2"), B.runningHead].concat(plainLines(B.earlyTail)))) +
       cell("--tryを付けて起動した（コンソールがない）", box(plainLines(B.noTry)));
