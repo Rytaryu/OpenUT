@@ -381,6 +381,113 @@ fn pending_stage_exposes_only_t1_and_defers_t2_geometry_and_range_failure() {
 }
 
 #[test]
+fn replacing_the_prior_reuses_frozen_t1_evidence_and_matches_a_fresh_default_fit() {
+    let config = FigureEightConfig {
+        scale_prior_center: 1.10,
+        scale_prior_sd: 0.01,
+        ..wide_config()
+    };
+    let pairs = wide_fixed_orientation_samples(1.07);
+    for sd in [0.05, 0.08, 0.0] {
+        let (step, before) =
+            figure_eight_stage_one(&pairs, [(0, pairs.clone())], |_| pairs.clone(), &config);
+        let FigureEightFitStep::Pending(mut pending) = step.unwrap() else {
+            panic!("the synthetic fixture must support T2");
+        };
+        let first = pending.first_fit();
+        let mean = pending.first_tracker_mean().unwrap();
+        let expected_mean = pairs.iter().fold(Vec3::ZERO, |sum, pair| {
+            sum + first.axis_map.apply_position(pair.tracker.position)
+        }) * (1.0 / pairs.len() as f64);
+        assert!((mean - expected_mean).norm() < 1e-12);
+        assert!(pending.replace_scale_prior(1.0, f64::NAN).is_err());
+        assert_eq!(pending.diagnostics(), &before);
+        pending.replace_scale_prior(1.0, sd).unwrap();
+        assert_eq!(pending.first_fit(), first);
+        assert_eq!(pending.first_tracker_mean(), Some(mean));
+        assert_eq!(
+            pending.diagnostics().estimated_scale,
+            before.estimated_scale
+        );
+        assert_eq!(pending.diagnostics().scale_se, before.scale_se);
+        assert_eq!(pending.diagnostics().scale_se_hac, before.scale_se_hac);
+        let actual = pending.finish();
+        let expected = wide_run(&FigureEightConfig {
+            scale_prior_center: 1.0,
+            scale_prior_sd: sd,
+            ..config.clone()
+        });
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn replacing_the_prior_with_zero_preserves_the_imprecise_t1_fallback() {
+    let config = FigureEightConfig {
+        scale_se_max: 0.0,
+        ..wide_config()
+    };
+    let pairs = wide_fixed_orientation_samples(1.07);
+    let (step, _) =
+        figure_eight_stage_one(&pairs, [(0, pairs.clone())], |_| pairs.clone(), &config);
+    let FigureEightFitStep::Pending(mut pending) = step.unwrap() else {
+        panic!("a positive prior must support T2 despite imprecise raw scale");
+    };
+    let first = pending.first_fit();
+    pending.replace_scale_prior(1.0, 0.0).unwrap();
+    let actual = pending.finish();
+    assert_eq!(actual.0, Ok(first));
+    assert_eq!(actual.1.scale_weight, None);
+    assert_eq!(actual.1.scale_post_sd, None);
+    assert_eq!(
+        actual,
+        wide_run(&FigureEightConfig {
+            scale_prior_sd: 0.0,
+            ..config
+        })
+    );
+}
+
+#[test]
+fn pending_tracker_mean_uses_the_selected_time_offset_and_exactly_one_axis_map() {
+    let axis: AxisMap = "+x+z+y".parse().unwrap();
+    let config = FigureEightConfig {
+        known_axis_group: Some(axis.group()),
+        ..wide_config()
+    };
+    let mut pairs = wide_fixed_orientation_samples(1.07);
+    for pair in &mut pairs {
+        pair.tracker.position = axis.apply_position(pair.tracker.position);
+    }
+    let aligned = |offset: i32| {
+        let delta = Vec3::new(offset as f64 * 0.01, 0.2, -0.1);
+        pairs
+            .iter()
+            .map(|pair| SamplePair {
+                tracker: Pose {
+                    position: pair.tracker.position + delta,
+                    ..pair.tracker
+                },
+                ..*pair
+            })
+            .collect::<Vec<_>>()
+    };
+    let selected = aligned(37);
+    let (step, _) = figure_eight_stage_one(&pairs, [(37, selected.clone())], aligned, &config);
+    let FigureEightFitStep::Pending(pending) = step.unwrap() else {
+        panic!("the remapped synthetic fixture must support T2");
+    };
+    assert_eq!(pending.first_fit().offset_ms, 37);
+    assert_eq!(pending.first_fit().axis_map, axis);
+    let expected = selected.iter().fold(Vec3::ZERO, |sum, pair| {
+        sum + axis.apply_position(pair.tracker.position)
+    }) * (1.0 / selected.len() as f64);
+    let actual = pending.first_tracker_mean().unwrap();
+    assert!((actual - expected).norm() < 1e-12);
+    assert!((actual - axis.apply_position(expected)).norm() > 0.1);
+}
+
+#[test]
 fn complete_fallbacks_do_not_expose_a_provisional_transform() {
     for config in [
         FigureEightConfig {

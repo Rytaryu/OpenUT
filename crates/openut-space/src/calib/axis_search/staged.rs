@@ -23,6 +23,37 @@ impl StageTwoFit {
     pub(super) fn first_fit(&self) -> FigureEightFit {
         self.first.fit
     }
+
+    pub(super) fn tracker_mean(&self) -> Option<Vec3> {
+        if self.first.positions.is_empty() {
+            return None;
+        }
+        let axis = self.first.fit.axis_map;
+        let mean =
+            self.first
+                .positions
+                .iter()
+                .enumerate()
+                .fold(Vec3::ZERO, |mean, (index, pair)| {
+                    mean + (axis.apply_position(pair.tracker.position) - mean)
+                        * (1.0 / (index + 1) as f64)
+                });
+        [mean.x, mean.y, mean.z]
+            .into_iter()
+            .all(f64::is_finite)
+            .then_some(mean)
+    }
+
+    pub(super) fn replace_scale_prior(
+        &mut self,
+        config: &FigureEightConfig,
+        diagnostics: &mut FigureEightDiagnostics,
+    ) {
+        let (mode, scale) = scale_choice(config, diagnostics)
+            .unwrap_or((self.first.fit.scale_mode, self.first.fit.calibration.scale));
+        self.mode = mode;
+        self.scale = scale;
+    }
 }
 
 pub(super) fn begin(
@@ -137,27 +168,31 @@ pub(super) fn begin(
     diagnostics.estimated_scale = estimated;
     diagnostics.scale_se = error;
     diagnostics.scale_se_hac = hac;
-    let Some((estimated, error)) = estimated.zip(error) else {
+    let Some((mode, scale)) = scale_choice(config, diagnostics) else {
         return Ok(StageOneFit::Complete(first));
-    };
-    let (mode, scale) = if config.scale_prior_sd == 0.0 {
-        if imprecise_scale(Some(error), config.scale_se_max) {
-            return Ok(StageOneFit::Complete(first));
-        }
-        (ScaleMode::Estimated, estimated)
-    } else {
-        let Some(posterior) = hac.and_then(|hac| shrink_scale(estimated, error, hac, config))
-        else {
-            return Ok(StageOneFit::Complete(first));
-        };
-        diagnostics.scale_se_used = Some(posterior.error);
-        diagnostics.scale_weight = Some(posterior.weight);
-        diagnostics.scale_post_sd = Some(posterior.sd);
-        (ScaleMode::Shrunk, posterior.scale)
     };
     // Eligibility must be known before exposing T1: an unavailable or imprecise
     // scale retains the original one-tick path. Only T2's geometry is deferred.
     Ok(StageOneFit::Pending(StageTwoFit { first, mode, scale }))
+}
+
+fn scale_choice(
+    config: &FigureEightConfig,
+    diagnostics: &mut FigureEightDiagnostics,
+) -> Option<(ScaleMode, f64)> {
+    diagnostics.scale_se_used = None;
+    diagnostics.scale_weight = None;
+    diagnostics.scale_post_sd = None;
+    let (estimated, error) = diagnostics.estimated_scale.zip(diagnostics.scale_se)?;
+    if config.scale_prior_sd == 0.0 {
+        return (!imprecise_scale(Some(error), config.scale_se_max))
+            .then_some((ScaleMode::Estimated, estimated));
+    }
+    let posterior = shrink_scale(estimated, error, diagnostics.scale_se_hac?, config)?;
+    diagnostics.scale_se_used = Some(posterior.error);
+    diagnostics.scale_weight = Some(posterior.weight);
+    diagnostics.scale_post_sd = Some(posterior.sd);
+    Some((ScaleMode::Shrunk, posterior.scale))
 }
 
 pub(super) fn finish(
@@ -170,6 +205,9 @@ pub(super) fn finish(
         mode,
         scale,
     } = pending;
+    if mode == ScaleMode::FixedImprecise {
+        return Ok(first);
+    }
     let axis = first.fit.axis_map;
     let theta = first.fit.calibration.yaw_rad;
     let tracker_mean = first.positions.iter().fold(Vec3::ZERO, |sum, sample| {

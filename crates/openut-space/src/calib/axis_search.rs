@@ -32,6 +32,30 @@ impl PendingFigureEightFit {
         self.pending.first_fit()
     }
 
+    /// The aligned, remapped mean from the frozen T1 samples, not a live collector.
+    pub fn first_tracker_mean(&self) -> Option<Vec3> {
+        self.pending.tracker_mean()
+    }
+
+    pub fn diagnostics(&self) -> &FigureEightDiagnostics {
+        &self.diagnostics
+    }
+
+    /// The one permitted change at the T1/T2 boundary: replace only the scale
+    /// prior and recompute its posterior from the already measured evidence.
+    pub fn replace_scale_prior(&mut self, center: f64, sd: f64) -> Result<(), FitError> {
+        if !center.is_finite() || !(0.85..=1.15).contains(&center) || !sd.is_finite() || sd < 0.0 {
+            return Err(FitError::Unsolved);
+        }
+        let mut config = self.config.clone();
+        config.scale_prior_center = center;
+        config.scale_prior_sd = sd;
+        self.pending
+            .replace_scale_prior(&config, &mut self.diagnostics);
+        self.config = config;
+        Ok(())
+    }
+
     /// Computes T2 from exactly the samples and settings that produced T1.
     pub fn finish(self) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
         let Self {

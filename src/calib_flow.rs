@@ -8,8 +8,8 @@ use std::time::Duration;
 use openut_space::calib::{
     CountProgress, FigureEightCollector, FigureEightConfig, FigureEightDiagnostics, FigureEightFit,
     FigureEightFitStep, FitError, MatchedPair, MotionDiagnostics, PendingFigureEightFit,
-    SampleConditions, ScaleHistory, ScaleHistoryEntry, ScaleHistoryUpdate, ScaleMethod, ScalePrior,
-    TimedSample, scale_history_candidate,
+    SampleConditions, ScaleHistory, ScaleHistoryEntry, ScaleHistoryMapCheck, ScaleHistoryUpdate,
+    ScaleMethod, ScalePrior, ScalePriorSource, TimedSample, scale_history_candidate,
 };
 use openut_space::fingerprint::{SpaceChange, SpaceChangeCause, SpaceDifference, SpaceFingerprint};
 use openut_space::origin_change::OriginChangePolicy;
@@ -29,6 +29,8 @@ pub use origin::{CalibrationComparisonDiagnostic, OriginChangeAction, SpaceObser
 
 #[cfg(test)]
 mod cs3_tests;
+#[cfg(test)]
+mod history_adaptive_tests;
 
 const SAVE_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const SAVE_RETRY_DEADLINE: Duration = Duration::from_secs(2);
@@ -167,6 +169,7 @@ struct Attempt {
     last_fit: Option<FigureEightDiagnostics>,
     last_fit_error: Option<FitError>,
     pending_fit: Option<Box<PendingFigureEightFit>>,
+    history_map_check: Option<ScaleHistoryMapCheck>,
     stage1_applied_at: Option<Duration>,
     stage2_applied_at: Option<Duration>,
     steamvr: Option<PoseDiagnostics>,
@@ -527,6 +530,7 @@ pub struct CalibrationFlow {
     scale_history_prior: Option<ScalePrior>,
     base_scale_prior_sd: f64,
     pending_history_attempt: Option<u64>,
+    pending_history_map_check: Option<ScaleHistoryMapCheck>,
 }
 
 impl CalibrationFlow {
@@ -570,6 +574,7 @@ impl CalibrationFlow {
             scale_history_prior: None,
             base_scale_prior_sd,
             pending_history_attempt: None,
+            pending_history_map_check: None,
         }
     }
 
@@ -585,8 +590,17 @@ impl CalibrationFlow {
         self.scale_history.as_ref()
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn restore_scale_history(&mut self, history: Option<ScaleHistory>) {
+        self.scale_history = history;
+    }
+
     pub fn scale_history_prior(&self) -> Option<ScalePrior> {
         self.scale_history_prior
+    }
+
+    pub fn take_scale_history_map_check(&mut self) -> Option<ScaleHistoryMapCheck> {
+        self.pending_history_map_check.take()
     }
 
     pub fn pending_history_attempt(&self) -> Option<u64> {
@@ -618,7 +632,13 @@ impl CalibrationFlow {
             return None;
         }
         let fit = attempt.trace.diagnostics.as_mut()?.fit.as_mut()?;
-        let update = match scale_history_candidate(&attempt.trace.config.fit, fit) {
+        let cleared_map_change = fit
+            .scale_history_map_check
+            .is_some_and(|check| check.changed);
+        if cleared_map_change {
+            history.clear_for_map_change(completed_at.clone());
+        }
+        let mut update = match scale_history_candidate(&attempt.trace.config.fit, fit) {
             Ok((scale, se)) => history.add(ScaleHistoryEntry {
                 completed_at,
                 attempt: filename,
@@ -628,6 +648,7 @@ impl CalibrationFlow {
             }),
             Err(reason) => ScaleHistoryUpdate::skipped(reason),
         };
+        update.cleared_map_change = cleared_map_change;
         fit.scale_history_update = Some(update);
         Some(update)
     }
@@ -750,6 +771,7 @@ impl CalibrationFlow {
             return false;
         }
         self.finish_after_at(now, AfterEnd::NewAttempt);
+        self.pending_history_map_check = None;
         if let Some(history) = &self.scale_history {
             let mut configured = self.config.fit.clone();
             configured.scale_prior_sd = self.base_scale_prior_sd;
@@ -795,6 +817,7 @@ impl CalibrationFlow {
             last_fit: None,
             last_fit_error: None,
             pending_fit: None,
+            history_map_check: None,
             stage1_applied_at: None,
             stage2_applied_at: None,
             steamvr: None,
@@ -1283,6 +1306,7 @@ impl CalibrationFlow {
             // No collection, retry throttle, or deadline check may alter the
             // frozen stage-one input at this boundary.
             let (outcome, mut diagnostics) = pending.finish();
+            diagnostics.scale_history_map_check = attempt.history_map_check;
             Self::annotate_scale_prior(self.scale_history_prior, &mut diagnostics);
             observe(&attempt.collector, &self.config.fit, &diagnostics);
             attempt.last_fit = Some(diagnostics);
@@ -1334,7 +1358,54 @@ impl CalibrationFlow {
             attempt.collector.flush_mature_fit_samples(&self.config.fit);
         }
         attempt.last_fit_at = Some(now);
-        let (result, mut diagnostics) = fit(&attempt.collector, &self.config.fit);
+        let (mut result, mut diagnostics) = fit(&attempt.collector, &self.config.fit);
+        if self.config.fit.scale_method == ScaleMethod::Staged
+            && !self.config.fit.fix_scale
+            && let (Some(previous), Some(stage1)) = (self.record, diagnostics.stage1)
+        {
+            let mean = match &result {
+                Ok(FigureEightFitStep::Pending(pending)) => pending.first_tracker_mean(),
+                _ => attempt.collector.fitted_tracker_mean(
+                    stage1.fit.axis_map,
+                    stage1.fit.offset_ms,
+                    &self.config.fit,
+                ),
+            };
+            if let Some(mean) = mean {
+                let check = openut_space::origin_change::scale_history_map_check(
+                    previous.axis_map,
+                    previous.calibration,
+                    &previous.fingerprint,
+                    stage1.fit.axis_map,
+                    stage1.fit.calibration,
+                    &attempt.fingerprint,
+                    mean,
+                );
+                attempt.history_map_check = check;
+                diagnostics.scale_history_map_check = check;
+                self.pending_history_map_check = check;
+                if check.is_some_and(|check| check.changed)
+                    && self
+                        .scale_history_prior
+                        .is_some_and(|prior| prior.source == ScalePriorSource::History)
+                {
+                    if let Ok(FigureEightFitStep::Pending(pending)) = &mut result {
+                        match pending.replace_scale_prior(1.0, self.base_scale_prior_sd) {
+                            Ok(()) => diagnostics = pending.diagnostics().clone(),
+                            Err(error) => result = Err(error),
+                        }
+                    }
+                    diagnostics.scale_history_map_check = check;
+                    self.config.fit.scale_prior_center = 1.0;
+                    self.config.fit.scale_prior_sd = self.base_scale_prior_sd;
+                    if let Some(prior) = &mut self.scale_history_prior {
+                        prior.center = 1.0;
+                        prior.sd = self.base_scale_prior_sd;
+                        prior.source = ScalePriorSource::MapChanged;
+                    }
+                }
+            }
+        }
         Self::annotate_scale_prior(self.scale_history_prior, &mut diagnostics);
         observe(&attempt.collector, &self.config.fit, &diagnostics);
         attempt.last_fit = Some(diagnostics);
@@ -3392,8 +3463,9 @@ mod tests {
                 .is_none()
         );
         assert!(flow.start_at(Duration::from_secs(4), 1_797_300_004_000));
-        assert_eq!(flow.config.fit.scale_prior_center, 1.04);
-        assert_eq!(flow.config.fit.scale_prior_sd, 0.03);
+        let expected = flow.scale_history().unwrap().raw_prior().unwrap();
+        assert_eq!(flow.config.fit.scale_prior_center, expected.0);
+        assert_eq!(flow.config.fit.scale_prior_sd, expected.1);
         assert_eq!(
             flow.scale_history_prior().unwrap().source,
             ScalePriorSource::History
@@ -3447,6 +3519,7 @@ mod tests {
     {
         let mut flow = history_saving_fixture(true);
         flow.finish_save(true);
+        let previous = flow.scale_history().unwrap().clone();
         let applied = flow.active();
         let directory = crate::paths::TestDirectory::new().unwrap();
         let mut storage =
@@ -3461,6 +3534,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(flow.active(), applied);
+        assert_eq!(flow.scale_history(), Some(&previous));
         assert!(matches!(
             flow.view().status,
             CalibrationStatus::Completed { .. }

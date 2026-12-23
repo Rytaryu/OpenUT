@@ -822,9 +822,10 @@ fn log_scale_prior(flow: &CalibrationFlow, log: &mut AppLog) {
         ScalePriorSource::TooFew => "履歴が 3 件より少ない",
         ScalePriorSource::Suspended => "前の推定が履歴から外れた",
         ScalePriorSource::Disabled => "履歴を使わない設定",
+        ScalePriorSource::MapChanged => "地図が替わった",
     };
     log.write(format_args!(
-        "倍率の事前分布: 中心 {:.6}、幅 {:.1}%（{}、履歴 {} 件）。",
+        "倍率の事前分布: 中心 {:.6}、幅 {:.2}%（{}、履歴 {} 件）。",
         prior.center,
         prior.sd * 100.0,
         source,
@@ -854,6 +855,11 @@ fn persist_scale_history(
             return false;
         }
     };
+    if update.cleared_map_change {
+        log.write(format_args!(
+            "倍率の履歴: 地図が替わったとみて、履歴を消しました。"
+        ));
+    }
     if let Some(reason) = update.reason {
         use openut_space::calib::ScaleHistorySkip;
         let reason = match reason {
@@ -869,7 +875,7 @@ fn persist_scale_history(
     {
         log.write(format_args!("倍率の履歴: {:.6}（標準誤差 {:.1}%）を入れた（{} 件目、z {:?}、外れ {}、作り直し {}）。", entry.scale, entry.se * 100.0, history.entries.len(), update.z, update.deviation, update.reset));
     }
-    update.added
+    update.added || update.cleared_map_change
 }
 
 fn write_record(
@@ -1029,8 +1035,20 @@ fn apply_space_observations(
 }
 
 fn log_calibration_comparison(flow: &mut CalibrationFlow, log: &mut AppLog) {
+    if let Some(check) = flow.take_scale_history_map_check() {
+        log.write(format_args!("{}", scale_history_map_message(check)));
+    }
     if let Some(diagnostic) = flow.take_calibration_comparison() {
         log.write(format_args!("{diagnostic}"));
+    }
+}
+
+fn scale_history_map_message(check: openut_space::calib::ScaleHistoryMapCheck) -> String {
+    use openut_space::calib::ScaleHistoryMapReason;
+    match check.reason {
+        Some(ScaleHistoryMapReason::AxisMap) => "倍率の履歴: 軸の組が前のキャリブレーションと違うため、地図が替わったとみて、この回は履歴を使わない。".into(),
+        Some(ScaleHistoryMapReason::Distance) => format!("倍率の履歴: 前のキャリブレーションと手の位置で {:.0} mm 違うため、地図が替わったとみて、この回は履歴を使わない。", check.hand_distance_m.unwrap_or_default() * 1_000.0),
+        None => format!("倍率の履歴: 前のキャリブレーションとの差 手の位置で {:.0} mm。", check.hand_distance_m.unwrap_or_default() * 1_000.0),
     }
 }
 
@@ -1376,6 +1394,47 @@ mod notice_tests {
             assert!(!content.contains("やり直してください"));
             assert!(!content.contains("universe_hash"));
             assert!(!content.contains("standing_origin"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod scale_history_map_log_tests {
+    use super::*;
+    use openut_space::calib::{ScaleHistoryMapCheck, ScaleHistoryMapReason};
+
+    #[test]
+    fn map_logs_contain_only_the_reason_and_hand_distance() {
+        for (check, expected) in [
+            (
+                ScaleHistoryMapCheck {
+                    changed: true,
+                    reason: Some(ScaleHistoryMapReason::AxisMap),
+                    hand_distance_m: None,
+                },
+                "軸の組が前のキャリブレーションと違うため",
+            ),
+            (
+                ScaleHistoryMapCheck {
+                    changed: true,
+                    reason: Some(ScaleHistoryMapReason::Distance),
+                    hand_distance_m: Some(0.412),
+                },
+                "手の位置で 412 mm 違うため",
+            ),
+            (
+                ScaleHistoryMapCheck {
+                    changed: false,
+                    reason: None,
+                    hand_distance_m: Some(0.009),
+                },
+                "差 手の位置で 9 mm。",
+            ),
+        ] {
+            let message = scale_history_map_message(check);
+            assert!(message.contains(expected));
+            assert!(!message.contains("Vec3"));
+            assert!(!message.contains("universe"));
         }
     }
 }

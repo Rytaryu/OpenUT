@@ -812,6 +812,7 @@ fn replay_file(
             if let Some(recorded) = trace.diagnostics.as_ref().and_then(|d| d.fit.as_ref()) {
                 fit.scale_prior_source = recorded.scale_prior_source;
                 fit.scale_history_count = recorded.scale_history_count;
+                fit.scale_history_map_check = recorded.scale_history_map_check;
             }
         } else {
             fit.scale_prior_source = Some(openut_space::calib::ScalePriorSource::Disabled);
@@ -1792,6 +1793,21 @@ mod command_tests {
                 "scale_prior center 1.065000 sd 0.030000 source history history_count 6\n"
             )
         );
+        let fit = trace.diagnostics.as_mut().unwrap().fit.as_mut().unwrap();
+        fit.scale_prior_source = Some(openut_space::calib::ScalePriorSource::MapChanged);
+        fit.scale_history_map_check = Some(openut_space::calib::ScaleHistoryMapCheck {
+            changed: true,
+            reason: Some(openut_space::calib::ScaleHistoryMapReason::Distance),
+            hand_distance_m: Some(0.412),
+        });
+        fs::write(&path, calib_attempt::to_bytes(&trace).unwrap()).unwrap();
+        let mut out = Vec::new();
+        run_calib_replay([path.clone().into_os_string()].into_iter(), &mut out).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        assert!(output.contains("source map_changed history_count 6\n"));
+        assert!(output.contains(
+            "scale_history_map_check changed true reason distance hand_distance_m 0.412000\n"
+        ));
         let mut out = Vec::new();
         run_calib_replay(
             [
