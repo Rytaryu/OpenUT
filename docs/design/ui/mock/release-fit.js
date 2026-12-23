@@ -34,6 +34,11 @@ const path = require("path");
       add(`「${T.app}」の行（${V}、16、${R.kind[k]}、16、${R.commit("9bcdaf2")}）`,
         20 + m(400, 14, T.app) + 24 + m(400, 14, V) + 16 + m(400, 14, R.kind[k]) + 16 + m(400, 14, R.commit("9bcdaf2")) + 16, PAGE);
     for (const s of [R.check, R.report.record]) add(`スイッチの行「${s}」`, 20 + m(400, 14, s) + 24 + sw + 16, PAGE);
+    // #1112 (release.md 3.5): ベータ版を受け取る starts at 44 (a child of the check); the longer of its two lines sets the
+    // width. The line under it: 44 + mark 16 + 8 + text + 4 + the small button + 16.
+    const B = R.beta;
+    add(`スイッチの行「${B.name}」と 2 行目「${B.desc}」（左 44）`, 44 + Math.max(m(400, 14, B.name), m(400, 14, B.desc)) + 24 + sw + 16, PAGE);
+    add(`行の下の 1 行「${B.stay}」＋ 4 ＋ ${B.stable}（左 44）`, 44 + 16 + 8 + m(400, 14, B.stay) + 4 + small(B.stable) + 16, PAGE);
     add(`「${T.docs.name}」の行`, 20 + m(400, 14, T.docs.name) + 24 + btn(T.docs.button) + 16, PAGE);
     // SteamVR (release.md 3.3): value, 8 + 8, buttons 8 apart.
     const vr = R.vr;
@@ -90,6 +95,10 @@ const path = require("path");
     ["変更の要点（ink_2 / panel）", "#A2ABBA", "#1C212B", 4.5],
     ["進み具合の棒（ink / line）", "#ECEFF4", "#2F3644", 3],
     ["進み具合の棒の端（ink / panel。棒の地は飾りで、比べない）", "#ECEFF4", "#1C212B", 3],
+    // #1112: the second line of ベータ版を受け取る, and the row while the check is off (disabled: WCAG 1.4.3 does not ask
+    // for a ratio, but the words stay readable at 4.5).
+    ["ベータ版を受け取るの 2 行目（ink_2 / panel）", "#A2ABBA", "#1C212B", 4.5],
+    ["押せないときの名前と 2 行目、オン・オフ（muted / panel）", "#8B94A4", "#1C212B", 4.5],
   ];
   console.log("| 確かめたこと | 要る幅 | ある幅 | 結果 |");
   console.log("|---|---|---|---|");
