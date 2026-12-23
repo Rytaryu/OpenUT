@@ -280,7 +280,7 @@ OpenUT の画面、通知、ダイアログ、メッセージボックス、報�
 | インストーラーの文が示すページ（`docs/guide/update-and-uninstall.md`） | `implementation-plan.md` の 31 章（INS が main に入ったら、PM が文書の Issue を出す） | いまのページには、アプリの設定のボタンで登録を外す手順しかなく、アンインストールのあとには使えない。要るのは、SteamVR の登録を手で外す手順（`UnregisterFailed`）、VIVE Hub の SteamVR ドライバーを手で有効に戻す手順（`RestoreHubFailed`）、その 2 つを確かめる手順（`CleanupUnknown`）、`UninstallUnknown` がくり返すときの手順 | PM（文書の Issue に入れる） |
 | トラッカーマップの品質を確認できずにセットアップが止まり（`MapQualityMissing`）、やり直しても同じ画面になるときの、VIVE Hub でセットアップする案内 | 設計 `k6-setup.md` の 7.4 の 2 の (3) | 止まった画面には出さない（1 章。`setup.md` の 2.2 の仮決定）。1 度目の利用者には当てはまらない | PM（#898。出す場所と時点を決める） |
 | 画面なしのインストールで、`PrepareToInstall` の文が出るか（U-R13） | 設計 `release.md` の 13 章 | 出る。Inno Setup 7.1.1 のソース（タグ `is-7_1_1` の `Projects/Src/Setup.WizardForm.pas`）では、画面なしのとき、`/SUPPRESSMSGBOXES` がなければ、同じ文を重大なエラーの印のメッセージボックスで出し、終了コード 7 で終わる。アプリの中の更新でも、1 章の `PrepareOpenUtRunning` と `PrepareSteamVrRunning` が出る | 設計（U-R13 を閉じてよいかを見る） |
-| オフのままベータ版が動いているときの 1 行を、新しいバージョンを出しているあいだ出すか（#1112） | 設計 `release.md` の 15.5（オフで、ベータ版が動いているときに出す） | 出さない（仮決定。`release.md` の 9 章の 3） | PM（#PMISSUE） |
+| オフのままベータ版が動いているときの 1 行を、新しいバージョンを出しているあいだ出すか（#1112） | 設計 `release.md` の 15.5（オフで、ベータ版が動いているときに出す） | 出さない（仮決定。`release.md` の 9 章の 3） | PM（#1124） |
 
 ## 5. 画像（`shots/`）
 
