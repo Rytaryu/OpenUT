@@ -33,7 +33,7 @@ pub(super) fn update(
     };
     match scale_history_candidate(&canonical.fit, diagnostics) {
         Ok((scale, se)) => (
-            Some(history.add(ScaleHistoryEntry {
+            Some(history.add_legacy(ScaleHistoryEntry {
                 completed_at: trace.started_at_unix_ms.to_string(),
                 attempt: file_name.to_owned(),
                 scale,

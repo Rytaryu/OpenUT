@@ -84,6 +84,21 @@ fn write_scale_history_report(
             .map_or("disabled", scale_prior_source_name),
         diagnostics.scale_history_count.unwrap_or(0),
     )?;
+    if let Some(check) = diagnostics.scale_history_map_check {
+        let reason = match check.reason {
+            Some(openut_space::calib::ScaleHistoryMapReason::AxisMap) => "axis_map",
+            Some(openut_space::calib::ScaleHistoryMapReason::Distance) => "distance",
+            None => "null",
+        };
+        let distance = check
+            .hand_distance_m
+            .map_or_else(|| "null".to_owned(), |v| format!("{v:.6}"));
+        writeln!(
+            out,
+            "scale_history_map_check changed {} reason {} hand_distance_m {}",
+            check.changed, reason, distance
+        )?;
+    }
     match scale_history_candidate(config, diagnostics) {
         Ok((scale, se)) => writeln!(
             out,
@@ -623,6 +638,7 @@ fn scale_prior_source_name(source: ScalePriorSource) -> &'static str {
         ScalePriorSource::TooFew => "too_few",
         ScalePriorSource::Suspended => "suspended",
         ScalePriorSource::Disabled => "disabled",
+        ScalePriorSource::MapChanged => "map_changed",
     }
 }
 

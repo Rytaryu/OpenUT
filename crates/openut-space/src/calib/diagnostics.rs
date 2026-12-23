@@ -142,6 +142,7 @@ pub struct FigureEightDiagnostics {
     pub scale_method: Option<ScaleMethod>,
     pub scale_prior_source: Option<super::ScalePriorSource>,
     pub scale_history_count: Option<usize>,
+    pub scale_history_map_check: Option<super::ScaleHistoryMapCheck>,
     pub scale_history_update: Option<super::ScaleHistoryUpdate>,
     pub stage2_reference: Option<Stage2Reference>,
     pub scale_estimator: Option<ScaleEstimator>,

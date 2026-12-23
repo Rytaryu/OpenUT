@@ -35,6 +35,7 @@ struct SavedEntry {
 enum SavedClear {
     Setup,
     Reset,
+    MapChange,
 }
 
 /// Missing files are empty; corrupt or unreadable files let the caller log one warning.
@@ -73,6 +74,7 @@ pub fn read(path: &Path) -> io::Result<ScaleHistory> {
         cleared_by: saved.cleared_by.map(|reason| match reason {
             SavedClear::Setup => ScaleHistoryClear::Setup,
             SavedClear::Reset => ScaleHistoryClear::Reset,
+            SavedClear::MapChange => ScaleHistoryClear::MapChange,
         }),
     })
 }
@@ -113,6 +115,7 @@ pub fn write(path: &Path, history: &ScaleHistory) -> io::Result<()> {
         cleared_by: history.cleared_by.map(|reason| match reason {
             ScaleHistoryClear::Setup => SavedClear::Setup,
             ScaleHistoryClear::Reset => SavedClear::Reset,
+            ScaleHistoryClear::MapChange => SavedClear::MapChange,
         }),
     };
     if saved.entries.len() > SCALE_HISTORY_LIMIT
@@ -267,13 +270,20 @@ pub(crate) fn persist_completed(
         return Ok(None);
     };
     let name = storage.reserve(started_at)?;
+    let previous = flow.scale_history().cloned();
     let Some(update) = flow.commit_scale_history(completed_at, name) else {
         return Ok(None);
     };
-    if update.added {
-        let destination = path.ok_or(io::ErrorKind::NotFound)?;
-        if let Some(history) = flow.scale_history() {
-            write(destination, history)?;
+    if update.added || update.cleared_map_change {
+        let result = path
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+            .and_then(|destination| {
+                flow.scale_history()
+                    .map_or(Ok(()), |history| write(destination, history))
+            });
+        if let Err(error) = result {
+            flow.restore_scale_history(previous);
+            return Err(error);
         }
     }
     Ok(Some(update))
@@ -473,5 +483,32 @@ mod tests {
         assert!(history.entries.is_empty());
         assert_eq!(history.cleared_by, Some(ScaleHistoryClear::Setup));
         assert!(pending.is_none());
+    }
+
+    #[test]
+    fn previous_eight_entry_history_remains_readable_and_map_clear_round_trips() {
+        let path = path();
+        let history = ScaleHistory {
+            entries: (0..8)
+                .map(|index| ScaleHistoryEntry {
+                    completed_at: "2026-12-15T00:00:00.000Z".into(),
+                    attempt: format!("attempt-synthetic-{index}.json"),
+                    scale: 1.02 + f64::from(index) * 0.005,
+                    se: 0.03,
+                    deviation: 0,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        write(&path, &history).unwrap();
+        assert_eq!(read(&path).unwrap(), history);
+        let mut cleared = history;
+        cleared.clear_for_map_change("2026-12-23T00:00:00.000Z".into());
+        write(&path, &cleared).unwrap();
+        assert_eq!(read(&path).unwrap(), cleared);
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json["version"], 1);
+        assert_eq!(json["cleared_by"], "map_change");
+        fs::remove_file(path).unwrap();
     }
 }
