@@ -9,15 +9,18 @@ methods differ only in the prior of the acceleration-term estimate (calib-staged
                 with scale_se_used) of the earlier attempts of the sequence, with the
                 rules of calib-history.md 3 and tau = T
 - hist-3-plain: the median of the last entries only (no deviation rule)
+- hist:         the #1130 revision (adaptive.py): a Huber centre weighted by the standard
+                errors, the width from the night-to-night sd and the error of the centre,
+                and a map change cue that clears the history (the "map" scenarios)
 - oracle:       the true scale of the night (a lower bound)
 
 The history never uses the post-completion interval (D-325).  The post-completion interval
 of every attempt is used for scoring only (walkthrough.md 4.3.9, synth.overlap_rms).
 
 The rule values below were fixed in calib-history.md before this script was run; they
-were not chosen from its output.
+were not chosen from its output.  The same holds for the values of adaptive.py (#1130).
 
-Usage: python3 -I history_synth.py [--sequences N] [--workers W] [--json FILE]
+Usage: python3 -I history_synth.py [--sequences N] [--workers W] [--json FILE] [--scenarios I,J]
 Random numbers come from numpy.random.RandomState seeded by (scenario, sequence, attempt).
 """
 import argparse
@@ -33,6 +36,10 @@ import numpy as np
 import calibref as cr
 import synth
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import adaptive as ad
+
 # calib-history.md 3 (values fixed before the run)
 SCALE_RANGE = (0.85, 1.15)  # 3.2: s_hat inside the scale range
 MAX_SE_USED = 0.08          # 3.2: scale_se_used at most 8%
@@ -44,17 +51,25 @@ TAU_DEFAULT = 0.05
 
 NIGHTS = 7
 PER_NIGHT = 2
-NIGHT_SD = 0.017            # night-to-night sd of the true scale (findings-2026-12-14-night 4.3)
 CHANGE_NIGHT = 3            # 0-based: the environment changes before the 4th night
 
 SCENARIOS = [
-    # name, scale before, scale after the change, acceleration coefficient c [s^2]
-    ("stable 1.07", 1.07, 1.07, 0.0025),
-    ("stable 1.00", 1.00, 1.00, 0.0),
-    ("1.07 -> 1.00", 1.07, 1.00, 0.0025),
-    ("1.00 -> 1.07", 1.00, 1.07, 0.0025),
+    # name, scale before, scale after the change, acceleration coefficient c [s^2],
+    # night-to-night sd of the true scale, map change cue at the first attempt after the change
+    # 12/15 (5.2): night sd 1.7% (findings-2026-12-14-night 4.3); the change has no cue
+    ("stable 1.07", 1.07, 1.07, 0.0025, 0.017, False),
+    ("stable 1.00", 1.00, 1.00, 0.0, 0.017, False),
+    ("1.07 -> 1.00", 1.07, 1.00, 0.0025, 0.017, False),
+    ("1.00 -> 1.07", 1.00, 1.07, 0.0025, 0.017, False),
+    # #1130 (5.2): night sd 0.5% (#1130 body); a change with the cue (map rebuilt) or without
+    ("stable 1.07 n0.5", 1.07, 1.07, 0.0025, 0.005, False),
+    ("stable 1.00 n0.5", 1.00, 1.00, 0.0, 0.005, False),
+    ("1.07 -> 1.00 map n0.5", 1.07, 1.00, 0.0025, 0.005, True),
+    ("1.07 -> 1.00 scale n0.5", 1.07, 1.00, 0.0025, 0.005, False),
+    ("1.00 -> 1.07 map n0.5", 1.00, 1.07, 0.0025, 0.005, True),
+    ("1.00 -> 1.07 scale n0.5", 1.00, 1.07, 0.0025, 0.005, False),
 ]
-METHODS = ["accel-5", "hist-2", "hist-3", "hist-5", "hist-3-plain", "oracle"]
+METHODS = ["accel-5", "hist-2", "hist-3", "hist-5", "hist-3-plain", "hist", "oracle"]
 
 
 def eligible(s_hat, se_used):
@@ -105,14 +120,16 @@ def shrink_to(centre, s_hat, se_used, tau):
 
 def sequence(args):
     si, q = args
-    name, s_before, s_after, coef = SCENARIOS[si]
+    name, s_before, s_after, coef, night_sd, cue = SCENARIOS[si]
     rng_night = np.random.RandomState(20261215 + 100000 * si + 1000 * q)
     hist = {"rules": History(True), "plain": History(False)}
+    adaptive = ad.AdaptiveHistory()
     rows = []
     for night in range(NIGHTS):
         base = s_after if night >= CHANGE_NIGHT else s_before
-        s_true = base * (1.0 + NIGHT_SD * rng_night.normal())
+        s_true = base * (1.0 + night_sd * rng_night.normal())
         for k in range(PER_NIGHT):
+            map_changed = cue and night == CHANGE_NIGHT and k == 0
             rng = np.random.RandomState(20261215 + 100000 * si + 1000 * q + 10 * night + k + 1)
             smp = synth.make_attempt(rng, s_true, coef, "hand")
             att = smp["attempt"]
@@ -131,6 +148,9 @@ def sequence(args):
             for label, tau in (("hist-2", 0.02), ("hist-3", 0.03), ("hist-5", 0.05)):
                 scales[label] = (shrink_to(c_rules, s_hat, se_used, tau) if c_rules is not None
                                  else shrink_to(1.0, s_hat, se_used, TAU_DEFAULT))
+            p_adaptive = None if map_changed else adaptive.prior()
+            scales["hist"] = (shrink_to(p_adaptive[0], s_hat, se_used, p_adaptive[1]) if p_adaptive is not None
+                              else shrink_to(1.0, s_hat, se_used, TAU_DEFAULT))
             res = {}
             for m in METHODS:
                 T = cr.final_transform(att, st1, scales[m])
@@ -138,16 +158,32 @@ def sequence(args):
                 res[m] = {"scale_err": scales[m] / s_true - 1.0, "overlap": synth.overlap_rms(smp, T),
                           "hand": hand, "below": below}
             ok = eligible(s_hat, se_used)
+            if map_changed:
+                adaptive.clear()
             if ok:
                 for h in hist.values():
                     h.add(s_hat, se_used)
+                adaptive.add(s_hat, se_used)
             rows.append({"night": night, "k": k, "s_true": s_true, "s_hat": s_hat, "se_used": se_used,
-                         "centre": c_rules, "centre_plain": c_plain, "eligible": ok, "methods": res})
+                         "centre": c_rules, "centre_plain": c_plain, "eligible": ok, "methods": res,
+                         "adaptive_prior": p_adaptive})
     return {"scenario": si, "sequence": q, "rows": rows,
-            "resets": hist["rules"].resets, "suspends": hist["rules"].suspends}
+            "resets": hist["rules"].resets, "suspends": hist["rules"].suspends,
+            "adaptive_resets": adaptive.resets, "adaptive_suspends": adaptive.suspends}
 
 
-def table(results):
+def stability(seqs, m):
+    """Mean over sequences: sd of the used scale, mean |successive difference| (nights 2-7)."""
+    sds, diffs = [], []
+    for s in seqs:
+        v = np.array([r["methods"][m]["scale_err"] + 1.0 for r in s["rows"] if r["night"] >= 1])
+        v = v * np.array([r["s_true"] for r in s["rows"] if r["night"] >= 1])
+        sds.append(v.std(ddof=1))
+        diffs.append(np.abs(np.diff(v)).mean())
+    return f"{np.mean(sds) * 100:4.2f}% {np.mean(diffs) * 100:4.2f}%"
+
+
+def table(results, scenarios):
     out = []
 
     def agg(rows, m):
@@ -156,7 +192,8 @@ def table(results):
         bl = np.array([r["methods"][m]["below"] for r in rows]) * 1e3
         return f"{np.sqrt((se ** 2).mean()) * 100:5.2f}% {ov.mean():5.1f} {bl.mean():5.1f}"
 
-    for si, (name, *_rest) in enumerate(SCENARIOS):
+    for si in scenarios:
+        name = SCENARIOS[si][0]
         seqs = [r for r in results if r["scenario"] == si]
         rows_all = [row for s in seqs for row in s["rows"]]
         rel = np.array([r["s_hat"] / r["s_true"] - 1 for r in rows_all if np.isfinite(r["se_used"])])
@@ -167,9 +204,15 @@ def table(results):
                    f"se_used median {np.median(se) * 100:.2f}% (10-90%: {np.percentile(se, 10) * 100:.2f}-"
                    f"{np.percentile(se, 90) * 100:.2f}%); eligible {sum(r['eligible'] for r in rows_all)}/{len(rows_all)}; "
                    f"nights 2-{NIGHTS} with a history centre {sum(r['centre'] is not None for r in used)}/{len(used)}")
-        out.append(f"resets {sum(s['resets'] for s in seqs)}, suspensions {sum(s['suspends'] for s in seqs)}")
+        out.append(f"resets {sum(s['resets'] for s in seqs)}, suspensions {sum(s['suspends'] for s in seqs)}; "
+                   f"hist: resets {sum(s['adaptive_resets'] for s in seqs)}, suspensions "
+                   f"{sum(s['adaptive_suspends'] for s in seqs)}, nights 2-{NIGHTS} with a centre "
+                   f"{sum(r['adaptive_prior'] is not None for r in used)}/{len(used)}")
         groups = [(f"nights 2-{NIGHTS}", lambda r: r["night"] >= 1)]
-        if not name.startswith("stable"):
+        if name.startswith("stable"):
+            out.append("used scale, nights 2-7 (sd within a sequence, mean |successive difference|): "
+                       + ", ".join(f"{m} {stability(seqs, m)}" for m in METHODS if m != "oracle"))
+        else:
             groups += [("nights 2-3 (before)", lambda r: r["night"] in (1, 2)),
                        ("change: 1st attempt", lambda r: r["night"] == CHANGE_NIGHT and r["k"] == 0),
                        ("change: 2nd attempt", lambda r: r["night"] == CHANGE_NIGHT and r["k"] == 1),
@@ -189,14 +232,17 @@ def main():
     ap.add_argument("--sequences", type=int, default=24)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--json")
+    ap.add_argument("--scenarios", help="comma-separated scenario indices (default: all)")
     a = ap.parse_args()
-    jobs = [(si, q) for si in range(len(SCENARIOS)) for q in range(a.sequences)]
+    scenarios = ([int(x) for x in a.scenarios.split(",")] if a.scenarios
+                 else list(range(len(SCENARIOS))))
+    jobs = [(si, q) for si in scenarios for q in range(a.sequences)]
     with mp.Pool(a.workers) as pool:
         results = pool.map(sequence, jobs, chunksize=1)
     if a.json:
         with open(a.json, "w", encoding="utf-8") as fh:
             json.dump(results, fh, default=float)
-    print(table(results))
+    print(table(results, scenarios))
 
 
 if __name__ == "__main__":
