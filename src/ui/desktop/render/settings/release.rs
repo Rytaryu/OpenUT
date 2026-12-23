@@ -365,7 +365,7 @@ pub(super) fn report(ui: &mut egui::Ui, state: &mut SettingsState) -> Option<Act
 }
 
 fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
-    let latest = state.available.as_ref().or(state.install_target.as_ref())?;
+    let latest = state.displayed_release()?;
     let mut result = None;
     let feedback: Vec<_> = state.update_notice.clone().into_iter().collect();
     let notes = latest.notes.as_deref().unwrap_or("");
@@ -961,6 +961,82 @@ mod beta_tests {
                 modifiers: egui::Modifiers::NONE,
             })
             .collect()
+    }
+
+    #[test]
+    fn rechecking_after_disabling_beta_keeps_the_actual_download_heading_notes_and_progress() {
+        let context = context();
+        let mut state = SettingsState::default();
+        state.release.integrated = true;
+        state.release.installed = true;
+        state.release.preferences.update_beta = true;
+        let response = br#"[{"draft":false,"prerelease":false,"tag_name":"v1.0.1","body":"stable notes"},{"draft":false,"prerelease":true,"tag_name":"v1.1.0-beta.1","body":"beta notes"}]"#;
+        let selected = |beta| {
+            openut::update::select_release("1.0.0", beta, response)
+                .unwrap()
+                .map(|notice| crate::ui::release::AvailableRelease {
+                    version: notice.version,
+                    page_url: notice.page_url,
+                    notes: notice.notes,
+                    installable: true,
+                })
+        };
+        state.release.checked(selected(true));
+        assert!(
+            state
+                .release
+                .begin_install(crate::ui::release::Busy::default())
+        );
+        state.release.install_phase = InstallPhase::Downloading {
+            read: 25,
+            total: 100,
+        };
+        let (_, before) = frame(&context, &mut state, "1.0.0", Vec::new());
+        state.release.beta_enabled(false);
+        state.release.checked(selected(false));
+        assert_eq!(state.release.available.as_ref().unwrap().version, "1.0.1");
+        let (_, after) = frame(&context, &mut state, "1.0.0", Vec::new());
+        for output in [&before, &after] {
+            assert!(has_text(&output.shapes, "1.1.0-beta.1"));
+            assert!(has_text(&output.shapes, "beta notes"));
+            assert!(!has_text(&output.shapes, "1.0.1"));
+            assert!(!has_text(&output.shapes, "stable notes"));
+            assert!(has_text(&output.shapes, "0.0 / 0.0 MB"));
+            let bar = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Rect(shape)
+                        if shape.fill == LINE && shape.rect.size() == vec2(160.0, 6.0) =>
+                    {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                Shape::Rect(shape) if shape.fill == INK && shape.rect == Rect::from_min_size(bar.min, vec2(40.0, 6.0)))));
+        }
+        assert_eq!(
+            state.release.install_phase,
+            InstallPhase::Downloading {
+                read: 25,
+                total: 100
+            }
+        );
+        assert!(state.release.install_worker_active);
+        for phase in [InstallPhase::Preparing, InstallPhase::Restarting] {
+            state.release.install_phase = phase;
+            let (_, output) = frame(&context, &mut state, "1.0.0", Vec::new());
+            assert!(has_text(&output.shapes, "1.1.0-beta.1"));
+            assert!(has_text(&output.shapes, "beta notes"));
+            assert!(!has_text(&output.shapes, "1.0.1"));
+        }
+        state.release.cancel_install();
+        let (_, output) = frame(&context, &mut state, "1.0.0", Vec::new());
+        assert!(has_text(&output.shapes, "1.0.1"));
+        assert!(has_text(&output.shapes, "stable notes"));
+        assert!(!has_text(&output.shapes, "1.1.0-beta.1"));
     }
 
     #[test]

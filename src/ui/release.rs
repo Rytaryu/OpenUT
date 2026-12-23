@@ -474,6 +474,16 @@ impl ReleaseState {
                 .is_some_and(|release| release.installable)
     }
 
+    /// Progress belongs to the release chosen when installation began, even
+    /// when a preference change selects a different update in the meantime.
+    pub(crate) fn displayed_release(&self) -> Option<&AvailableRelease> {
+        if self.install_phase == InstallPhase::Idle {
+            self.available.as_ref().or(self.install_target.as_ref())
+        } else {
+            self.install_target.as_ref().or(self.available.as_ref())
+        }
+    }
+
     pub(crate) fn checked(&mut self, latest: Option<AvailableRelease>) {
         if self.preferences.update_check {
             self.available = latest;
@@ -610,6 +620,46 @@ pub(crate) fn beta_row_visible(version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn displayed_release_uses_the_install_target_in_every_active_phase() {
+        let mut target = latest();
+        target.version = "1.1.0-beta.1".to_owned();
+        target.notes = Some("beta notes".to_owned());
+        let mut available = latest();
+        available.version = "1.0.1".to_owned();
+        available.notes = Some("stable notes".to_owned());
+        for phase in [
+            InstallPhase::Idle,
+            InstallPhase::Downloading {
+                read: 25,
+                total: 100,
+            },
+            InstallPhase::Preparing,
+            InstallPhase::Restarting,
+        ] {
+            let mut state = ReleaseState {
+                install_phase: phase,
+                install_target: Some(target.clone()),
+                available: Some(available.clone()),
+                ..ReleaseState::default()
+            };
+            assert_eq!(
+                state.displayed_release(),
+                Some(if phase == InstallPhase::Idle {
+                    &available
+                } else {
+                    &target
+                })
+            );
+            state.install_target = None;
+            assert_eq!(state.displayed_release(), Some(&available));
+            state.available = None;
+            assert!(state.displayed_release().is_none());
+            state.install_target = Some(target.clone());
+            assert_eq!(state.displayed_release(), Some(&target));
+        }
+    }
 
     #[test]
     fn beta_controls_follow_the_running_version_and_wait_only_without_another_update() {
@@ -1059,11 +1109,11 @@ mod replay_tests {
         let mut state = ReleaseState::new(true, false, ReleaseSettings::default());
         state.installed = true;
         let mut schedule = CheckSchedule::new(true, Duration::ZERO);
-        let response = br#"[{"draft":false,"prerelease":false,"tag_name":"v1.0.1"},{"draft":false,"prerelease":true,"tag_name":"v1.1.0-beta.1"}]"#;
+        let response = br#"[{"draft":false,"prerelease":false,"tag_name":"v1.0.1","body":"stable notes"},{"draft":false,"prerelease":true,"tag_name":"v1.1.0-beta.1","body":"beta notes"}]"#;
         let view = |notice: &openut::update::ReleaseNotice| AvailableRelease {
             version: notice.version.clone(),
             page_url: notice.page_url.clone(),
-            notes: None,
+            notes: notice.notes.clone(),
             installable: true,
         };
         let mut previous_check = None;
@@ -1118,6 +1168,18 @@ mod replay_tests {
                             "1.0.1"
                         }
                     );
+                    let displayed = state.displayed_release().unwrap();
+                    assert_eq!(displayed.version, "1.1.0-beta.1");
+                    assert_eq!(displayed.notes.as_deref(), Some("beta notes"));
+                    if event == "check-stable" {
+                        assert_eq!(
+                            state.install_phase,
+                            InstallPhase::Downloading {
+                                read: 25,
+                                total: 100,
+                            }
+                        );
+                    }
                 }
                 "begin-update" => assert!(state.begin_install(Busy::default())),
                 "download-progress" => {
