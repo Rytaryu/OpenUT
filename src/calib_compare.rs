@@ -18,7 +18,7 @@ use crate::calib_flow::{CalibrationFlowConfig, replay_attempt};
 mod history;
 mod report;
 mod types;
-pub use history::HistoryReport;
+pub use history::{AdaptiveHistoryReport, HistoryReport};
 pub use types::{
     ComparisonReport, EvaluationCell, Method, MethodOutcome, RecordReport, SyntheticTruth,
 };
@@ -129,6 +129,7 @@ pub fn compare_directory_with_history_clears(
     };
     let mut inputs = Vec::new();
     let mut history = ScaleHistory::default();
+    let mut adaptive_history = ScaleHistory::default();
     for (path, result) in loaded {
         let file_name = path
             .file_name()
@@ -138,6 +139,7 @@ pub fn compare_directory_with_history_clears(
         let cleared_before = clear_names.contains(path.file_name().unwrap_or_default());
         if cleared_before {
             history.clear_for_setup(String::new());
+            adaptive_history.clear_for_setup(String::new());
         }
         let (record, input) = match result {
             Ok((trace, truth, recorded_center)) => {
@@ -150,6 +152,11 @@ pub fn compare_directory_with_history_clears(
                     ..FigureEightConfig::default()
                 };
                 let prior = history.legacy_prior(true, &prior_config);
+                let (map_changed, map_check) = history::recorded_map_change(&trace);
+                if map_changed {
+                    adaptive_history.clear_for_map_change(trace.started_at_unix_ms.to_string());
+                }
+                let adaptive_prior = adaptive_history.prior(true, &prior_config);
                 let metadata = replay_method(&trace, Method::Accel5, &common_overrides, None);
                 let (update, failure) = history::update(
                     &mut history,
@@ -158,6 +165,16 @@ pub fn compare_directory_with_history_clears(
                     &canonical,
                     metadata.1.as_ref(),
                 );
+                let (mut adaptive_update, adaptive_failure) = history::update_adaptive(
+                    &mut adaptive_history,
+                    &trace,
+                    &file_name,
+                    &canonical,
+                    metadata.1.as_ref(),
+                );
+                if let Some(update) = &mut adaptive_update {
+                    update.cleared_map_change = map_changed;
+                }
                 let history_report = HistoryReport {
                     prior,
                     update,
@@ -166,6 +183,13 @@ pub fn compare_directory_with_history_clears(
                     cleared_before,
                     scale: metadata.1.as_ref().and_then(|d| d.accel_scale),
                     se: metadata.1.as_ref().and_then(|d| d.scale_se_used),
+                    adaptive: AdaptiveHistoryReport {
+                        prior: adaptive_prior,
+                        update: adaptive_update,
+                        failure: adaptive_failure,
+                        map_changed,
+                        map_check,
+                    },
                 };
                 compare_record(
                     file_name,
@@ -305,7 +329,13 @@ fn compare_record(
                 &trace,
                 *method,
                 common,
-                record.history.as_ref().map(|h| h.prior),
+                record.history.as_ref().map(|h| {
+                    if *method == Method::Hist {
+                        h.adaptive.prior
+                    } else {
+                        h.prior
+                    }
+                }),
             )
             .0
         };
@@ -360,6 +390,12 @@ fn method_config(
     let mut config = trace.config.clone();
     common(&mut config);
     method.configure(&mut config);
+    if method == Method::Hist
+        && let Some(prior) = prior
+    {
+        config.fit.scale_prior_center = prior.center;
+        config.fit.scale_prior_sd = prior.sd;
+    }
     if let (Some(width), Some(prior)) = (method.history_sd(), prior) {
         config.fit.scale_prior_center = prior.center;
         config.fit.scale_prior_sd = if prior.source == ScalePriorSource::History {

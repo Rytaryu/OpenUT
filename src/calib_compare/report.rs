@@ -35,16 +35,23 @@ impl ComparisonReport {
         )?;
         writeln!(
             out,
-            "\n| 番号 | ファイル名 | off_pivot_rms_m | 区間（秒） | ŝ_s | ŝ_a | β̂（s²） | scale_se_used | 戻した理由 | 診断の失敗 | 評価から除く理由 | 履歴 ŝ | 履歴 se | 履歴への追加 | z | 外れた向き | 作り直し | 消去指定 | hist-3 中心 | 記録のscale_prior_center | 完了後の倍率（参考） | HAC標準誤差/倍率 | 完了後の秒 | 参考値なしの理由 |"
+            "\n| 番号 | ファイル名 | off_pivot_rms_m | 区間（秒） | ŝ_s | ŝ_a | β̂（s²） | scale_se_used | 戻した理由 | 診断の失敗 | 評価から除く理由 | 履歴 ŝ | 履歴 se | 履歴への追加 | z | 外れた向き | 作り直し | 消去指定 | hist-3 中心 | 記録のscale_prior_center | 完了後の倍率（参考） | HAC標準誤差/倍率 | 完了後の秒 | 参考値なしの理由 | hist 中心 | hist 幅 | hist z | hist 外れたか | 地図変更 | 地図変更の理由 | 手の位置の距離(m) |"
         )?;
-        writeln!(
-            out,
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
-        )?;
+        writeln!(out, "|{}|", ["---"; 31].join("|"))?;
         for (i, record) in self.records.iter().enumerate() {
             let d = record.diagnostics.as_ref();
             let h = record.history.as_ref();
             let update = h.and_then(|h| h.update);
+            let adaptive = h.map(|h| &h.adaptive);
+            let adaptive_update = adaptive.and_then(|h| h.update);
+            let map_check = adaptive.and_then(|h| h.map_check);
+            let map_changed = adaptive.and_then(|h| {
+                if h.map_changed {
+                    Some(true)
+                } else {
+                    h.map_check.map(|check| check.changed)
+                }
+            });
             let reference = record
                 .after_reference
                 .as_ref()
@@ -73,7 +80,7 @@ impl ComparisonReport {
                 .or_else(|| record.after_reference_failure.clone());
             writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 i + 1,
                 markdown(&record.file_name),
                 number(d.and_then(|d| d.off_pivot_rms_m)),
@@ -110,6 +117,15 @@ impl ComparisonReport {
                     .as_deref()
                     .map(markdown)
                     .unwrap_or_else(|| "—".into()),
+                number(adaptive.map(|h| h.prior.center)),
+                number(adaptive.map(|h| h.prior.sd)),
+                number(adaptive_update.and_then(|u| u.z)),
+                adaptive_update.map_or_else(|| "—".into(), |u| (u.deviation != 0).to_string()),
+                map_changed.map_or_else(|| "—".into(), |changed| changed.to_string()),
+                map_check
+                    .and_then(|check| check.reason)
+                    .map_or("—", |reason| reason.name()),
+                number(map_check.and_then(|check| check.hand_distance_m)),
             )?;
         }
         writeln!(out, "\n## 記録ごとの結果\n")?;
