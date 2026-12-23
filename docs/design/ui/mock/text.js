@@ -396,7 +396,7 @@
         // where or why the scan fell short is not known (design 7.4 1; U-70), so nothing more than to start again
         quality: "もう一度|セットアップしてください",
         // One action, like the other stopped screens (README chapter 9, rule 5). The way out when the screen comes back
-        // again (VIVE Hub; design 7.4 2 (3)) is not shown here; where to show it is up to the PM (#898; setup.md 2.2).
+        // again (VIVE Hub; design 7.4 2 (3)) is not shown here; the user guide covers it (#908, D-310; setup.md 2.2).
         qualityMissing: "もう一度|セットアップしてください",
       },
       cancel: "取り消す",
