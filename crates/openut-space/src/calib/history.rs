@@ -175,6 +175,11 @@ impl ScaleHistory {
         if !precision.is_finite() || precision <= 0.0 {
             return None;
         }
+        let (min, max) = recent
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), entry| {
+                (min.min(entry.scale), max.max(entry.scale))
+            });
         let mut center = self.median_recent(SCALE_HISTORY_LIMIT)?;
         for _ in 0..100 {
             let (weighted, weight) =
@@ -195,6 +200,9 @@ impl ScaleHistory {
             if !next.is_finite() {
                 return None;
             }
+            // Positive weights keep the exact mean inside the input bounds.
+            // Correct only floating-point overshoot, preserving the iteration.
+            let next = next.clamp(min, max);
             let done = (next - center).abs() <= 1e-12;
             center = next;
             if done {
@@ -550,6 +558,63 @@ mod adaptive_tests {
             (actual - expected).abs() <= 1e-12,
             "{actual:.16} != {expected:.16}"
         );
+    }
+
+    #[test]
+    fn positive_weighted_centers_stay_within_the_recent_input_bounds() {
+        for scale in [0.85, 0.97, 1.0, 1.03, 1.15] {
+            for se in [0.0, 0.01, 0.02, 0.03, 0.08] {
+                for count in 3..=SCALE_HISTORY_LIMIT {
+                    let (center, sd) = history(&vec![(scale, se); count]).raw_prior().unwrap();
+                    assert_eq!(center, scale, "scale={scale} se={se} count={count}");
+                    assert!(sd.is_finite() && sd >= SCALE_HISTORY_MIN_SD);
+                }
+            }
+        }
+        for min in [0.85_f64, 1.03, f64::from_bits(1.15_f64.to_bits() - 1)] {
+            let max = f64::from_bits(min.to_bits() + 1);
+            let pairs: Vec<_> = (0..16)
+                .map(|index| {
+                    let errors = [0.0, 0.01, 0.02, 0.03, 0.08];
+                    (
+                        if index % 2 == 0 { min } else { max },
+                        errors[index % errors.len()],
+                    )
+                })
+                .collect();
+            let (center, sd) = history(&pairs).raw_prior().unwrap();
+            assert!((min..=max).contains(&center));
+            assert!(sd.is_finite() && sd >= SCALE_HISTORY_MIN_SD);
+        }
+        for shift in 0..16 {
+            let pairs: Vec<_> = (0..16)
+                .map(|index| {
+                    let scales = [
+                        0.85,
+                        f64::from_bits(0.85_f64.to_bits() + 1),
+                        1.0,
+                        f64::from_bits(1.15_f64.to_bits() - 1),
+                        1.15,
+                    ];
+                    let errors = [0.0, 0.01, 0.02, 0.03, 0.08];
+                    (
+                        scales[(index + shift) % scales.len()],
+                        errors[(index * 3 + shift) % errors.len()],
+                    )
+                })
+                .collect();
+            let (center, sd) = history(&pairs).raw_prior().unwrap();
+            let min = pairs
+                .iter()
+                .map(|&(value, _)| value)
+                .fold(f64::INFINITY, f64::min);
+            let max = pairs
+                .iter()
+                .map(|&(value, _)| value)
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(center.is_finite() && (min..=max).contains(&center));
+            assert!(sd.is_finite() && sd >= SCALE_HISTORY_MIN_SD);
+        }
     }
 
     #[test]

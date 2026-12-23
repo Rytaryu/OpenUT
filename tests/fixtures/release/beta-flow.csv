@@ -1,0 +1,12 @@
+at_ms,event
+0,check-before-switch
+10,beta-on
+20,old-result
+30,check-beta
+40,begin-update
+50,download-progress
+60,beta-off
+70,check-stable
+80,disable-check
+90,beta-on-while-disabled
+100,no-disabled-check

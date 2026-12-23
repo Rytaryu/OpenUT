@@ -193,6 +193,12 @@ fn valid(row: &Row) -> bool {
                         "not_ready",
                         "still",
                         "ood",
+                        "far",
+                        "residual",
+                        "agreed",
+                        "timeout",
+                        "runaway",
+                        "guarded",
                     ]
                     .contains(&reason)
                 })
@@ -263,6 +269,7 @@ mod variant_tests {
 
     #[test]
     fn experimental_header_and_events_round_trip_through_the_mr1_reader() {
+        use openut_space::estimate::{EventKind, Reason};
         let settings = Settings {
             send_velocity: true,
             angular_velocity: crate::motion_record::AngularVelocity::Local,
@@ -288,16 +295,22 @@ mod variant_tests {
         let value: Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(value["settings"]["estimate_method"], "ridge");
         assert_eq!(value["settings"]["estimate_gate"], "turn");
-        for reason in [
-            None,
-            Some(openut_space::estimate::Reason::Still),
-            Some(openut_space::estimate::Reason::Ood),
+        for (kind, reason, expected) in [
+            (EventKind::Hold, None, None),
+            (EventKind::Hold, Some(Reason::Still), Some("still")),
+            (EventKind::Hold, Some(Reason::Ood), Some("ood")),
+            (EventKind::Runaway, Some(Reason::Far), Some("far")),
+            (EventKind::Runaway, Some(Reason::Residual), Some("residual")),
+            (EventKind::Recover, Some(Reason::Agreed), Some("agreed")),
+            (EventKind::Recover, Some(Reason::Timeout), Some("timeout")),
+            (EventKind::Start, Some(Reason::Runaway), Some("runaway")),
+            (EventKind::Start, Some(Reason::Guarded), Some("guarded")),
         ] {
             let row = Row::Est(
                 openut_space::estimate::Event {
                     at_us: 10,
                     dev: 0,
-                    kind: openut_space::estimate::EventKind::Hold,
+                    kind,
                     reference: Some(openut_space::estimate::ReferenceId::Ridge),
                     score_mm: Some(12),
                     offset_mm: 3,
@@ -321,6 +334,7 @@ mod variant_tests {
             assert_eq!(reader.stats().unknown_fields, 0);
             let value: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(value["ref"], "ridge");
+            assert_eq!(value["reason"].as_str(), expected);
             assert!(value.get("position").is_none());
             assert!(value.get("rotation").is_none());
         }

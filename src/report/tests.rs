@@ -1,4 +1,33 @@
 use super::*;
+
+#[test]
+fn prepared_environment_reports_the_typed_beta_preference() {
+    for value in ["true", "false", "'private-value'"] {
+        let config = format!("[update]\ncheck = false\nbeta = {value}\n");
+        let bundle = prepare(
+            &Environment::default(),
+            Some(&config),
+            Vec::new(),
+            None,
+            KnownValues::default(),
+            now(),
+        )
+        .unwrap();
+        let environment = bundle
+            .entries
+            .iter()
+            .find(|entry| entry.name == "environment.txt")
+            .unwrap();
+        let text = std::str::from_utf8(&environment.bytes).unwrap();
+        match value {
+            "false" => assert!(!text.contains("update.beta")),
+            "true" => assert!(text.contains("update.beta = true")),
+            _ => assert!(text.contains("update.beta = （読めない値）")),
+        }
+        assert!(text.contains("update.check = false"));
+        assert!(!text.contains("private-value"));
+    }
+}
 use openut_dongle::record::{Device, EndReason, Header, Mode, RawReport, Record, RecordWriter};
 
 mod attempts;

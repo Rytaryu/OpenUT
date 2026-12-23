@@ -73,10 +73,23 @@ fn collect(
     history: ScaleHistory,
     enabled: bool,
 ) -> CalibrationFlow {
+    collect_with_center_override(trace, previous, history, enabled, None)
+}
+
+fn collect_with_center_override(
+    trace: &AttemptTrace,
+    previous: Option<CalibrationRecord>,
+    history: ScaleHistory,
+    enabled: bool,
+    center_override: Option<f64>,
+) -> CalibrationFlow {
     let mut flow = CalibrationFlow::new(trace.config.clone(), AxisMap::IDENTITY, previous);
     flow.set_fingerprint(Some(fingerprint()));
     flow.set_scale_history(history, enabled);
     assert!(flow.start_at(Duration::ZERO, trace.started_at_unix_ms));
+    if let Some(center) = center_override {
+        flow.config.fit.scale_prior_center = center;
+    }
     for event in &trace.events {
         match *event {
             AttemptEvent::Tracker { device, sample }
@@ -458,4 +471,114 @@ fn replay_config_overrides_do_not_relabel_a_new_fit_with_the_recorded_map_cue() 
             assert!(diagnostic.scale_history_update.is_none());
         }
     }
+}
+
+#[test]
+fn saved_endpoint_history_keeps_the_next_staged_accel_calibration_solvable() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/calib-synthetic/scale-107-accel.json");
+    let mut trace = crate::calib_attempt::read(&fixture).unwrap();
+    trace.config.fit.scale_method = ScaleMethod::Staged;
+    trace.config.fit.scale_estimator = ScaleEstimator::Accel;
+    // Use the live runtime's supported range, retaining the fixture's poses,
+    // timestamps and every other setting, including the original prior width.
+    trace.config.fit.min_scale = FigureEightConfig::default().min_scale;
+    trace.config.fit.max_scale = FigureEightConfig::default().max_scale;
+    assert_eq!(
+        (trace.config.fit.min_scale, trace.config.fit.max_scale),
+        (0.85, 1.15)
+    );
+    let directory = crate::paths::TestDirectory::new().unwrap();
+    let path = directory.0.join("calibration-history.json");
+    let mut failures = Vec::new();
+    for (scale, se, count) in [(0.85, 0.03, 5), (1.15, 0.02, 6)] {
+        let mut stored = ScaleHistory::default();
+        for _ in 0..count {
+            let update = stored.add(ScaleHistoryEntry {
+                completed_at: "2026-12-23T00:00:00.000Z".into(),
+                attempt: "attempt-boundary-synthetic.json".into(),
+                scale,
+                se,
+                deviation: 0,
+            });
+            assert!(update.added);
+        }
+        crate::calib_history::write(&path, &stored).unwrap();
+        let loaded = crate::calib_history::read(&path).unwrap();
+        assert_eq!(loaded, stored);
+        let prior = loaded.prior(true, &trace.config.fit);
+        println!(
+            "endpoint={scale:.17} se={se:.17} count={count} prior={:.17} range={:.2}..{:.2}",
+            prior.center, trace.config.fit.min_scale, trace.config.fit.max_scale
+        );
+        assert_eq!(prior.source, ScalePriorSource::History);
+        let mut control =
+            collect_with_center_override(&trace, None, loaded.clone(), true, Some(scale));
+        if control.is_collecting() {
+            control.tick(
+                trace.elapsed + Duration::from_millis(35),
+                trace.started_at_unix_ms / 1_000,
+            );
+        }
+        if matches!(control.state, State::Saving(_)) {
+            control.finish_save(true);
+        }
+        let control_attempt = control
+            .take_attempts()
+            .pop()
+            .expect("correcting only the centre must finish");
+        println!(
+            "endpoint={scale:.17} center_only_control={:?}",
+            control_attempt.trace.end
+        );
+        assert_eq!(control_attempt.trace.end, AttemptEnd::Completed);
+        let mut flow = collect(&trace, None, loaded, true);
+        if flow.is_collecting() {
+            flow.tick(
+                trace.elapsed + Duration::from_millis(35),
+                trace.started_at_unix_ms / 1_000,
+            );
+        }
+        if matches!(flow.state, State::Saving(_)) {
+            flow.finish_save(true);
+        }
+        if flow.is_collecting() {
+            // Preserve the failed fit diagnostic without adding different poses
+            // or changing the fixture's collection/solver configuration.
+            flow.cancel_at(trace.elapsed + Duration::from_millis(35));
+        }
+        let attempt = flow
+            .take_attempts()
+            .pop()
+            .expect("the accepted fixture must finish an attempt");
+        let diagnostic = attempt.trace.diagnostics.as_ref().unwrap();
+        println!(
+            "endpoint={scale:.17} end={:?} fit_error={:?}",
+            attempt.trace.end, diagnostic.fit_error
+        );
+        if prior.center != scale || attempt.trace.end != AttemptEnd::Completed {
+            failures.push((scale, prior.center, attempt.trace.end, diagnostic.fit_error));
+        } else {
+            let replayed = replay_attempt(&attempt.trace, attempt.trace.config.clone()).unwrap();
+            assert_eq!(replayed.trace.end, AttemptEnd::Completed);
+            assert_eq!(
+                replayed
+                    .trace
+                    .diagnostics
+                    .as_ref()
+                    .unwrap()
+                    .fit
+                    .as_ref()
+                    .unwrap()
+                    .fit
+                    .unwrap()
+                    .calibration,
+                diagnostic.fit.as_ref().unwrap().fit.unwrap().calibration
+            );
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "endpoint histories must remain solvable: {failures:?}"
+    );
 }

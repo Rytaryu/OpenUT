@@ -103,7 +103,10 @@ impl ReleaseDesktop {
         if let Some(ticket) = self.checks.tick(self.origin.elapsed()) {
             self.check = Some((
                 ticket,
-                openut::update_io::start_check(openut::VERSION.to_owned()),
+                openut::update_io::start_check(
+                    openut::VERSION.to_owned(),
+                    state.preferences.update_beta,
+                ),
             ));
         }
         if let Some((ticket, result)) =
@@ -120,15 +123,17 @@ impl ReleaseDesktop {
             if let Err(failure) = &result {
                 openut::run::restart_notice(&failure.log_line());
             }
-            self.checks.complete(ticket, result);
+            let accepted = self.checks.complete(ticket, result);
             self.check = None;
-            state.checked(self.checks.notice().map(|release| AvailableRelease {
-                version: release.version.clone(),
-                page_url: release.page_url.clone(),
-                notes: release.notes.clone(),
-                installable: release.assets.is_some(),
-            }));
-            changed = true;
+            if accepted {
+                state.checked(self.checks.notice().map(|release| AvailableRelease {
+                    version: release.version.clone(),
+                    page_url: release.page_url.clone(),
+                    notes: release.notes.clone(),
+                    installable: release.assets.is_some(),
+                }));
+                changed = true;
+            }
         }
         let driver_result = self
             .driver
@@ -270,6 +275,25 @@ impl ReleaseDesktop {
                 }
                 state.save_result(
                     SettingRow::UpdateCheck,
+                    result.map_err(|_| "設定を保存できませんでした".to_owned()),
+                );
+            }
+            Action::Beta(value) => {
+                let result = self
+                    .config
+                    .as_deref()
+                    .ok_or(std::io::ErrorKind::NotFound.into())
+                    .and_then(|path| ReleaseSettings::set_update_beta(path, value));
+                match &result {
+                    Ok(()) => {
+                        release.beta_enabled(value);
+                        self.checks.reselect(self.origin.elapsed());
+                        self.check = None;
+                    }
+                    Err(error) => openut::watcher::log_ui_failure("設定の保存", error.kind()),
+                }
+                state.save_result(
+                    SettingRow::UpdateBeta,
                     result.map_err(|_| "設定を保存できませんでした".to_owned()),
                 );
             }
@@ -505,6 +529,34 @@ mod tests {
     use openut_core::display::Overall;
 
     #[test]
+    fn failed_beta_save_keeps_the_saved_switch_notification_and_install_state() {
+        for beta in [false, true] {
+            let mut state = SettingsState::default();
+            state.release.preferences.update_beta = beta;
+            state.release.available = Some(AvailableRelease {
+                version: "1.1.0-beta.2".to_owned(),
+                page_url: "https://example.invalid".to_owned(),
+                notes: None,
+                installable: true,
+            });
+            state
+                .release
+                .install_target
+                .clone_from(&state.release.available);
+            state.release.install_phase = InstallPhase::Downloading {
+                read: 25,
+                total: 100,
+            };
+            state.release.install_worker_active = true;
+            let previous = state.release.clone();
+            let mut desktop = ReleaseDesktop::new(None, false, &state.release);
+            desktop.action(Action::Beta(!beta), &mut state);
+            assert_eq!(state.release, previous);
+            assert_eq!(state.save_error, Some(SettingRow::UpdateBeta));
+        }
+    }
+
+    #[test]
     fn startup_channel_keeps_unknown_values_until_a_reply_and_drops_a_stopped_worker() {
         let preferences = ReleaseSettings {
             update_check: false,
@@ -575,7 +627,7 @@ mod tests {
         assert!(state.available.is_none());
 
         let mut transport = FakeTransport { calls: 0 };
-        send.send(check_with(true, "0.1.0", &mut transport))
+        send.send(check_with(true, "0.1.0", false, &mut transport))
             .unwrap();
         assert_eq!(transport.calls, 1);
         assert!(desktop.poll(&mut state));

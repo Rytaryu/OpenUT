@@ -16,6 +16,7 @@ use openut_space::{Quat, Vec3};
 
 fn legacy_params() -> Params {
     Params {
+        guard_start: 0.0,
         ridge_refs: 1.0,
         ridge_hip: 0.0,
         ridge_mu: 0.001,
@@ -141,6 +142,12 @@ fn fold_events(hash: &mut u64, events: &[Event]) {
                 Some(Reason::NotReady) => 8,
                 Some(Reason::Still) => 9,
                 Some(Reason::Ood) => 10,
+                Some(Reason::Far) => 11,
+                Some(Reason::Residual) => 12,
+                Some(Reason::Agreed) => 13,
+                Some(Reason::Timeout) => 14,
+                Some(Reason::Runaway) => 15,
+                Some(Reason::Guarded) => 16,
             },
         );
     }

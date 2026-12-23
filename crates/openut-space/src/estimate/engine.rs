@@ -115,6 +115,7 @@ struct Pending {
 struct History {
     at_us: u64,
     reference: ReferenceId,
+    mask: u8,
     position: Vec3,
     residual: f64,
 }
@@ -138,6 +139,7 @@ struct Tracker {
     blend: Option<Blend>,
     pending: Option<Pending>,
     history: VecDeque<History>,
+    far_history: VecDeque<(u64, Vec3)>,
     runaway_since: Option<u64>,
     runaway_end_since: Option<u64>,
     runaway_start: Option<u64>,
@@ -163,6 +165,7 @@ impl Default for Tracker {
             blend: None,
             pending: None,
             history: VecDeque::new(),
+            far_history: VecDeque::new(),
             runaway_since: None,
             runaway_end_since: None,
             runaway_start: None,
@@ -406,6 +409,13 @@ impl Estimator {
         })
     }
 
+    /// A stopped runaway can be estimating or holding without a usable model.
+    pub fn runaway_active(&self, dev: u32) -> bool {
+        self.trackers
+            .get(&dev)
+            .is_some_and(|t| t.runaway_start.is_some())
+    }
+
     /// Changes calibration availability and discards all dependent learning.
     pub fn set_calibrated(&mut self, available: bool, at_us: u64) -> Vec<Event> {
         if self.calibrated == available {
@@ -567,6 +577,12 @@ impl Estimator {
             Vec::new()
         };
         let ridge_refs = guarded(&refs, &self.guards, sample.at_us);
+        let guarded_start = self.params.guard_start == 1.0
+            && self.params.learn_guard == 1.0
+            && self
+                .learning_guards
+                .get(&sample.dev)
+                .is_some_and(|guard| sample.at_us < guard.excluded_until);
         let t = self.trackers.entry(sample.dev).or_default();
         t.pending = None;
         t.ridge_available_mask = None;
@@ -672,13 +688,23 @@ impl Estimator {
         let mut state = sample.state;
         let mut velocity = sample.velocity;
         let mut clamped = false;
-        if status == 2 && t.phase == Phase::Runaway {
-            if runaway_ended(t, &sample, &refs, &self.params) {
-                if t.runaway_start.is_some_and(|start| {
-                    seconds(sample.at_us.saturating_sub(start)) >= self.params.runaway_max_s
-                }) && let Some(id) = t.active.as_ref().map(|a| a.reference)
+        if status == 2 && t.runaway_start.is_some() {
+            if let Some(reason) = runaway_ended(t, &sample, &refs, frame.as_ref(), &self.params) {
+                // A timeout discards only the model actually used for output.
+                // Holding without a model must not erase otherwise useful fits.
+                let reference = t
+                    .ridge_active
+                    .as_ref()
+                    .map(|_| ReferenceId::Ridge)
+                    .or_else(|| t.active.as_ref().map(|a| a.reference));
+                if reason == Reason::Timeout
+                    && let Some(id) = reference
                 {
-                    t.pairs.remove(&id);
+                    if id == ReferenceId::Ridge {
+                        t.ridge = None;
+                    } else {
+                        t.pairs.remove(&id);
+                    }
                     events.push(event(
                         sample.dev,
                         sample.at_us,
@@ -689,7 +715,28 @@ impl Estimator {
                         Some(Reason::Outlier),
                     ));
                 }
+                let first = events.len();
                 begin_blend(t, &sample, &self.params, &mut events);
+                if !events[first..].iter().any(|e| e.kind == EventKind::Recover) {
+                    events.insert(
+                        first,
+                        event(
+                            sample.dev,
+                            sample.at_us,
+                            EventKind::Recover,
+                            reference,
+                            None,
+                            0.0,
+                            Some(reason),
+                        ),
+                    );
+                } else {
+                    for event in &mut events[first..] {
+                        if event.kind == EventKind::Recover {
+                            event.reason = Some(reason);
+                        }
+                    }
+                }
             }
         } else if status == 2 && matches!(t.phase, Phase::Estimating | Phase::Holding) {
             begin_blend(t, &sample, &self.params, &mut events);
@@ -697,28 +744,125 @@ impl Estimator {
             && t.phase == Phase::Tracking
             && self.runaway
             && self.calibrated
-            && runaway_detected(t, &sample, &refs, &self.params)
+            && let Some(reason) =
+                runaway_detected(t, &sample, &refs, frame.as_ref(), self.gate, &self.params)
         {
-            connect(
+            t.runaway_start = Some(sample.at_us);
+            let first = events.len();
+            connect_runaway(
                 t,
                 &sample,
                 &refs,
+                frame.as_ref(),
                 &self.params,
+                self.gate,
                 EventKind::Runaway,
                 &mut events,
             );
-            if t.active.is_some() {
-                t.phase = Phase::Runaway;
-                t.runaway_start = Some(sample.at_us);
+            if !events[first..].iter().any(|e| e.kind == EventKind::Runaway) {
+                events.insert(
+                    first,
+                    event(
+                        sample.dev,
+                        sample.at_us,
+                        EventKind::Runaway,
+                        None,
+                        None,
+                        0.0,
+                        Some(reason),
+                    ),
+                );
+            } else {
+                for event in &mut events[first..] {
+                    if event.kind == EventKind::Runaway {
+                        event.reason = Some(reason);
+                    }
+                }
             }
         }
-        if status == 4 || (status == 2 && t.phase == Phase::Runaway) {
-            let was_runaway = t.phase == Phase::Runaway;
+        if status == 4 && t.runaway_start.take().is_some() {
+            t.turned = true;
+            if t.active.is_some() || t.ridge_active.is_some() {
+                let metadata = t
+                    .ridge_active
+                    .as_ref()
+                    .map(|a| {
+                        let mut p = self.params.clone();
+                        p.offset_tau_s = p.ridge_offset_tau_s;
+                        (
+                            ReferenceId::Ridge,
+                            a.model.score,
+                            a.offset
+                                .value(seconds(sample.at_us.saturating_sub(a.at_us)), &p)
+                                .norm(),
+                        )
+                    })
+                    .or_else(|| {
+                        t.active.as_ref().map(|a| {
+                            (
+                                a.reference,
+                                t.pairs.get(&a.reference).and_then(Pair::score),
+                                a.offset
+                                    .value(
+                                        seconds(sample.at_us.saturating_sub(a.at_us)),
+                                        &self.params,
+                                    )
+                                    .norm(),
+                            )
+                        })
+                    });
+                if let Some((reference, score, offset)) = metadata {
+                    events.push(event(
+                        sample.dev,
+                        sample.at_us,
+                        EventKind::Start,
+                        Some(reference),
+                        score,
+                        offset,
+                        Some(Reason::Runaway),
+                    ));
+                }
+                t.phase = Phase::Estimating;
+            }
+        } else if status == 4
+            && guarded_start
+            && self.gate == Gate::Turn
+            && matches!(previous_phase, Phase::Tracking | Phase::Blending)
+            && self.calibrated
+        {
+            // Evaluate the same selection as a turned loss without changing
+            // the old Still branch unless its starting offset needs repair.
+            let mut probe = t.clone();
+            let mut selected = Vec::new();
+            connect_runaway(
+                &mut probe,
+                &sample,
+                &refs,
+                frame.as_ref(),
+                &self.params,
+                self.gate,
+                EventKind::Start,
+                &mut selected,
+            );
+            let fixing = probe.active.as_ref().is_some_and(|a| a.offset.fixing)
+                || probe.ridge_active.as_ref().is_some_and(|a| a.offset.fixing);
+            if fixing {
+                for event in &mut selected {
+                    if event.kind == EventKind::Start {
+                        event.reason = Some(Reason::Guarded);
+                    }
+                }
+                *t = probe;
+                events.extend(selected);
+            }
+        }
+        if status == 4 || (status == 2 && t.runaway_start.is_some()) {
+            let was_runaway = t.runaway_start.is_some();
             let mut active_available = t
                 .active
                 .as_ref()
                 .is_some_and(|a| refs.contains_key(&a.reference));
-            if status == 4
+            if (status == 4 || was_runaway)
                 && let Some(active) = &t.ridge_active
             {
                 active_available = frame.as_ref().is_some_and(|frame| {
@@ -752,16 +896,17 @@ impl Estimator {
             }
             // Mode 2 revisits ridge candidates after every turned loss pose,
             // including while a still-available joint fallback is active.
-            if status == 4
+            if (status == 4 || was_runaway)
                 && self.method == Method::Ridge
-                && self.gate == Gate::Turn
+                && (self.gate == Gate::Turn || was_runaway)
                 && self.params.turn_ood == 2.0
-                && t.turned
+                && (t.turned || was_runaway)
                 && t.ridge_active.is_none()
                 && t.active.is_some()
-                && t.phase == Phase::Estimating
+                && matches!(t.phase, Phase::Estimating | Phase::Runaway)
                 && let (Some(ridge), Some(frame)) = (&t.ridge, &frame)
-                && let Candidate::Available(next) = ridge.candidate(frame, true, &self.params)
+                && let Candidate::Available(next) =
+                    ridge.candidate(frame, self.gate == Gate::Turn, &self.params)
                 && return_to_ridge(t, &sample, &refs, frame, next, &self.params, &mut events)
             {
                 active_available = true;
@@ -773,7 +918,20 @@ impl Estimator {
                     _ => EventKind::Start,
                 };
                 if self.calibrated {
-                    if status == 4 && (self.method == Method::Ridge || self.gate == Gate::Turn) {
+                    if was_runaway {
+                        connect_runaway(
+                            t,
+                            &sample,
+                            &refs,
+                            frame.as_ref(),
+                            &self.params,
+                            self.gate,
+                            kind,
+                            &mut events,
+                        );
+                    } else if status == 4
+                        && (self.method == Method::Ridge || self.gate == Gate::Turn)
+                    {
                         connect_experimental(
                             t,
                             &sample,
@@ -819,7 +977,11 @@ impl Estimator {
                         position = last + limited(position - last, self.params.max_speed_m_s * dt);
                     }
                     clamped = position != before;
-                    t.phase = Phase::Estimating;
+                    t.phase = if was_runaway {
+                        Phase::Runaway
+                    } else {
+                        Phase::Estimating
+                    };
                     state = u8::from(!self.report_tracked);
                 } else {
                     position = previous.unwrap_or(sample.position);
@@ -827,19 +989,6 @@ impl Estimator {
                 }
             } else if let Some(a) = &t.active {
                 if let Some(reference) = refs.get(&a.reference) {
-                    if was_runaway && status == 4 {
-                        events.push(event(
-                            sample.dev,
-                            sample.at_us,
-                            EventKind::Start,
-                            Some(a.reference),
-                            t.pairs.get(&a.reference).and_then(Pair::score),
-                            a.offset
-                                .value(seconds(sample.at_us.saturating_sub(a.at_us)), &self.params)
-                                .norm(),
-                            None,
-                        ));
-                    }
                     position = model::predict(
                         a.theta,
                         reference,
@@ -911,6 +1060,9 @@ impl Estimator {
         } else if status != 2 {
             state = 2;
             velocity = Vec3::ZERO;
+        }
+        if t.runaway_start.is_some() && (t.active.is_some() || t.ridge_active.is_some()) {
+            t.phase = Phase::Runaway;
         }
         if !finite(position) || !finite(velocity) {
             self.statistics.nonfinite = self.statistics.nonfinite.saturating_add(1);
@@ -1270,6 +1422,7 @@ fn reset(t: &mut Tracker, dev: u32, reason: Reason, at_us: u64) -> Event {
     t.blend = None;
     t.pending = None;
     t.history.clear();
+    t.far_history.clear();
     t.runaway_since = None;
     t.runaway_start = None;
     t.runaway_end_since = None;
@@ -1596,8 +1749,7 @@ fn connect_candidate(
 fn begin_blend(t: &mut Tracker, sample: &TrackerSample, params: &Params, events: &mut Vec<Event>) {
     let delta = t.last_position.unwrap_or(sample.position) - sample.position;
     t.runaway_start = None;
-    t.runaway_since = None;
-    t.runaway_end_since = None;
+    interrupt_runaway(t);
     if delta.norm() < 0.01 {
         t.phase = Phase::Tracking;
         t.blend = None;
@@ -1640,32 +1792,123 @@ fn interrupt_runaway(t: &mut Tracker) {
     t.runaway_since = None;
     t.runaway_end_since = None;
     t.history.clear();
+    t.far_history.clear();
 }
+// Use turn selection for a stopped runaway regardless of the loss gate, but
+// preserve the gate's ridge candidate eligibility (notably the score ceiling).
+#[allow(clippy::too_many_arguments)]
+fn connect_runaway(
+    t: &mut Tracker,
+    sample: &TrackerSample,
+    refs: &BTreeMap<ReferenceId, Reference>,
+    frame: Option<&Frame>,
+    params: &Params,
+    gate: Gate,
+    kind: EventKind,
+    events: &mut Vec<Event>,
+) {
+    let candidate = t
+        .ridge
+        .as_ref()
+        .zip(frame)
+        .map_or(Candidate::Unavailable, |(ridge, frame)| {
+            ridge.candidate(frame, gate == Gate::Turn, params)
+        });
+    t.turned = true;
+    connect_candidate(
+        t,
+        sample,
+        refs,
+        frame,
+        params,
+        Gate::Turn,
+        kind,
+        candidate,
+        events,
+    );
+}
+
 fn runaway_detected(
     t: &mut Tracker,
     sample: &TrackerSample,
     refs: &BTreeMap<ReferenceId, Reference>,
+    frame: Option<&Frame>,
+    gate: Gate,
     params: &Params,
-) -> bool {
-    let Some((id, pair)) = best_pair(t, refs, params) else {
+) -> Option<Reason> {
+    let window = (params.runaway_far_window_s * 1_000_000.0) as u64;
+    while t
+        .far_history
+        .front()
+        .is_some_and(|(at, _)| sample.at_us.saturating_sub(*at) > window)
+    {
+        t.far_history.pop_front();
+    }
+    let far = params.runaway_rule != 2.0
+        && refs
+            .get(&ReferenceId::Hmd)
+            .is_some_and(|hmd| (sample.position - hmd.position).norm() > params.ref_guard_hmd_m)
+        && t.far_history
+            .iter()
+            .any(|(_, p)| (sample.position - *p).norm() > params.runaway_far_move_m);
+    // Only Tracking/status 2 samples reach this function. Store one pose per
+    // 10 Hz bucket, independently of model readiness and residual history.
+    if t.far_history
+        .back()
+        .is_none_or(|(at, _)| *at / 100_000 < sample.at_us / 100_000)
+    {
+        t.far_history.push_back((sample.at_us, sample.position));
+    }
+    if far {
+        return Some(Reason::Far);
+    }
+    if params.runaway_rule == 1.0 {
+        t.runaway_since = None;
+        return None;
+    }
+    let ridge = t.ridge.as_ref().zip(frame).and_then(|(ridge, frame)| {
+        match ridge.candidate(frame, gate == Gate::Turn, params) {
+            Candidate::Available(model) => model
+                .predict(frame)
+                .zip(refs.get(&ReferenceId::Hmd))
+                .map(|(prediction, hmd)| {
+                    (
+                        ReferenceId::Ridge,
+                        model.mask,
+                        prediction,
+                        model.sigma,
+                        *hmd,
+                    )
+                }),
+            _ => None,
+        }
+    });
+    let selection = ridge.or_else(|| {
+        best_pair(t, refs, params).map(|(id, pair)| {
+            let reference = refs[&id];
+            (
+                id,
+                0,
+                model::predict(
+                    pair.theta(),
+                    &reference,
+                    sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
+                ),
+                pair.sigma(),
+                reference,
+            )
+        })
+    });
+    let Some((id, mask, prediction, sigma, reference)) = selection else {
         t.runaway_since = None;
         t.history.clear();
-        return false;
+        return None;
     };
-    let reference = refs[&id];
-    let residual = (sample.position
-        - model::predict(
-            pair.theta(),
-            &reference,
-            sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
-        ))
-    .norm();
-    let threshold = params.runaway_m.max(params.runaway_sigma * pair.sigma());
-    let earlier = t
-        .history
-        .iter()
-        .rev()
-        .find(|h| h.reference == id && sample.at_us.saturating_sub(h.at_us) >= 500_000);
+    let residual = (sample.position - prediction).norm();
+    let threshold = params.runaway_m.max(params.runaway_sigma * sigma);
+    let earlier = t.history.iter().rev().find(|h| {
+        h.reference == id && h.mask == mask && sample.at_us.saturating_sub(h.at_us) >= 500_000
+    });
     let condition = earlier.is_some_and(|old| {
         residual > threshold
             && residual > old.residual
@@ -1673,9 +1916,17 @@ fn runaway_detected(
                 / seconds(sample.at_us.saturating_sub(old.at_us))
                 < params.runaway_ref_speed_m_s
     });
+    // A change of reference/subset breaks the continuous residual condition.
+    if t.history
+        .back()
+        .is_some_and(|old| old.reference != id || old.mask != mask)
+    {
+        t.runaway_since = None;
+    }
     t.history.push_back(History {
         at_us: sample.at_us,
         reference: id,
+        mask,
         position: reference.position,
         residual,
     });
@@ -1688,43 +1939,69 @@ fn runaway_detected(
     }
     if condition {
         let start = t.runaway_since.get_or_insert(sample.at_us);
-        seconds(sample.at_us.saturating_sub(*start)) >= params.runaway_hold_s
+        if seconds(sample.at_us.saturating_sub(*start)) >= params.runaway_hold_s {
+            return Some(Reason::Residual);
+        }
     } else {
         t.runaway_since = None;
-        false
     }
+    None
 }
+
 fn runaway_ended(
     t: &mut Tracker,
     sample: &TrackerSample,
     refs: &BTreeMap<ReferenceId, Reference>,
+    frame: Option<&Frame>,
     params: &Params,
-) -> bool {
-    if t.runaway_start
-        .is_some_and(|start| seconds(sample.at_us.saturating_sub(start)) >= params.runaway_max_s)
+) -> Option<Reason> {
+    if refs
+        .get(&ReferenceId::Hmd)
+        .is_some_and(|hmd| (sample.position - hmd.position).norm() > params.ref_guard_hmd_m)
     {
-        return true;
+        t.runaway_end_since = None;
+        return None;
     }
-    let below = t
-        .active
+    let model = t
+        .ridge_active
         .as_ref()
-        .and_then(|a| refs.get(&a.reference).map(|r| (a, r)))
-        .is_some_and(|(a, r)| {
-            let sigma = t.pairs.get(&a.reference).map_or(0.0, Pair::sigma);
-            (sample.position
-                - model::predict(
-                    a.theta,
-                    r,
-                    sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
-                ))
-            .norm()
-                < params.runaway_m.max(params.runaway_sigma * sigma) * 0.5
+        .and_then(|a| {
+            frame
+                .and_then(|frame| a.model.predict(frame))
+                .map(|p| (p, a.model.sigma))
+        })
+        .or_else(|| {
+            t.active.as_ref().and_then(|a| {
+                refs.get(&a.reference).map(|reference| {
+                    (
+                        model::predict(
+                            a.theta,
+                            reference,
+                            sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
+                        ),
+                        t.pairs.get(&a.reference).map_or(0.0, Pair::sigma),
+                    )
+                })
+            })
         });
-    if below {
+    let (prediction, threshold) = model.map_or_else(
+        || {
+            (
+                t.last_position.unwrap_or(sample.position),
+                params.runaway_m * 0.5,
+            )
+        },
+        |(p, sigma)| (p, params.runaway_m.max(params.runaway_sigma * sigma) * 0.5),
+    );
+    if (sample.position - prediction).norm() < threshold {
         let start = t.runaway_end_since.get_or_insert(sample.at_us);
-        seconds(sample.at_us.saturating_sub(*start)) >= params.runaway_end_s
+        if seconds(sample.at_us.saturating_sub(*start)) >= params.runaway_end_s {
+            return Some(Reason::Agreed);
+        }
     } else {
         t.runaway_end_since = None;
-        false
     }
+    t.runaway_start
+        .filter(|start| seconds(sample.at_us.saturating_sub(*start)) >= params.runaway_max_s)
+        .map(|_| Reason::Timeout)
 }

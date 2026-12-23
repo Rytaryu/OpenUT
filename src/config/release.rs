@@ -11,6 +11,7 @@ use toml::{Table, Value};
 pub struct ReleaseSettings {
     pub ask_hub_off: bool,
     pub update_check: bool,
+    pub update_beta: bool,
 }
 
 impl Default for ReleaseSettings {
@@ -18,6 +19,7 @@ impl Default for ReleaseSettings {
         Self {
             ask_hub_off: true,
             update_check: true,
+            update_beta: false,
         }
     }
 }
@@ -40,6 +42,7 @@ impl ReleaseSettings {
         Self {
             ask_hub_off: flag("steamvr", "ask_hub_off", defaults.ask_hub_off),
             update_check: flag("update", "check", defaults.update_check),
+            update_beta: flag("update", "beta", defaults.update_beta),
         }
     }
 
@@ -54,6 +57,10 @@ impl ReleaseSettings {
 
     pub fn set_update_check(path: &Path, value: bool) -> io::Result<()> {
         set_flag(path, "update", "check", value)
+    }
+
+    pub fn set_update_beta(path: &Path, value: bool) -> io::Result<()> {
+        set_flag(path, "update", "beta", value)
     }
 }
 
@@ -84,11 +91,34 @@ mod tests {
         assert_eq!(ReleaseSettings::parse("["), ReleaseSettings::default());
         for mistyped in ["1", "'true'", "[]", "{}"] {
             let settings = ReleaseSettings::parse(&format!(
-                "[steamvr]\nask_hub_off = {mistyped}\n[update]\ncheck = false\n[record]\nnext_start = {mistyped}\n[develop]\nunconfirmed_commands = {mistyped}\n"
+                "[steamvr]\nask_hub_off = {mistyped}\n[update]\ncheck = false\nbeta = {mistyped}\n[record]\nnext_start = {mistyped}\n[develop]\nunconfirmed_commands = {mistyped}\n"
             ));
             assert!(settings.ask_hub_off);
             assert!(!settings.update_check);
+            assert!(!settings.update_beta);
         }
+    }
+
+    #[test]
+    fn beta_can_be_retained_while_checks_are_disabled_and_survives_other_writes() -> io::Result<()>
+    {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        ReleaseSettings::set_update_beta(&path, true)?;
+        ReleaseSettings::set_update_check(&path, false)?;
+        ReleaseSettings::set_ask_hub_off(&path, false)?;
+        let saved = ReleaseSettings::read(Some(&path));
+        assert!(!saved.update_check);
+        assert!(saved.update_beta);
+        ReleaseSettings::set_update_check(&path, true)?;
+        assert!(ReleaseSettings::read(Some(&path)).update_beta);
+        for value in ["false", "true"] {
+            let settings =
+                ReleaseSettings::parse(&format!("[update]\ncheck = 'wrong'\nbeta = {value}\n"));
+            assert!(settings.update_check);
+            assert_eq!(settings.update_beta, value == "true");
+        }
+        Ok(())
     }
 
     #[test]
@@ -98,6 +128,7 @@ mod tests {
         let original = "log_dir = 'fake logs'\n[steamvr]\nshow_s = 12\n[update]\nfuture = 'keep'\n[record]\nnext_start = true\nother = 3\n[develop]\nunconfirmed_commands = false\nother = false\n[unknown]\nkeep = [1, 2]\n";
         fs::write(&path, original)?;
         ReleaseSettings::set_update_check(&path, false)?;
+        ReleaseSettings::set_update_beta(&path, true)?;
         ReleaseSettings::set_ask_hub_off(&path, false)?;
         let settings = ReleaseSettings::read(Some(&path));
         assert_eq!(
@@ -105,6 +136,7 @@ mod tests {
             ReleaseSettings {
                 ask_hub_off: false,
                 update_check: false,
+                update_beta: true,
             }
         );
         let table: Table = toml::from_str(&fs::read_to_string(&path)?).unwrap();
@@ -159,6 +191,7 @@ mod tests {
             ReleaseSettings::default()
         );
         assert!(ReleaseSettings::set_update_check(&path, false).is_err());
+        assert!(ReleaseSettings::set_update_beta(&path, true).is_err());
         assert_eq!(fs::read(&path)?, before);
         Ok(())
     }
