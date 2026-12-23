@@ -214,7 +214,7 @@ fn train_prior_estimator(estimator: &mut Estimator) {
 }
 
 #[test]
-fn interval_prior_flags_match_the_first_core_output_and_stay_at_the_start_value() {
+fn interval_prior_flags_follow_the_first_actual_ridge_subset_after_turning() {
     let params = Params {
         settle_s: 0.0,
         ready_samples: 1,
@@ -264,6 +264,17 @@ fn interval_prior_flags_match_the_first_core_output_and_stay_at_the_start_value(
     assert!(!held.prior);
     assert!(!held.hip);
 
+    let mut fallback = IntervalDetails::new(start, SECOND, 0, 0, 0);
+    fallback.prior_enabled(true);
+    let mut joint = output.clone();
+    joint.phase = Phase::Estimating;
+    joint.events[0].kind = EventKind::Resume;
+    joint.events[0].reference = Some(ReferenceId::Hmd);
+    fallback.add(&joint, &value, &estimator);
+    assert_eq!(fallback.used.as_deref(), Some("hmd"));
+    assert!(!fallback.prior);
+    assert!(!fallback.hip);
+
     value.sample.at_us += 100_000;
     value.sample.rotation = Quat::yaw(15_f64.to_radians());
     let output = estimator.step(value.sample, &prior_references(value.sample.at_us));
@@ -281,14 +292,33 @@ fn interval_prior_flags_match_the_first_core_output_and_stay_at_the_start_value(
     assert_eq!(estimating.part.as_deref(), Some("left"));
     assert!(estimating.prior);
     assert!(estimating.hip);
-    held.add(&output, &value, &estimator);
+    let mut ongoing = output.clone();
+    ongoing.events.clear();
+    held.add(&ongoing, &value, &estimator);
+    assert!(held.prior);
+    assert!(held.hip);
+    fallback.add(&output, &value, &estimator);
+    assert_eq!(fallback.used.as_deref(), Some("hmd"));
+    assert!(fallback.prior);
+    assert!(fallback.hip);
+
+    let mut next = IntervalDetails::new(value.sample.at_us, SECOND, 0, 0, 0);
+    next.prior_enabled(true);
+    ongoing.phase = Phase::Holding;
+    next.add(&ongoing, &value, &estimator);
     assert!(
-        !held.prior,
-        "later connections must not replace the start flag"
+        !next.prior,
+        "holding must ignore an active ridge diagnostic"
     );
-    assert!(!held.hip);
+    assert!(!next.hip);
 
     let empty = Estimator::default();
+    held.add(&output, &value, &empty);
+    assert!(
+        held.prior,
+        "later samples must not replace the first subset"
+    );
+    assert!(held.hip);
     let mut unknown = IntervalDetails::new(start, SECOND, 0, 0, 0);
     unknown.prior_enabled(true);
     unknown.add(&output, &value, &empty);
