@@ -280,6 +280,7 @@ fn setting_kind(key: &str) -> Option<SettingKind> {
     Some(match key {
         "log_dir" | "watch.hub_process_names" => SettingKind::Private,
         "update.check" | "steamvr.ask_hub_off" => SettingKind::Release(true),
+        "update.beta" => SettingKind::Release(false),
         "bridge.port"
         | "bridge.send_velocity"
         | "bridge.angular_velocity"

@@ -279,7 +279,8 @@ fn persist_notify(
             SettingRow::Startup
             | SettingRow::EstimateMode
             | SettingRow::PowerFrequency
-            | SettingRow::UpdateCheck => {
+            | SettingRow::UpdateCheck
+            | SettingRow::UpdateBeta => {
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
         }

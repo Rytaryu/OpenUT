@@ -138,7 +138,8 @@ fn run_inner(
                         SettingRow::Startup
                         | SettingRow::EstimateMode
                         | SettingRow::PowerFrequency
-                        | SettingRow::UpdateCheck => continue,
+                        | SettingRow::UpdateCheck
+                        | SettingRow::UpdateBeta => continue,
                     }
                     if requested != window_session.notify() {
                         settings.save_result(row, window_session.set_notify(requested));

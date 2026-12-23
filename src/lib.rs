@@ -15,6 +15,7 @@ pub mod discover;
 pub mod dongle_send;
 pub mod driver_reg;
 pub mod early_error;
+pub mod experiment;
 pub mod hmd_distance;
 pub mod hub_camera_rate;
 pub mod hub_process;

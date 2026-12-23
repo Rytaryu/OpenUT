@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
-use super::super::{IDLE, INK, INK_2, LINE, PANEL, focus_ring, font, label, pill};
+use super::super::{IDLE, INK, INK_2, LINE, MUTED, PANEL, focus_ring, font, label, pill};
 use crate::ui::release::{self, Action, Inline, InstallPhase, ReleaseState, Tone};
 use crate::ui::view::settings::{SAVE_ERROR_TEXT, SettingRow, SettingsState};
 
@@ -25,6 +25,21 @@ fn panel(ui: &mut egui::Ui, rows: usize, notices: &[Inline]) -> Rect {
 pub(in crate::ui::desktop) fn notice(ui: &mut egui::Ui, panel: Rect, top: f32, value: &Inline) {
     let center = pos2(panel.left() + 28.0, top + 10.0);
     match value.tone {
+        Tone::Hint => {
+            let size = 16.0;
+            ui.painter()
+                .circle_stroke(center, size * 0.42, Stroke::new(size * 0.12, INK_2));
+            ui.painter()
+                .circle_filled(center + vec2(0.0, -size * 0.19), size * 0.07, INK_2);
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    center + vec2(-size * 0.055, -size * 0.07),
+                    vec2(size * 0.11, size * 0.29),
+                ),
+                size * 0.05,
+                INK_2,
+            );
+        }
         Tone::Working => {
             ui.put(
                 Rect::from_center_size(center, vec2(16.0, 16.0)),
@@ -149,29 +164,57 @@ fn line(ui: &egui::Ui, rect: Rect) {
 }
 
 fn toggle(ui: &mut egui::Ui, rect: Rect, text: &str, enabled: &mut bool) -> bool {
-    let response = ui
-        .interact(rect.shrink(3.0), ui.scope_id().with(text), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *enabled, text)
-    });
+    name(ui, rect, text);
+    toggle_control(ui, rect, text, enabled, true)
+}
+
+fn toggle_control(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    text: &str,
+    enabled: &mut bool,
+    usable: bool,
+) -> bool {
+    let response = ui.interact(
+        rect.shrink(3.0),
+        ui.scope_id().with(text),
+        if usable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let response = if usable {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, *enabled, text));
     if response.clicked() {
         *enabled = !*enabled;
     }
-    name(ui, rect, text);
     let bounds = Rect::from_min_size(rect.right_center() - vec2(56.0, 10.0), vec2(40.0, 20.0));
-    value(
-        ui,
-        rect,
-        bounds.left() - 12.0,
+    ui.painter().text(
+        pos2(bounds.left() - 12.0, rect.center().y),
+        Align2::RIGHT_CENTER,
         if *enabled { "オン" } else { "オフ" },
+        font(14.0, false),
+        if usable { INK_2 } else { MUTED },
     );
     if *enabled {
-        ui.painter().rect_filled(bounds, 10, INK);
+        ui.painter()
+            .rect_filled(bounds, 10, if usable { INK } else { IDLE });
         ui.painter()
             .circle_filled(bounds.right_center() - vec2(10.0, 0.0), 7.0, PANEL);
     } else {
-        let ink = if response.hovered() { INK_2 } else { IDLE };
+        let ink = if !usable {
+            LINE
+        } else if response.hovered() {
+            INK_2
+        } else {
+            IDLE
+        };
         ui.painter().rect(
             bounds,
             10,
@@ -184,6 +227,31 @@ fn toggle(ui: &mut egui::Ui, rect: Rect, text: &str, enabled: &mut bool) -> bool
     }
     focus_ring(ui.painter(), bounds, response.has_focus());
     response.clicked()
+}
+
+const BETA_LABEL: &str = "ベータ版を受け取る";
+const BETA_DESCRIPTION: &str = "試験的な機能を先に使えますが、不具合が残っていることがあります";
+const BETA_WAITING: &str = "次の安定版が出たら通知します";
+const STABLE_PAGE_LABEL: &str = "安定版のページを開く";
+
+fn beta_toggle(ui: &mut egui::Ui, rect: Rect, state: &ReleaseState) -> Option<Action> {
+    ui.painter().hline(
+        (rect.left() + 44.0)..=rect.right(),
+        rect.top(),
+        Stroke::new(1.0, LINE),
+    );
+    let usable = state.preferences.update_check;
+    for (text, top, color) in [(BETA_LABEL, 15.0, INK), (BETA_DESCRIPTION, 37.0, INK_2)] {
+        ui.painter().text(
+            rect.min + vec2(44.0, top),
+            Align2::LEFT_TOP,
+            text,
+            font(14.0, false),
+            if usable { color } else { MUTED },
+        );
+    }
+    let mut selected = state.preferences.update_beta;
+    toggle_control(ui, rect, BETA_LABEL, &mut selected, usable).then_some(Action::Beta(selected))
 }
 
 pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Action> {
@@ -297,7 +365,7 @@ pub(super) fn report(ui: &mut egui::Ui, state: &mut SettingsState) -> Option<Act
 }
 
 fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
-    let latest = state.available.as_ref().or(state.install_target.as_ref())?;
+    let latest = state.displayed_release()?;
     let mut result = None;
     let feedback: Vec<_> = state.update_notice.clone().into_iter().collect();
     let notes = latest.notes.as_deref().unwrap_or("");
@@ -441,12 +509,25 @@ pub(super) fn version(
     state: &mut SettingsState,
 ) -> Option<Action> {
     let mut action = newer(ui, &mut state.release);
-    let errors = if state.save_error == Some(SettingRow::UpdateCheck) {
+    let beta_visible = release::beta_row_visible(version);
+    let beta_waiting = state.release.beta_waiting(version);
+    let errors = if matches!(
+        state.save_error,
+        Some(SettingRow::UpdateCheck | SettingRow::UpdateBeta)
+    ) {
         vec![Inline::new(Tone::Fault, SAVE_ERROR_TEXT)]
     } else {
         Vec::new()
     };
-    let current = panel(ui, 2, &errors);
+    let row_height = 104.0 + if beta_visible { 72.0 } else { 0.0 };
+    let (current, _) = ui.allocate_exact_size(
+        vec2(
+            ui.available_width(),
+            row_height + height(&errors) + if beta_waiting { 28.0 } else { 0.0 },
+        ),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(current, 8, PANEL);
     let first = row(current, 0);
     name(ui, first, "OpenUT");
     value(ui, first, current.right() - 16.0, version);
@@ -460,7 +541,50 @@ pub(super) fn version(
     ) {
         action = Some(Action::Check(state.release.preferences.update_check));
     }
-    notices(ui, current, 2, &errors);
+    if beta_visible {
+        let beta = Rect::from_min_size(current.min + vec2(0.0, 104.0), vec2(current.width(), 72.0));
+        if let Some(selected) = beta_toggle(ui, beta, &state.release) {
+            action = Some(selected);
+        }
+    }
+    let mut feedback_y = current.top() + row_height - 6.0;
+    let beta_panel = Rect::from_min_max(current.min + vec2(24.0, 0.0), current.max);
+    if beta_waiting {
+        notice(
+            ui,
+            beta_panel,
+            feedback_y,
+            &Inline::new(Tone::Hint, BETA_WAITING),
+        );
+        let text = ui
+            .painter()
+            .layout_no_wrap(BETA_WAITING.to_owned(), font(14.0, false), INK_2);
+        let x = beta_panel.left() + 44.0 + text.size().x + 4.0;
+        if pill(
+            ui,
+            Rect::from_min_size(pos2(x, feedback_y - 5.0), vec2(160.0, 30.0)),
+            STABLE_PAGE_LABEL,
+            true,
+            false,
+        ) {
+            ui.ctx()
+                .open_url(egui::OpenUrl::new_tab(openut::update::STABLE_RELEASE_PAGE));
+        }
+        feedback_y += 28.0;
+    }
+    for error in &errors {
+        notice(
+            ui,
+            if state.save_error == Some(SettingRow::UpdateBeta) {
+                beta_panel
+            } else {
+                current
+            },
+            feedback_y,
+            error,
+        );
+        feedback_y += 28.0;
+    }
     ui.add_space(12.0);
     let license_errors: Vec<_> = state
         .license_error
@@ -747,5 +871,306 @@ mod grouped_rows_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod beta_tests {
+    use super::*;
+    use egui::epaint::{ClippedShape, Shape};
+
+    fn context() -> egui::Context {
+        let context = egui::Context::default();
+        context.set_fonts(crate::ui::desktop::fonts::load().expect("Windows Japanese UI fonts"));
+        context.set_visuals(super::super::super::visuals());
+        context
+    }
+
+    fn frame(
+        context: &egui::Context,
+        state: &mut SettingsState,
+        running: &str,
+        events: Vec<egui::Event>,
+    ) -> (Option<Action>, egui::FullOutput) {
+        let mut action = None;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1_000.0, 650.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| action = version(ui, running, state),
+        );
+        output.textures_delta.clear();
+        (action, output)
+    }
+
+    fn text<'a>(shapes: &'a [ClippedShape], value: &str) -> &'a egui::epaint::TextShape {
+        shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == value => Some(text),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing UI text: {value}"))
+    }
+
+    fn has_text(shapes: &[ClippedShape], value: &str) -> bool {
+        shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, Shape::Text(text) if text.galley.text() == value))
+    }
+
+    fn current_panel(shapes: &[ClippedShape]) -> Rect {
+        let title = text(shapes, "OpenUT").pos;
+        shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Rect(shape)
+                    if shape.fill == PANEL
+                        && shape.rect.width() > 700.0
+                        && shape.rect.contains(title) =>
+                {
+                    Some(shape.rect)
+                }
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rechecking_after_disabling_beta_keeps_the_actual_download_heading_notes_and_progress() {
+        let context = context();
+        let mut state = SettingsState::default();
+        state.release.integrated = true;
+        state.release.installed = true;
+        state.release.preferences.update_beta = true;
+        let response = br#"[{"draft":false,"prerelease":false,"tag_name":"v1.0.1","body":"stable notes"},{"draft":false,"prerelease":true,"tag_name":"v1.1.0-beta.1","body":"beta notes"}]"#;
+        let selected = |beta| {
+            openut::update::select_release("1.0.0", beta, response)
+                .unwrap()
+                .map(|notice| crate::ui::release::AvailableRelease {
+                    version: notice.version,
+                    page_url: notice.page_url,
+                    notes: notice.notes,
+                    installable: true,
+                })
+        };
+        state.release.checked(selected(true));
+        assert!(
+            state
+                .release
+                .begin_install(crate::ui::release::Busy::default())
+        );
+        state.release.install_phase = InstallPhase::Downloading {
+            read: 25,
+            total: 100,
+        };
+        let (_, before) = frame(&context, &mut state, "1.0.0", Vec::new());
+        state.release.beta_enabled(false);
+        state.release.checked(selected(false));
+        assert_eq!(state.release.available.as_ref().unwrap().version, "1.0.1");
+        let (_, after) = frame(&context, &mut state, "1.0.0", Vec::new());
+        for output in [&before, &after] {
+            assert!(has_text(&output.shapes, "1.1.0-beta.1"));
+            assert!(has_text(&output.shapes, "beta notes"));
+            assert!(!has_text(&output.shapes, "1.0.1"));
+            assert!(!has_text(&output.shapes, "stable notes"));
+            assert!(has_text(&output.shapes, "0.0 / 0.0 MB"));
+            let bar = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Rect(shape)
+                        if shape.fill == LINE && shape.rect.size() == vec2(160.0, 6.0) =>
+                    {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                Shape::Rect(shape) if shape.fill == INK && shape.rect == Rect::from_min_size(bar.min, vec2(40.0, 6.0)))));
+        }
+        assert_eq!(
+            state.release.install_phase,
+            InstallPhase::Downloading {
+                read: 25,
+                total: 100
+            }
+        );
+        assert!(state.release.install_worker_active);
+        for phase in [InstallPhase::Preparing, InstallPhase::Restarting] {
+            state.release.install_phase = phase;
+            let (_, output) = frame(&context, &mut state, "1.0.0", Vec::new());
+            assert!(has_text(&output.shapes, "1.1.0-beta.1"));
+            assert!(has_text(&output.shapes, "beta notes"));
+            assert!(!has_text(&output.shapes, "1.0.1"));
+        }
+        state.release.cancel_install();
+        let (_, output) = frame(&context, &mut state, "1.0.0", Vec::new());
+        assert!(has_text(&output.shapes, "1.0.1"));
+        assert!(has_text(&output.shapes, "stable notes"));
+        assert!(!has_text(&output.shapes, "1.1.0-beta.1"));
+    }
+
+    #[test]
+    fn beta_row_has_approved_copy_height_indent_and_disabled_switch_palette() {
+        for check in [false, true] {
+            for beta in [false, true] {
+                let context = context();
+                let mut state = SettingsState::default();
+                state.release.preferences.update_check = check;
+                state.release.preferences.update_beta = beta;
+                let (_, output) = frame(&context, &mut state, "1.0.0", Vec::new());
+                let panel = current_panel(&output.shapes);
+                assert_eq!(panel.height(), 104.0 + 72.0);
+                let title = text(&output.shapes, BETA_LABEL);
+                let description = text(&output.shapes, BETA_DESCRIPTION);
+                assert_eq!(title.pos, panel.min + vec2(44.0, 104.0 + 15.0));
+                assert_eq!(description.pos, title.pos + vec2(0.0, 22.0));
+                assert_eq!(
+                    title.galley.job.sections[0].format.color,
+                    if check { INK } else { MUTED }
+                );
+                assert_eq!(
+                    description.galley.job.sections[0].format.color,
+                    if check { INK_2 } else { MUTED }
+                );
+                assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                    Shape::LineSegment { points, stroke } if *points == [panel.min + vec2(44.0, 104.0), pos2(panel.right(), panel.top() + 104.0)] && *stroke == Stroke::new(1.0, LINE))));
+                let switch = Rect::from_min_size(
+                    pos2(panel.right() - 56.0, panel.top() + 104.0 + 26.0),
+                    vec2(40.0, 20.0),
+                );
+                assert_eq!(switch.right(), panel.right() - 16.0);
+                assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                    Shape::Rect(shape) if shape.rect == switch && if beta { shape.fill == if check { INK } else { IDLE } }
+                    else { shape.stroke.color == if check { IDLE } else { LINE } })));
+            }
+        }
+        let context = context();
+        let mut state = SettingsState::default();
+        let (_, output) = frame(&context, &mut state, "0.9.3", Vec::new());
+        assert!(!has_text(&output.shapes, BETA_LABEL));
+        assert_eq!(current_panel(&output.shapes).height(), 104.0);
+    }
+
+    #[test]
+    fn beta_clicks_and_tab_only_request_a_value_when_checks_are_enabled() {
+        for check in [false, true] {
+            for beta in [false, true] {
+                for label in [BETA_LABEL, BETA_DESCRIPTION] {
+                    let context = context();
+                    let mut state = SettingsState::default();
+                    state.release.preferences.update_check = check;
+                    state.release.preferences.update_beta = beta;
+                    let (_, output) = frame(&context, &mut state, "1.0.0", Vec::new());
+                    let panel = current_panel(&output.shapes);
+                    let pos = text(&output.shapes, label).pos + vec2(5.0, 5.0);
+                    assert_eq!(
+                        frame(&context, &mut state, "1.0.0", pointer(pos, true)).0,
+                        None
+                    );
+                    assert_eq!(
+                        frame(&context, &mut state, "1.0.0", pointer(pos, false)).0,
+                        check.then_some(Action::Beta(!beta))
+                    );
+                    assert_eq!(state.release.preferences.update_beta, beta);
+                    let switch = Rect::from_min_size(
+                        pos2(panel.right() - 56.0, panel.top() + 130.0),
+                        vec2(40.0, 20.0),
+                    );
+                    let mut focused = false;
+                    for _ in 0..8 {
+                        let (_, output) = frame(&context, &mut state, "1.0.0", key(egui::Key::Tab));
+                        if output.shapes.iter().any(|shape| matches!(&shape.shape,
+                            Shape::Rect(shape) if shape.rect == switch.expand(2.0) && shape.stroke == Stroke::new(2.0, INK))) {
+                            focused = true;
+                            break;
+                        }
+                    }
+                    assert_eq!(focused, check, "disabled beta row must be skipped by Tab");
+                    if focused {
+                        assert_eq!(
+                            frame(&context, &mut state, "1.0.0", key(egui::Key::Space)).0,
+                            Some(Action::Beta(!beta))
+                        );
+                    }
+                    assert_eq!(state.release.preferences.update_beta, beta);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stable_waiting_notice_precedes_save_failure_and_opens_only_the_latest_stable_page() {
+        let context = context();
+        let mut state = SettingsState {
+            save_error: Some(SettingRow::UpdateBeta),
+            ..Default::default()
+        };
+        let (_, output) = frame(&context, &mut state, "1.1.0-beta.2", Vec::new());
+        let panel = current_panel(&output.shapes);
+        let hint = text(&output.shapes, BETA_WAITING);
+        let error = text(&output.shapes, SAVE_ERROR_TEXT);
+        assert_eq!(hint.pos.x, panel.left() + 68.0);
+        assert_eq!(error.pos.y - hint.pos.y, 28.0);
+        assert!(text(&output.shapes, STABLE_PAGE_LABEL).pos.y < hint.pos.y + 20.0);
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Circle(circle) if circle.center == pos2(panel.left() + 52.0, hint.pos.y + 10.0)
+                && circle.stroke == Stroke::new(16.0 * 0.12, INK_2))));
+        let button = text(&output.shapes, STABLE_PAGE_LABEL).pos + vec2(5.0, 5.0);
+        frame(&context, &mut state, "1.1.0-beta.2", pointer(button, true));
+        let (_, output) = frame(&context, &mut state, "1.1.0-beta.2", pointer(button, false));
+        assert!(output.platform_output.commands.iter().any(|command| matches!(command,
+            egui::OutputCommand::OpenUrl(url) if url.url == "https://github.com/Rytaryu/OpenUT/releases/latest")));
+        state.release.preferences.update_check = false;
+        let (_, output) = frame(&context, &mut state, "1.1.0-beta.2", Vec::new());
+        assert!(!has_text(&output.shapes, BETA_WAITING));
+        state.release.preferences.update_check = true;
+        state.release.available = Some(crate::ui::release::AvailableRelease {
+            version: "1.1.0-beta.3".to_owned(),
+            page_url: String::new(),
+            notes: None,
+            installable: false,
+        });
+        let (_, output) = frame(&context, &mut state, "1.1.0-beta.2", Vec::new());
+        assert!(!has_text(&output.shapes, BETA_WAITING));
+        assert!(has_text(&output.shapes, "新しいバージョン"));
+        assert!(has_text(&output.shapes, "1.1.0-beta.3"));
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, Shape::Text(text)
+            if text.galley.text().contains("（ベータ版）")))
+        );
+        assert_eq!(release::UPDATE_BANNER, "新しいバージョンがあります");
     }
 }

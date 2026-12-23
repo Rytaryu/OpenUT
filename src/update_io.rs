@@ -101,10 +101,13 @@ mod windows {
         }
     }
 
-    pub fn start_check(current: String) -> Receiver<Result<Option<ReleaseNotice>, CheckFailure>> {
+    pub fn start_check(
+        current: String,
+        beta: bool,
+    ) -> Receiver<Result<Option<ReleaseNotice>, CheckFailure>> {
         let (send, receive) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(check_with(true, &current, &mut HttpTransport));
+            let _ = send.send(check_with(true, &current, beta, &mut HttpTransport));
         });
         receive
     }
