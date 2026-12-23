@@ -48,11 +48,13 @@ pub struct Statistics {
 }
 
 /// Coordinate-free state from the most recently prepared/learned sample.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Diagnostics {
     pub ridge_active_mask: Option<u8>,
     pub ridge_available_mask: Option<u8>,
     pub turned: bool,
+    /// The angle pinned with the first valid state-4 rotation, including score gating.
+    pub turn_deg: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,6 +136,7 @@ struct Tracker {
     ridge_ever_used: bool,
     ridge_available_mask: Option<u8>,
     loss_rotation: Option<Quat>,
+    loss_turn_deg: Option<f64>,
     turned: bool,
     hold_reason: Option<Reason>,
     blend: Option<Blend>,
@@ -160,6 +163,7 @@ impl Default for Tracker {
             ridge_ever_used: false,
             ridge_available_mask: None,
             loss_rotation: None,
+            loss_turn_deg: None,
             turned: false,
             hold_reason: None,
             blend: None,
@@ -406,6 +410,7 @@ impl Estimator {
                 .map(|active| active.model.mask),
             ridge_available_mask: tracker.ridge_available_mask,
             turned: tracker.turned,
+            turn_deg: tracker.loss_turn_deg,
         })
     }
 
@@ -583,6 +588,11 @@ impl Estimator {
                 .learning_guards
                 .get(&sample.dev)
                 .is_some_and(|guard| sample.at_us < guard.excluded_until);
+        let turn_deg = match (self.method, self.parts.status().torso) {
+            (Method::Ridge, Some(torso)) if torso == sample.dev => self.params.turn_torso_deg,
+            (Method::Ridge, Some(_)) => self.params.turn_foot_deg,
+            _ => self.params.turn_undecided_deg,
+        };
         let t = self.trackers.entry(sample.dev).or_default();
         t.pending = None;
         t.ridge_available_mask = None;
@@ -616,9 +626,11 @@ impl Estimator {
         let status = base_status(sample.status);
         if status == 4 && t.loss_rotation.is_none() {
             t.loss_rotation = sample.rotation.normalized();
+            t.loss_turn_deg = Some(turn_deg);
             t.turned = false;
         } else if status == 2 {
             t.loss_rotation = None;
+            t.loss_turn_deg = None;
             t.turned = false;
         }
         if status == 4
@@ -635,7 +647,9 @@ impl Estimator {
             // Normalizing both quaternions and summing four products can
             // round an exact boundary upward. Cover that roundoff without
             // moving a measurably smaller angle across the threshold.
-            t.turned = dot <= (self.params.turn_deg.to_radians() * 0.5).cos() + 4.0 * f64::EPSILON;
+            t.turned = dot
+                <= (t.loss_turn_deg.unwrap_or(turn_deg).to_radians() * 0.5).cos()
+                    + 4.0 * f64::EPSILON;
         }
         let frame = if self.method == Method::Ridge && self.calibrated {
             let status = self.parts.status();
@@ -1414,6 +1428,7 @@ fn reset(t: &mut Tracker, dev: u32, reason: Reason, at_us: u64) -> Event {
     t.ridge_ever_used = false;
     t.ridge_available_mask = None;
     t.loss_rotation = None;
+    t.loss_turn_deg = None;
     t.turned = false;
     t.hold_reason = None;
     t.sample_bucket = None;

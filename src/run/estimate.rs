@@ -145,7 +145,15 @@ pub(super) struct RuntimeEstimate {
 
 impl RuntimeEstimate {
     pub(super) fn new(settings: EstimateSettings) -> Self {
-        let mut engine = Estimator::default();
+        let mut engine = Estimator::new(openut_space::estimate::Params {
+            turn_torso_deg: f64::from(settings.turn_torso_deg),
+            turn_foot_deg: f64::from(settings.turn_foot_deg),
+            turn_undecided_deg: f64::from(settings.turn_undecided_deg),
+            ..openut_space::estimate::Params::default()
+        })
+        // File settings have already passed the integer/range validation.
+        // Retain safe defaults for an invalid programmatic settings value.
+        .unwrap_or_default();
         engine.set_report_tracked(settings.report == EstimateReport::Tracked);
         engine.set_runaway(settings.runaway);
         engine.set_method(settings.method.into());
@@ -1320,5 +1328,82 @@ mod part_reporting_tests {
                 .any(|event| event.kind == PartEventKind::Reset)
         );
         assert_eq!(ridge.counts().parts, Some(PartStatus::default()));
+    }
+}
+
+#[cfg(test)]
+mod turn_settings_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_uses_startup_part_turn_values_until_it_is_rebuilt() {
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let path = directory.0.join("config.toml");
+        std::fs::write(
+            &path,
+            "[estimate]\nturn_torso_deg=0\nturn_foot_deg=180\nturn_undecided_deg=7\n",
+        )
+        .unwrap();
+        let (config, warning) = crate::config::RunConfig::read(Some(&path));
+        assert_eq!(warning, None);
+        let runtime = RuntimeEstimate::new(config.estimate);
+        let angles = |runtime: &RuntimeEstimate| {
+            let p = runtime.engine.params();
+            [p.turn_torso_deg, p.turn_foot_deg, p.turn_undecided_deg]
+        };
+        assert_eq!(angles(&runtime), [0.0, 180.0, 7.0]);
+        std::fs::write(
+            &path,
+            "[estimate]\nturn_torso_deg=3\nturn_foot_deg=4\nturn_undecided_deg=9\n",
+        )
+        .unwrap();
+        assert_eq!(angles(&runtime), [0.0, 180.0, 7.0]);
+        let restarted =
+            RuntimeEstimate::new(crate::config::RunConfig::read(Some(&path)).0.estimate);
+        assert_eq!(angles(&restarted), [3.0, 4.0, 9.0]);
+        assert_eq!(
+            angles(&RuntimeEstimate::new(EstimateSettings::default())),
+            [5.0, 10.0, 10.0]
+        );
+    }
+
+    #[test]
+    fn recorded_ridge_turn_without_angle_fields_replays_all_ten_not_runtime_five() {
+        let recorded: crate::motion_record::Settings = serde_json::from_value(serde_json::json!({
+            "send_velocity": false,
+            "angular_velocity": "off",
+            "extra_prediction_ms": 0,
+            "stop_horizon_ms": 0,
+            "estimate_mode": "estimate",
+            "estimate_report": "tracked",
+            "estimate_method": "ridge",
+            "estimate_gate": "turn"
+        }))
+        .unwrap();
+        let runtime = RuntimeEstimate::new(EstimateSettings {
+            method: recorded.estimate_method,
+            gate: recorded.estimate_gate,
+            turn_torso_deg: recorded.estimate_turn_torso_deg,
+            turn_foot_deg: recorded.estimate_turn_foot_deg,
+            turn_undecided_deg: recorded.estimate_turn_undecided_deg,
+            ..EstimateSettings::default()
+        });
+        let p = runtime.engine.params();
+        assert_eq!(
+            [p.turn_torso_deg, p.turn_foot_deg, p.turn_undecided_deg],
+            [10.0; 3]
+        );
+        assert_eq!(
+            recorded.estimate_method,
+            crate::config::EstimateMethod::Ridge
+        );
+        assert_eq!(recorded.estimate_gate, crate::config::EstimateGate::Turn);
+        assert_eq!(
+            RuntimeEstimate::new(EstimateSettings::default())
+                .engine
+                .params()
+                .turn_torso_deg,
+            5.0
+        );
     }
 }

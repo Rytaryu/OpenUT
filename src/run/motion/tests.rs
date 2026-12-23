@@ -23,6 +23,9 @@ fn settings() -> Settings {
         estimate_runaway: false,
         estimate_method: crate::config::EstimateMethod::Joint,
         estimate_gate: crate::config::EstimateGate::Score,
+        estimate_turn_torso_deg: 10,
+        estimate_turn_foot_deg: 10,
+        estimate_turn_undecided_deg: 10,
     }
 }
 fn at(mono_us: u64) -> Stamp {
@@ -259,6 +262,14 @@ fn runtime_defaults_reach_the_actual_motion_file_header() {
             EstimateMethod::Joint,
             EstimateGate::Score,
         ),
+        (
+            RunConfig::parse(
+                "[estimate]\nturn_torso_deg=0\nturn_foot_deg=180\nturn_undecided_deg=7",
+            )
+            .unwrap(),
+            EstimateMethod::Ridge,
+            EstimateGate::Turn,
+        ),
     ] {
         let output = Directory::new();
         let recording =
@@ -287,6 +298,19 @@ fn runtime_defaults_reach_the_actual_motion_file_header() {
         assert_eq!(header.settings.estimate_mode, config.estimate.mode);
         assert_eq!(header.settings.estimate_report, config.estimate.report);
         assert_eq!(header.settings.estimate_runaway, config.estimate.runaway);
+        assert_eq!(
+            header.settings.estimate_turn_torso_deg,
+            config.estimate.turn_torso_deg
+        );
+        assert_eq!(
+            header.settings.estimate_turn_foot_deg,
+            config.estimate.turn_foot_deg
+        );
+        assert_eq!(
+            header.settings.estimate_turn_undecided_deg,
+            config.estimate.turn_undecided_deg
+        );
+        assert_eq!(header.version, 1);
         let value = serde_json::to_value(header).unwrap();
         assert_eq!(
             value["settings"]["estimate_method"],

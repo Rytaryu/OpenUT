@@ -46,7 +46,9 @@ pub struct Params {
     pub ridge_ready_samples: u64,
     pub ridge_offset_tau_s: f64,
     pub ridge_range_margin: f64,
-    pub turn_deg: f64,
+    pub turn_torso_deg: f64,
+    pub turn_foot_deg: f64,
+    pub turn_undecided_deg: f64,
     pub turn_select: f64,
     pub turn_ood: f64,
     pub resume_fix: f64,
@@ -117,7 +119,9 @@ impl Default for Params {
             ridge_ready_samples: 600,
             ridge_offset_tau_s: 3.0,
             ridge_range_margin: 0.1,
-            turn_deg: 10.0,
+            turn_torso_deg: 5.0,
+            turn_foot_deg: 10.0,
+            turn_undecided_deg: 10.0,
             turn_select: 0.0,
             turn_ood: 2.0,
             resume_fix: 0.0,
@@ -197,7 +201,9 @@ impl Params {
             self.runaway_far_move_m,
             self.ridge_mu,
             self.ridge_range_margin,
-            self.turn_deg,
+            self.turn_torso_deg,
+            self.turn_foot_deg,
+            self.turn_undecided_deg,
             self.ref_guard_hmd_m,
             self.ref_guard_jump_m,
             self.part_torso_gap_m,
@@ -235,7 +241,13 @@ impl Params {
             || !self.part_agree.is_finite()
             || self.part_agree <= 0.0
             || self.part_agree > 1.0
-            || self.turn_deg > 180.0
+            || [
+                self.turn_torso_deg,
+                self.turn_foot_deg,
+                self.turn_undecided_deg,
+            ]
+            .into_iter()
+            .any(|value| value > 180.0)
             || self.blend_min_s > self.blend_max_s
             || self.horizon_s[0] > self.horizon_s[1]
             || self.ready_samples == 0
@@ -323,7 +335,14 @@ impl Params {
                 "ridge_solve_s" => next.ridge_solve_s = v,
                 "ridge_offset_tau_s" => next.ridge_offset_tau_s = v,
                 "ridge_range_margin" => next.ridge_range_margin = v,
-                "turn_deg" => next.turn_deg = v,
+                "turn_deg" => {
+                    next.turn_torso_deg = v;
+                    next.turn_foot_deg = v;
+                    next.turn_undecided_deg = v;
+                }
+                "turn_torso_deg" => next.turn_torso_deg = v,
+                "turn_foot_deg" => next.turn_foot_deg = v,
+                "turn_undecided_deg" => next.turn_undecided_deg = v,
                 "turn_select" => next.turn_select = v,
                 "turn_ood" => next.turn_ood = v,
                 "resume_fix" => next.resume_fix = v,
@@ -366,7 +385,14 @@ mod tests {
         assert_eq!(params.ridge_solve_s, 10.0);
         assert_eq!(params.ridge_offset_tau_s, 3.0);
         assert_eq!(params.ridge_range_margin, 0.1);
-        assert_eq!(params.turn_deg, 10.0);
+        assert_eq!(
+            (
+                params.turn_torso_deg,
+                params.turn_foot_deg,
+                params.turn_undecided_deg
+            ),
+            (5.0, 10.0, 10.0)
+        );
         assert_eq!(params.turn_select, 0.0);
         assert_eq!(params.turn_ood, 2.0);
         assert_eq!(params.resume_fix, 0.0);
@@ -402,7 +428,14 @@ mod tests {
         assert_eq!(params.ridge_solve_s, 5.0);
         assert_eq!(params.ridge_offset_tau_s, 0.0);
         assert_eq!(params.ridge_range_margin, 0.2);
-        assert_eq!(params.turn_deg, 20.0);
+        assert_eq!(
+            (
+                params.turn_torso_deg,
+                params.turn_foot_deg,
+                params.turn_undecided_deg
+            ),
+            (20.0, 20.0, 20.0)
+        );
         assert_eq!(params.ref_guard_hmd_m, 2.4);
         assert_eq!(params.ref_guard_jump_m, 0.4);
         assert_eq!(params.ref_guard_s, 2.0);

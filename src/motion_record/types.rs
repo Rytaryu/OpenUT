@@ -96,6 +96,16 @@ pub struct Settings {
     pub estimate_method: crate::config::EstimateMethod,
     #[serde(default)]
     pub estimate_gate: crate::config::EstimateGate,
+    #[serde(default = "legacy_turn_deg")]
+    pub estimate_turn_torso_deg: u16,
+    #[serde(default = "legacy_turn_deg")]
+    pub estimate_turn_foot_deg: u16,
+    #[serde(default = "legacy_turn_deg")]
+    pub estimate_turn_undecided_deg: u16,
+}
+
+fn legacy_turn_deg() -> u16 {
+    10
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]

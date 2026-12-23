@@ -134,14 +134,32 @@ fn without_prior_matches_actual_untouched_main_cli_bytes() {
                 "--variant",
                 "base=joint",
                 "--variant",
-                "ridge=ridge,gate=turn",
+                "ridge=ridge,gate=turn,turn_deg=10",
                 "--intervals",
             ],
             5_520,
             "44a33f4b387ad6d0da71e0a41794087bdafd649e3f19f63ac818430edfaef5ba",
         ),
     ] {
-        let bytes = output(&[path], &args);
+        let mut bytes = output(&[path], &args);
+        if args.contains(&"--intervals") {
+            // LE-23 adds only this scalar to the old interval schema. Check its
+            // value in every variant, remove exactly those new bytes, and keep
+            // the entire original interval byte golden unchanged.
+            let text = String::from_utf8(bytes).unwrap();
+            let mut fields = 0;
+            for line in text.lines() {
+                let row: Value = serde_json::from_str(line).unwrap();
+                for variant in row["variants"].as_object().unwrap().values() {
+                    assert_eq!(variant["turn_deg"], 10.0);
+                    fields += 1;
+                }
+            }
+            let addition = ",\"turn_deg\":10.0";
+            assert!(fields > 0);
+            assert_eq!(text.matches(addition).count(), fields);
+            bytes = text.replace(addition, "").into_bytes();
+        }
         let actual: String = Sha256::digest(&bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -655,4 +673,63 @@ fn each_part_uses_its_latest_eligible_other_night() {
         cyclic[0], newer,
         "the first night must not use its own parts"
     );
+}
+
+#[test]
+fn intervals_report_the_pinned_body_angle_and_count_a_seven_degree_turn() {
+    let mut rows = three_trackers(75);
+    for row in &mut rows {
+        if let Row::Pose(pose) = row
+            && pose.dev == Some(1)
+            && pose.t >= 65_000_000
+        {
+            let q = Quat::yaw(7_f64.to_radians());
+            pose.q = Some([q.w as f32, q.x as f32, q.y as f32, q.z as f32]);
+        }
+    }
+    let fixture = Fixture::new(&rows);
+    let bytes = output(
+        &[&fixture.0],
+        &[
+            "--intervals",
+            "--set",
+            "settle_s=0",
+            "--set",
+            "ready_samples=1",
+            "--set",
+            "ready_pairs=1",
+            "--set",
+            "ridge_ready_samples=1",
+            "--set",
+            "ridge_solve_s=1",
+            "--set",
+            "ridge_range_margin=10",
+            "--set",
+            "part_votes=2",
+            "--variant",
+            "body=ridge,gate=turn",
+            "--variant",
+            "old=ridge,gate=turn,turn_deg=10",
+            "--variant",
+            "score=ridge,gate=score",
+        ],
+    );
+    let rows: Vec<Value> = String::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let row = rows
+        .iter()
+        .find(|row| row["tracker"] == "A / 1" && row["start_s"] == 60.0 && row["length_s"] == 10.0)
+        .expect("the synthetic body has a complete interval containing its seven-degree turn");
+    assert_eq!(row["variants"]["body"]["turn_deg"], 5.0);
+    assert_eq!(row["variants"]["body"]["turn_s"], 5.0);
+    assert_eq!(row["variants"]["old"]["turn_deg"], 10.0);
+    assert!(row["variants"]["old"]["turn_s"].is_null());
+    assert_eq!(row["variants"]["score"]["turn_deg"], 5.0);
+    assert_eq!(row["variants"]["score"]["turn_s"], 5.0);
+    for key in ["position", "rotation", "p", "q"] {
+        assert!(row.get(key).is_none());
+    }
 }

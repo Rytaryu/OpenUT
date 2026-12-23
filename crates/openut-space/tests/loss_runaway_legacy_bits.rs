@@ -16,6 +16,10 @@ use openut_space::{Quat, Vec3};
 
 fn legacy_params() -> Params {
     Params {
+        // LE-23 keeps this pre-change corpus at its original global 10 degrees.
+        turn_torso_deg: 10.0,
+        turn_foot_deg: 10.0,
+        turn_undecided_deg: 10.0,
         guard_start: 0.0,
         start_m: 1e300,
         ref_max_m: 1e300,

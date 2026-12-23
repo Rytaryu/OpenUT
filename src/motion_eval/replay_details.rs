@@ -25,6 +25,7 @@ pub(super) struct IntervalDetails {
     fixing: bool,
     ridge: bool,
     turn_s: Option<f64>,
+    turn_deg: f64,
     initial_rotation: Option<Quat>,
     previous_us: Option<u64>,
     previous_ood: bool,
@@ -59,6 +60,7 @@ impl IntervalDetails {
             fixing: false,
             ridge: false,
             turn_s: None,
+            turn_deg: 10.0,
             initial_rotation: None,
             previous_us: None,
             previous_ood: false,
@@ -86,7 +88,12 @@ impl IntervalDetails {
         if elapsed <= self.length_us / 4 {
             self.early_hold_max_m = self.early_hold_max_m.max((value.hold - value.truth).norm());
         }
+        let diagnostics = estimator.diagnostics(value.sample.dev);
         if self.first {
+            self.turn_deg = diagnostics
+                .as_ref()
+                .and_then(|state| state.turn_deg)
+                .unwrap_or(estimator.params().turn_undecided_deg);
             if self.prior_enabled {
                 let parts = estimator.parts_status();
                 self.part = if parts.torso == Some(value.sample.dev) {
@@ -109,7 +116,6 @@ impl IntervalDetails {
                 .map(str::to_owned);
             self.first = false;
         }
-        let diagnostics = estimator.diagnostics(value.sample.dev);
         self.ridge |= output.phase == Phase::Estimating
             && diagnostics
                 .as_ref()
@@ -125,8 +131,7 @@ impl IntervalDetails {
             // This reports the same physical threshold for score and turn
             // variants, without changing either estimator's gate.
             if self.turn_s.is_none()
-                && dot
-                    <= (estimator.params().turn_deg.to_radians() * 0.5).cos() + 4.0 * f64::EPSILON
+                && dot <= (self.turn_deg.to_radians() * 0.5).cos() + 4.0 * f64::EPSILON
             {
                 self.turn_s = Some(elapsed as f64 / SECOND as f64);
             }
@@ -261,6 +266,7 @@ impl IntervalDetails {
                 switched: interval.switched,
                 fixing: self.fixing,
                 turn_s: self.turn_s,
+                turn_deg: self.turn_deg,
                 ood_s: self.ood_us as f64 / SECOND as f64,
                 guard: self.guard,
                 part: self.prior_enabled.then(|| self.part.clone()),

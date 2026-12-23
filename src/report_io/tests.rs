@@ -60,6 +60,9 @@ fn report_zip_excludes_motion_record_names_and_synthetic_room_coordinates() -> i
                 estimate_runaway: false,
                 estimate_method: crate::config::EstimateMethod::Joint,
                 estimate_gate: crate::config::EstimateGate::Score,
+                estimate_turn_torso_deg: 10,
+                estimate_turn_foot_deg: 10,
+                estimate_turn_undecided_deg: 10,
             },
         )),
         Row::Pose(Pose {

@@ -555,6 +555,9 @@ fn replay_recording(bytes: &[u8]) -> Vec<Vec<u8>> {
                     runaway: header.settings.estimate_runaway,
                     method: header.settings.estimate_method,
                     gate: header.settings.estimate_gate,
+                    turn_torso_deg: header.settings.estimate_turn_torso_deg,
+                    turn_foot_deg: header.settings.estimate_turn_foot_deg,
+                    turn_undecided_deg: header.settings.estimate_turn_undecided_deg,
                 });
             }
             Row::Vr(vr) => session.pipeline.observe_vr_references(vr),
@@ -631,6 +634,9 @@ fn recorded_switch_wire(source: &str, expected_report: EstimateReport) -> Vec<Ve
                 estimate_runaway: config.estimate.runaway,
                 estimate_method: config.estimate.method,
                 estimate_gate: config.estimate.gate,
+                estimate_turn_torso_deg: config.estimate.turn_torso_deg,
+                estimate_turn_foot_deg: config.estimate.turn_foot_deg,
+                estimate_turn_undecided_deg: config.estimate.turn_undecided_deg,
             },
         )),
         Row::Space(session.pipeline.motion_space(0, SpaceCause::Start)),

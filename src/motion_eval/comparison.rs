@@ -32,6 +32,7 @@ pub(super) struct VariantInterval {
     pub switched: bool,
     pub fixing: bool,
     pub turn_s: Option<f64>,
+    pub turn_deg: f64,
     pub ood_s: f64,
     pub guard: u64,
     pub part: Option<Option<String>>,
@@ -162,6 +163,7 @@ pub(super) struct IntervalVariant {
     pub fixing: bool,
     #[serde(serialize_with = "optional_decimal")]
     pub turn_s: Option<f64>,
+    pub turn_deg: f64,
     #[serde(serialize_with = "decimal")]
     pub ood_s: f64,
     pub guard: u64,
@@ -189,6 +191,7 @@ impl From<&VariantInterval> for IntervalVariant {
             switched: value.switched,
             fixing: value.fixing,
             turn_s: value.turn_s,
+            turn_deg: value.turn_deg,
             ood_s: value.ood_s,
             guard: value.guard,
             part: value.part.clone(),
