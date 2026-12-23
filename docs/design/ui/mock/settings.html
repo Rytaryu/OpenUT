@@ -197,6 +197,14 @@
     ui: { page: "about", size: [1120, 640], upd: upd("prep", { body: body2 }) },
     uj: { page: "about", size: [1120, 640], upd: upd("restart", { body: body2 }) },
     uk: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["fault", R.fail.place] } },
+    // #1129 (copy.md 1, 7): the words of the installer form (#667) and of 問題の報告. ka: 作成 was pressed and the file is
+    // being made. kb: it could not be made. kc: the installation could no longer be found while the installer was
+    // downloaded: 更新して再起動 is gone, the download page is the filled button. kd: the folder for the installer could not
+    // be made.
+    ka: { page: "report", size: [1120, 640], rep: { making: true }, notes: { file: ["busy", R.report.making] } },
+    kb: { page: "report", size: [1120, 640], notes: { file: ["fault", R.report.failed] } },
+    kc: { page: "about", size: [1120, 640], upd: upd("page", { body: body2 }), notes: { upd: ["wait", R.why.notInstalled] } },
+    kd: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["fault", R.fail.place] } },
     // The smallest window, a development build with the switch row and the longest body (10 lines): the page scrolls.
     un: { page: "about", size: [1000, 600], build: "dev", upd: upd("ready", { body: body6 + "\n- ペアリングの画面で、カードの並ぶ順を直しました\n- 電源を切ったあとの表示を直しました\n- 細かな表示を直しました" }) },
 

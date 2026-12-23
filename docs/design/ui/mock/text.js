@@ -448,14 +448,20 @@
       setup: "セットアップが終わってから、もう一度押してください",
       power: "トラッカーの電源が切れてから、もう一度押してください",
       stopping: "少し待ってから、もう一度押してください",
+      // #1129: the installation could no longer be found while the installer was downloaded (UpdateFailure::NotInstalled).
+      // 更新して再起動 is not shown when OpenUT is not installed (design 4.8.1), so this is the only line for it.
+      notInstalled: "ダウンロードページからインストールしてください",
+      // The folder of the zip form (before #667). Kept for release-ver-f.png only; the installer form has no such case.
       exists: (v) => `新しいバージョンのフォルダー（OpenUT-${v}）が、もうあります。\nそのOpenUT.exeを開くか、フォルダーを消してから、もう一度押してください`,
     },
     // The update did not work (design 4.8.8): the fault mark. OpenUT goes on with the version it runs.
     fail: {
       download: "ダウンロードできませんでした",
       verify: "ダウンロードしたファイルが正しくありません",
+      // The zip form (before #667) only; kept for the older images.
       extract: "新しいバージョンを展開できませんでした",
-      place: "このフォルダーの場所には新しいバージョンを置けません。\nダウンロードページから入れてください",
+      // #1129: the folder for the installer could not be made (UpdateFailure::Location). Was the zip form's place.
+      place: "更新できませんでした。ダウンロードページからインストールしてください",
     },
     // The SteamVR page (release.md 3.3; design 2.6).
     vr: {
@@ -489,17 +495,18 @@
 
     // The 問題の報告 page (release.md 3.4; design 5).
     report: {
-      file: "報告用のファイル", make: "作る",
+      // #1129: 作成, as the line of D-273 when the file is made (one word for one operation; copy.md 3.1).
+      file: "報告用のファイル", make: "作成",
       send: "報告する", sendButton: "GitHubで開く",
       record: "次の起動のときだけ、ドングルの記録を残す",
       recordPending: "次にOpenUTを起動したときに、記録を取ります",
-      making: "ファイルを作っています",
+      making: "ファイルを作成しています",
       done: "匿名化した報告用のファイルを作成しました",
       doneDongle: "ドングルの記録には、トラッカーの位置と向き（体の動き）が入っています",
       left: (what) => `${what}は、個人の情報を除けなかったため、入れていません`,
       what: { dongle: "ドングルの記録", log: "アプリのログの一部", env: "環境の情報" },
       tooBig: "ドングルの記録は、大きすぎるため、入れていません",
-      failed: "ファイルを作れませんでした",
+      failed: "ファイルを作成できませんでした",
       notOpened: "フォルダーを開けませんでした。\nファイルは%LOCALAPPDATA%\\OpenUT\\reportsにあります",
     },
 
@@ -509,8 +516,8 @@
       registeredVr: { headline: "SteamVRを|再起動すると、|トラッカーが|出ます", kind: "wait" },
       noVr: { headline: "SteamVRが|見つかりません", action: "SteamVRを|入れてから、|OpenUTを|再起動してください", kind: "wait" },
       regFailed: { headline: "SteamVRに|OpenUTを|登録できませんでした", kind: "fault", button: "手順を開く" },
-      updated: (v) => ({ headline: `OpenUT ${v}に|更新しました`, kind: "ok",
-        action: `次からは、|OpenUT-${v}の|フォルダーにある|OpenUT.exeを|開いてください。\nショートカットと|ピン留めは|作り直してください。\n前のバージョンは|前のフォルダーに|残っています` }),
+      // #667: the installer writes over the same folder, so the lines about the new folder are gone (#1129).
+      updated: (v) => ({ headline: `OpenUT ${v}に|更新しました`, kind: "ok" }),
       firmware: (fw) => ({ headline: `ファームウェア${fw}は、|このバージョンの|OpenUTで|確かめていません`, kind: "info" }),
     },
 
@@ -518,10 +525,14 @@
 
     // Message boxes of Windows (release.md 5; design 4.8.5 7, 4.8.6, 1.2).
     box: {
-      launchHead: "新しいバージョンを起動できませんでした",
+      // #667, #1129 (design 4.8.5 7): the installer could not be started; OpenUT starts again with the version it runs.
+      launchHead: "インストーラーを起動できませんでした",
+      launchNotFound: "インストーラーが見つかりません",
+      launchDenied: "インストーラーへのアクセスが拒否されました",
       launchTail: "いまのバージョンで再起動します",
       earlyHead: (v) => `OpenUT ${v}を起動できませんでした`,
-      earlyTail: "前のバージョンは前のフォルダーに残っています。\nそのOpenUT.exeを開くと、前のバージョンを使えます",
+      // #1129 (design 4.8.6): the installer of the version before is not on the PC; GitHub Releases is where it is.
+      earlyTail: "前のバージョンに戻すときは、GitHub Releasesのページから前のバージョンをインストールしてください",
       noTry: "--tryはなくなりました。\n引数を付けずに起動してください",
       // #680 C1 (design release.md 1.9, rows 2 and 3). The first line says what happened; the console line follows as
       // it is. A wrong argument: the usage line of src/cli.rs follows.
