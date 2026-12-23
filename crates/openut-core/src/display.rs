@@ -152,6 +152,18 @@ pub struct DeviceRow {
     pub host: bool,
 }
 
+impl DeviceRow {
+    /// Apply live estimator facts to a fresh watcher row without changing its tracking clock.
+    pub fn update_estimation(&mut self, estimating: bool, runaway: bool) {
+        let available =
+            self.connection != Connection::Disconnected && !self.standby && !self.identify_stalled;
+        if available && runaway && self.state == Some(UserState::Ok) {
+            self.state = Some(UserState::Waiting);
+        }
+        self.position_estimated = available && estimating && self.state == Some(UserState::Waiting);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Availability {
     Stopped,

@@ -34,6 +34,12 @@ pub struct Counts {
     pub starts: u64,
     pub holds: u64,
     pub runaways: u64,
+    pub runaway_far: u64,
+    pub runaway_residual: u64,
+    pub runaway_loss: u64,
+    pub runaway_agreed: u64,
+    pub runaway_timeout: u64,
+    pub guarded_starts: u64,
     pub recoveries: u64,
     pub resets: BTreeMap<&'static str, u64>,
     pub ready_pairs: u64,
@@ -72,6 +78,16 @@ impl fmt::Display for Counts {
             self.learning_guard.starts,
             self.learning_guard.samples,
             self.ignored_ridge_references
+        )?;
+        write!(
+            f,
+            "、走り出しの止め（HMD からの距離）{} 回、走り出しの止め（残差）{} 回、走り出しの止めの終わり（喪失 {} 回 / 位置が戻った {} 回 / 時間切れ {} 回）、走り出しのあとの喪失で推定 {} 回",
+            self.runaway_far,
+            self.runaway_residual,
+            self.runaway_loss,
+            self.runaway_agreed,
+            self.runaway_timeout,
+            self.guarded_starts,
         )?;
         if let Some(parts) = self.parts {
             let state = if parts.torso.is_some() && parts.left.is_some() && parts.right.is_some() {
@@ -152,6 +168,21 @@ impl RuntimeEstimate {
 
     fn events(&mut self, events: Vec<Event>) {
         for event in &events {
+            let count = match (event.kind, event.reason) {
+                (EventKind::Runaway, Some(Reason::Far)) => Some(&mut self.counts.runaway_far),
+                (EventKind::Runaway, Some(Reason::Residual)) => {
+                    Some(&mut self.counts.runaway_residual)
+                }
+                (EventKind::Recover, Some(Reason::Agreed)) => Some(&mut self.counts.runaway_agreed),
+                (EventKind::Recover, Some(Reason::Timeout)) => {
+                    Some(&mut self.counts.runaway_timeout)
+                }
+                (EventKind::Start, Some(Reason::Guarded)) => Some(&mut self.counts.guarded_starts),
+                _ => None,
+            };
+            if let Some(count) = count {
+                *count = count.saturating_add(1);
+            }
             match event.kind {
                 EventKind::Hold => {
                     if event.reason == Some(Reason::Still) {
@@ -222,7 +253,15 @@ impl RuntimeEstimate {
 
     #[cfg(any(windows, test))]
     pub(super) fn estimating(&self, dev: u32) -> bool {
-        self.trackers.get(&dev) == Some(&Phase::Estimating)
+        matches!(
+            self.trackers.get(&dev),
+            Some(Phase::Estimating | Phase::Runaway)
+        )
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn runaway_active(&self, dev: u32) -> bool {
+        self.engine.runaway_active(dev)
     }
 
     pub(super) fn reset_all(&mut self, reason: Reason, at_us: u64) {
@@ -406,7 +445,12 @@ impl RuntimeEstimate {
             .filter_map(|history| history.iter().rev().find(|r| r.at_us <= at_us))
             .copied()
             .collect();
+        let was_runaway = self.engine.runaway_active(sample.dev);
         let output = self.engine.prepare(sample, &references);
+        // A holding runaway has no Start event when raw tracking becomes lost.
+        if was_runaway && status == 4 && !self.engine.runaway_active(sample.dev) {
+            self.counts.runaway_loss = self.counts.runaway_loss.saturating_add(1);
+        }
         // Normal tracking must retain every outgoing f32 bit, including -0.
         if output.phase != Phase::Tracking && matches!(status, 2..=4) {
             pose.position = [
@@ -598,6 +642,12 @@ fn reason_name(reason: Reason) -> &'static str {
         Reason::NotReady => "not_ready",
         Reason::Still => "still",
         Reason::Ood => "ood",
+        Reason::Far => "far",
+        Reason::Residual => "residual",
+        Reason::Agreed => "agreed",
+        Reason::Timeout => "timeout",
+        Reason::Runaway => "runaway",
+        Reason::Guarded => "guarded",
     }
 }
 
@@ -1054,6 +1104,69 @@ mod variant_tests {
         assert!(!line.contains("position"));
         assert!(!line.contains("rotation"));
     }
+
+    #[test]
+    fn runaway_event_counts_classify_without_logging_coordinates() {
+        let mut runtime = RuntimeEstimate::new(EstimateSettings::default());
+        let cases = [
+            (EventKind::Runaway, Reason::Far),
+            (EventKind::Runaway, Reason::Residual),
+            (EventKind::Start, Reason::Runaway),
+            (EventKind::Recover, Reason::Agreed),
+            (EventKind::Recover, Reason::Timeout),
+            (EventKind::Start, Reason::Guarded),
+        ];
+        for (kind, reason) in cases {
+            runtime.events(vec![Event {
+                at_us: 123_456_789,
+                dev: 7,
+                kind,
+                reference: Some(ReferenceId::Ridge),
+                score_mm: Some(234_567),
+                offset_mm: 345_678,
+                reason: Some(reason),
+            }]);
+        }
+        let counts = runtime.counts();
+        assert_eq!(counts.runaways, 2);
+        assert_eq!(counts.starts, 2);
+        assert_eq!(counts.recoveries, 2);
+        assert_eq!(
+            [
+                counts.runaway_far,
+                counts.runaway_residual,
+                counts.runaway_loss,
+                counts.runaway_agreed,
+                counts.runaway_timeout,
+                counts.guarded_starts
+            ],
+            [1, 1, 0, 1, 1, 1]
+        );
+        let line = counts.to_string();
+        for text in [
+            "走り出しの止め（HMD からの距離）1 回",
+            "走り出しの止め（残差）1 回",
+            "走り出しの止めの終わり（喪失 0 回 / 位置が戻った 1 回 / 時間切れ 1 回）",
+            "走り出しのあとの喪失で推定 1 回",
+        ] {
+            assert!(line.contains(text), "{line}");
+        }
+        for private in [
+            "123456789",
+            "234567",
+            "345678",
+            "tracker:7",
+            "position",
+            "rotation",
+        ] {
+            assert!(!line.contains(private), "{line}");
+        }
+        let rows = runtime.take_events();
+        assert_eq!(rows.len(), 6);
+        for (row, (_, reason)) in rows.iter().zip(cases) {
+            assert_eq!(row.reason.as_deref(), Some(reason_name(reason)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1064,7 +1177,7 @@ mod part_reporting_tests {
 
     #[test]
     fn periodic_part_status_is_optional_and_preserves_the_joint_log_bytes() {
-        let legacy = "推定開始 0 回、固定 0 回、走り出し 0 回、復帰補間 0 回、学習リセット {}、利用可能な組 0 個 / リッジ準備完了 0 台、リッジ回帰での推定開始 0 回、組み合わせ変更 0 回、静止による固定 0 回、静止による固定からの推定開始 0 回、学習範囲外による固定 0 回、走り出しの検知（急な移動）0 姿勢、走り出しの検知（HMD からの距離）0 姿勢、学習から外す期間の開始 0 回、学習から外した見本 0 件、参照の枠の超過 0 件";
+        let legacy = "推定開始 0 回、固定 0 回、走り出し 0 回、復帰補間 0 回、学習リセット {}、利用可能な組 0 個 / リッジ準備完了 0 台、リッジ回帰での推定開始 0 回、組み合わせ変更 0 回、静止による固定 0 回、静止による固定からの推定開始 0 回、学習範囲外による固定 0 回、走り出しの検知（急な移動）0 姿勢、走り出しの検知（HMD からの距離）0 姿勢、学習から外す期間の開始 0 回、学習から外した見本 0 件、参照の枠の超過 0 件、走り出しの止め（HMD からの距離）0 回、走り出しの止め（残差）0 回、走り出しの止めの終わり（喪失 0 回 / 位置が戻った 0 回 / 時間切れ 0 回）、走り出しのあとの喪失で推定 0 回";
         assert_eq!(Counts::default().to_string().as_bytes(), legacy.as_bytes());
         let joint = RuntimeEstimate::new(EstimateSettings {
             method: EstimateMethod::Joint,

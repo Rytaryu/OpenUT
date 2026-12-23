@@ -119,6 +119,12 @@ pub enum Reason {
     NotReady,
     Still,
     Ood,
+    Far,
+    Residual,
+    Agreed,
+    Timeout,
+    Runaway,
+    Guarded,
 }
 
 /// Coordinate-free event metadata for the motion recorder and offline reports.

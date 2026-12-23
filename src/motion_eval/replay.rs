@@ -498,6 +498,12 @@ fn reason_name(reason: Reason) -> &'static str {
         Reason::NotReady => "not_ready",
         Reason::Still => "still",
         Reason::Ood => "ood",
+        Reason::Far => "far",
+        Reason::Residual => "residual",
+        Reason::Agreed => "agreed",
+        Reason::Timeout => "timeout",
+        Reason::Runaway => "runaway",
+        Reason::Guarded => "guarded",
     }
 }
 
