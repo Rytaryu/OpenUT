@@ -35,7 +35,7 @@ impl Key {
     fn id(self) -> u32 {
         u32::from(self.1)
     }
-    fn name(self) -> String {
+    pub(super) fn name(self) -> String {
         format!("{} / {}", self.0, self.1)
     }
 }
@@ -189,7 +189,7 @@ impl Context {
         self.before_row_resets(record, estimator).0
     }
 
-    fn before_row_resets(
+    pub(super) fn before_row_resets(
         &mut self,
         record: &Record,
         estimator: &mut Estimator,
@@ -364,7 +364,7 @@ impl Context {
         })
     }
 
-    fn refs(&self) -> Vec<Reference> {
+    pub(super) fn refs(&self) -> Vec<Reference> {
         self.references.values().copied().collect()
     }
 
@@ -382,7 +382,7 @@ impl Context {
         fork
     }
 
-    fn remember(&mut self, key: Key, sample: TrackerSample, output: &EstimateOutput) {
+    pub(super) fn remember(&mut self, key: Key, sample: TrackerSample, output: &EstimateOutput) {
         self.references.insert(
             ReferenceId::Tracker(key.id()),
             Reference {
@@ -621,7 +621,7 @@ impl Artificial {
     }
 }
 
-fn new_estimator(
+pub(super) fn new_estimator(
     options: &Options,
     variant: Option<&Variant>,
     prior: Option<&PriorSnapshot>,
