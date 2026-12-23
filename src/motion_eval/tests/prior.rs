@@ -542,8 +542,8 @@ fn turn_intervals_report_selected_prior_and_hip_and_reset_for_the_next_interval(
         assert_eq!(variants["joint"]["hip"], false);
         assert_eq!(variants["ridge_np"]["prior"], false);
         let ridge = &variants["ridge"];
-        if ridge["ridge"] == true {
-            assert_eq!(ridge["used"], "ridge");
+        if ridge["used"] == "ridge" {
+            assert_eq!(ridge["ridge"], true);
             assert_eq!(ridge["hip"], true, "{row}");
             assert_eq!(variants["ridge_np"]["hip"], true, "{row}");
             if row["night"] == 2 {

@@ -214,7 +214,7 @@ fn train_prior_estimator(estimator: &mut Estimator) {
 }
 
 #[test]
-fn interval_prior_flags_follow_the_first_actual_ridge_subset_after_turning() {
+fn interval_prior_flags_match_the_first_selected_model_after_turning() {
     let params = Params {
         settle_s: 0.0,
         ready_samples: 1,
@@ -295,12 +295,26 @@ fn interval_prior_flags_follow_the_first_actual_ridge_subset_after_turning() {
     let mut ongoing = output.clone();
     ongoing.events.clear();
     held.add(&ongoing, &value, &estimator);
+    assert!(held.ridge);
+    assert_eq!(held.used, None);
+    assert!(!held.prior, "an active mask alone must not select a model");
+    assert!(!held.hip);
+    held.add(&output, &value, &estimator);
+    assert_eq!(held.used.as_deref(), Some("ridge"));
+    assert_eq!(held.refs, estimating.refs);
     assert!(held.prior);
     assert!(held.hip);
-    fallback.add(&output, &value, &estimator);
+    let mut switched = output.clone();
+    switched.events[0].kind = EventKind::Switch;
+    fallback.add(&switched, &value, &estimator);
     assert_eq!(fallback.used.as_deref(), Some("hmd"));
-    assert!(fallback.prior);
-    assert!(fallback.hip);
+    assert_eq!(fallback.refs, None);
+    assert!(
+        fallback.ridge,
+        "ridge still reports any use in the interval"
+    );
+    assert!(!fallback.prior);
+    assert!(!fallback.hip);
 
     let mut next = IntervalDetails::new(value.sample.at_us, SECOND, 0, 0, 0);
     next.prior_enabled(true);

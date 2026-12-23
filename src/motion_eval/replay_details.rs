@@ -110,20 +110,10 @@ impl IntervalDetails {
             self.first = false;
         }
         let diagnostics = estimator.diagnostics(value.sample.dev);
-        if !self.ridge
-            && output.phase == Phase::Estimating
-            && let Some(mask) = diagnostics
+        self.ridge |= output.phase == Phase::Estimating
+            && diagnostics
                 .as_ref()
-                .and_then(|state| state.ridge_active_mask)
-        {
-            // Turn gating can hold at the interval start. Record both flags
-            // from the first ridge model that actually estimates a pose.
-            self.ridge = true;
-            if self.prior_enabled {
-                self.prior = estimator.ridge_uses_prior(value.sample.dev, mask);
-                self.hip = mask & (1 << 4) != 0;
-            }
-        }
+                .is_some_and(|state| state.ridge_active_mask.is_some());
         if let Some(current) = value.sample.rotation.normalized() {
             let initial = *self.initial_rotation.get_or_insert(current);
             let dot = (initial.w * current.w
@@ -199,6 +189,12 @@ impl IntervalDetails {
             if let Some(status) = estimator.ridge_status(value.sample.dev)
                 && let Some(mask) = diagnostics.and_then(|d| d.ridge_active_mask)
             {
+                // Turn gating can hold at the interval start. These flags
+                // describe the same first selected model as used and refs.
+                if self.prior_enabled {
+                    self.prior = estimator.ridge_uses_prior(value.sample.dev, mask);
+                    self.hip = mask & (1 << 4) != 0;
+                }
                 self.refs = Some(
                     status
                         .slots
