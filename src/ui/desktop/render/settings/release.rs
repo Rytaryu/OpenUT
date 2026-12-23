@@ -335,7 +335,7 @@ pub(super) fn report(ui: &mut egui::Ui, state: &mut SettingsState) -> Option<Act
         first_row,
         first.right() - 16.0,
         60.0,
-        "作る",
+        "作成",
         !report.working,
         false,
     ) {
@@ -678,7 +678,7 @@ mod recording_preference_tests {
                 collect_text(&clipped.shape, &mut text);
             }
             assert!(text.contains("報告用のファイル"));
-            assert!(text.contains("作る"));
+            assert!(text.contains("作成"));
             assert!(text.contains("GitHubで開く"));
             assert!(!text.contains("次の起動"));
             assert!(!text.contains("記録を取ります"));
@@ -806,7 +806,7 @@ mod grouped_rows_tests {
                 if feedback {
                     if report_page {
                         state.release.report.notices =
-                            vec![Inline::new(Tone::Working, "ファイルを作っています")];
+                            vec![Inline::new(Tone::Working, "ファイルを作成しています")];
                     } else {
                         state.release.driver.registration_notice =
                             Some(Inline::new(Tone::Fault, "登録できませんでした"));
@@ -961,6 +961,104 @@ mod beta_tests {
                 modifiers: egui::Modifiers::NONE,
             })
             .collect()
+    }
+
+    #[test]
+    fn approved_report_copy_fits_japanese_fonts_and_keeps_the_sixty_point_button() {
+        for outcome in [None, Some(Ok(true)), Some(Err(()))] {
+            let context = context();
+            let mut state = SettingsState::default();
+            assert!(state.release.report.begin());
+            if let Some(outcome) = outcome {
+                state.release.report.finished(outcome);
+            }
+            let mut output = egui::FullOutput::default();
+            for _ in 0..2 {
+                output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(740.0, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| assert_eq!(report(ui, &mut state), None),
+                );
+                output.textures_delta.clear();
+            }
+            let button = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Rect(shape) if shape.rect.size() == vec2(60.0, 34.0) => Some(shape.rect),
+                    _ => None,
+                })
+                .unwrap();
+            let label = text(&output.shapes, "作成");
+            assert_eq!(label.galley.rows.len(), 1);
+            assert!(button.contains_rect(Rect::from_min_size(label.pos, label.galley.size())));
+            assert_eq!(
+                label.fallback_color,
+                if outcome.is_none() { MUTED } else { INK }
+            );
+            let expected = match outcome {
+                None => "ファイルを作成しています",
+                Some(Ok(_)) => "匿名化した報告用のファイルを作成しました",
+                Some(Err(_)) => "ファイルを作成できませんでした",
+            };
+            let notice = text(&output.shapes, expected);
+            let panel = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Rect(shape) if shape.fill == PANEL => Some(shape.rect),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(notice.galley.rows.len(), 1);
+            assert!(panel.contains_rect(Rect::from_min_size(notice.pos, notice.galley.size())));
+            assert!(!has_text(&output.shapes, "作る"));
+        }
+    }
+
+    #[test]
+    fn approved_update_failures_fit_one_japanese_notice_line() {
+        for (failure, expected) in [
+            (
+                release::UpdateFailure::NotInstalled,
+                "ダウンロードページからインストールしてください",
+            ),
+            (
+                release::UpdateFailure::Location,
+                "更新できませんでした。ダウンロードページからインストールしてください",
+            ),
+        ] {
+            let context = context();
+            let mut state = SettingsState::default();
+            state.release.available = Some(release::AvailableRelease {
+                version: "1.0.1".to_owned(),
+                page_url: "https://github.com/Rytaryu/OpenUT/releases/tag/v1.0.1".to_owned(),
+                notes: None,
+                installable: true,
+            });
+            state.release.install_failed(failure);
+            let (_, output) = frame(&context, &mut state, "1.0.0", Vec::new());
+            let notice = text(&output.shapes, expected);
+            let panel = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Rect(shape)
+                        if shape.fill == PANEL && shape.rect.contains(notice.pos) =>
+                    {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(notice.galley.rows.len(), 1);
+            assert!(panel.contains_rect(Rect::from_min_size(notice.pos, notice.galley.size())));
+        }
     }
 
     #[test]

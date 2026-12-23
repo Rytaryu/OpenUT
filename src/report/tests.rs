@@ -67,13 +67,13 @@ fn readme_omission_lines_name_the_affected_export_files() {
     };
     let readme = bundle.readme();
     assert!(readme.contains("environment.txt は、個人の情報を除けなかったため、入れていません\n"));
-    assert!(readme.contains("個人の情報を除けなかったドングルの記録は入れていません\n"));
+    assert!(readme.contains("個人の情報を除けなかった dongle/ のファイルは入れていません\n"));
     assert!(readme.contains("dongle/20261206-000000.jsonl の先頭から12行を除きました。\n"));
     assert!(readme.contains("範囲（UTC）: 2026-12-05 23:59:59 ～ 2026-12-06 00:00:00"));
     assert!(readme.contains("締めの行: なし"));
     assert_eq!(
         Omission::RecordingSize.message(),
-        "大きさの上限を超えるドングルの記録は入れていません"
+        "大きさの上限を超える dongle/ のファイルは入れていません"
     );
 }
 
