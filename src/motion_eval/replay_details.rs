@@ -99,12 +99,6 @@ impl IntervalDetails {
                     None
                 }
                 .map(str::to_owned);
-                let mask = estimator
-                    .diagnostics(value.sample.dev)
-                    .and_then(|state| state.ridge_active_mask);
-                self.prior =
-                    mask.is_some_and(|mask| estimator.ridge_uses_prior(value.sample.dev, mask));
-                self.hip = mask.is_some_and(|mask| mask & (1 << 4) != 0);
             }
             self.reason = output
                 .events
@@ -195,6 +189,12 @@ impl IntervalDetails {
             if let Some(status) = estimator.ridge_status(value.sample.dev)
                 && let Some(mask) = diagnostics.and_then(|d| d.ridge_active_mask)
             {
+                // Turn gating can hold at the interval start. These flags
+                // describe the same first selected model as used and refs.
+                if self.prior_enabled {
+                    self.prior = estimator.ridge_uses_prior(value.sample.dev, mask);
+                    self.hip = mask & (1 << 4) != 0;
+                }
                 self.refs = Some(
                     status
                         .slots

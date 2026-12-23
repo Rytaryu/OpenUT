@@ -485,6 +485,94 @@ fn prior_disabled_variant_preserves_all_interval_values() {
 }
 
 #[test]
+fn turn_intervals_report_selected_prior_and_hip_and_reset_for_the_next_interval() {
+    let mut rows = three_trackers(65);
+    for row in &mut rows {
+        if let Row::Pose(pose) = row
+            && pose.dev != Some(1)
+            && (30_100_000..40_000_000).contains(&pose.t)
+        {
+            let rotation = Quat::yaw(15_f64.to_radians());
+            pose.q = Some([rotation.w, rotation.x, rotation.y, rotation.z].map(|v| v as f32));
+        }
+    }
+    let first = Fixture::new(&rows);
+    let second = Fixture::new(&rows);
+    let bytes = output(
+        &[&first.0, &second.0],
+        &[
+            "--prior",
+            "chain",
+            "--set",
+            "part_votes=2",
+            "--set",
+            "prior_min_samples=20",
+            "--set",
+            "ridge_ready_samples=1",
+            "--set",
+            "ridge_solve_s=10",
+            "--set",
+            "prior_check_samples=3",
+            "--set",
+            "ridge_range_margin=10",
+            "--set",
+            "turn_select=0",
+            "--set",
+            "turn_ood=0",
+            "--variant",
+            "joint=joint",
+            "--variant",
+            "ridge=ridge,gate=turn",
+            "--variant",
+            "ridge_np=ridge,gate=turn,prior=0",
+            "--intervals",
+        ],
+    );
+    let intervals: Vec<Value> = std::str::from_utf8(&bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut with_prior = 0;
+    let mut without_prior = 0;
+    let mut later_held = 0;
+    for row in intervals {
+        let variants = &row["variants"];
+        assert_eq!(variants["joint"]["prior"], false);
+        assert_eq!(variants["joint"]["hip"], false);
+        assert_eq!(variants["ridge_np"]["prior"], false);
+        let ridge = &variants["ridge"];
+        if ridge["used"] == "ridge" {
+            assert_eq!(ridge["ridge"], true);
+            assert_eq!(ridge["hip"], true, "{row}");
+            assert_eq!(variants["ridge_np"]["hip"], true, "{row}");
+            if row["night"] == 2 {
+                assert_eq!(ridge["prior"], true, "{row}");
+                with_prior += 1;
+            } else {
+                assert_eq!(ridge["prior"], false, "{row}");
+                without_prior += 1;
+            }
+        } else {
+            assert_eq!(ridge["prior"], false);
+            assert_eq!(ridge["hip"], false);
+            if row["night"] == 2 && row["start_s"] == 60.0 {
+                later_held += 1;
+            }
+        }
+    }
+    assert!(with_prior > 0, "night two must actually select the prior");
+    assert!(
+        without_prior > 0,
+        "night one must select hip without a prior"
+    );
+    assert!(
+        later_held > 0,
+        "a later held interval must reset both flags"
+    );
+}
+
+#[test]
 fn undecided_parts_report_distinct_tracker_count_and_vote_reasons() {
     let one = Fixture::new(&flat(3));
     let three = Fixture::new(&three_trackers(3));
