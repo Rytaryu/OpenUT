@@ -1,5 +1,12 @@
 //! Pre-LE-21 arithmetic corpus from main 1677878.
-//! Captured before changing the engine; all outgoing float bits and event fields.
+//! Captured from 1677878ac64e03aa3b2014c71d31b107be358532, then compared
+//! against 483429ea2388c47620e2d62f3b99e62a87dd92e7. All eight fingerprints
+//! match in both versions with system hypot and sqrt(x*x+y*y+z*z) norms.
+//! Large-start repair and radial reference clamping divide by the norm; keep
+//! those branches inactive in this arithmetic corpus so libc rounding does not
+//! masquerade as a bit regression. The default speed limit remains enabled.
+//! Default repair speeds and spatial limits are exercised by loss_runaway.rs.
+//! Every outgoing float bit and event field is still checked exactly.
 
 use openut_space::estimate::{
     EstimateOutput, Estimator, Event, EventKind, Gate, Method, Params, Phase, Reason, Reference,
@@ -10,6 +17,8 @@ use openut_space::{Quat, Vec3};
 fn legacy_params() -> Params {
     Params {
         guard_start: 0.0,
+        start_m: 1e300,
+        ref_max_m: 1e300,
         ridge_refs: 1.0,
         ridge_hip: 0.0,
         ridge_mu: 0.001,
@@ -256,22 +265,32 @@ fn corpus(method: Method, gate: Gate, drift: bool) -> (u64, u64, u64) {
 
 #[test]
 fn disabled_runaway_preserves_the_pre_le21_output_bits() {
-    // Captured by running this corpus on main 1677878 before engine changes.
+    // Captured by running this corpus on the unmodified engine at main 1677878.
     let expected = [
         1835376443423346869,
         8666989364929373348,
         6687097220700497835,
-        17821867817379472044,
+        8777424060917603827,
         10146530108000866532,
-        10033145304558192614,
+        12844787207766077196,
         11094074676065633213,
-        14037913388826262742,
+        901734575253965717,
     ];
     let mut index = 0;
     for method in [Method::Joint, Method::Ridge] {
         for gate in [Gate::Score, Gate::Turn] {
             for drift in [false, true] {
                 let actual = corpus(method, gate, drift);
+                assert!(
+                    actual.1 > 0,
+                    "{method:?}/{gate:?}/drift={drift}: no estimation exercised"
+                );
+                if method == Method::Ridge {
+                    assert!(
+                        actual.2 > 0,
+                        "{gate:?}/drift={drift}: no ridge selection exercised"
+                    );
+                }
                 assert_eq!(
                     actual.0, expected[index],
                     "{method:?}/{gate:?}/drift={drift}"
