@@ -576,7 +576,10 @@ fn actual_cli_is_deterministic_and_never_prints_source_names_or_coordinates() {
             "\"p\":",
             "\"q\":",
         ] {
-            assert!(!out.contains(secret), "source data leaked: {secret}");
+            assert!(
+                !out.contains(secret),
+                "output contains a prohibited source field"
+            );
         }
     }
 }
