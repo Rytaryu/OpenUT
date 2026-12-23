@@ -693,8 +693,8 @@ impl Omission {
             Self::LogsPrivacy => {
                 "アプリのログの一部は、個人の情報を除けなかったため、入れていません"
             }
-            Self::RecordingPrivacy => "個人の情報を除けなかったドングルの記録は入れていません",
-            Self::RecordingSize => "大きさの上限を超えるドングルの記録は入れていません",
+            Self::RecordingPrivacy => "個人の情報を除けなかった dongle/ のファイルは入れていません",
+            Self::RecordingSize => "大きさの上限を超える dongle/ のファイルは入れていません",
             Self::LogsSize => "大きさの上限を超えるアプリのログは、入れていません",
             Self::UnreadableLog => "読めないアプリのログは、入れていません",
         }
@@ -921,7 +921,7 @@ impl PreparedBundle {
         }
         for (reason, count) in &self.attempt_omissions {
             text.push_str(&format!(
-                "キャリブレーションの試行の記録: {count}件を除外（{}）\n",
+                "calibration-attempts/ のファイルを{count}件除きました（{}）\n",
                 reason.label(),
             ));
         }
