@@ -30,12 +30,14 @@ fn seconds(us: u64) -> f64 {
 struct Far {
     first: u64,
     last: u64,
+    row: usize,
 }
 
 #[derive(Clone, Debug)]
 struct Loss {
     start: u64,
     end: u64,
+    row: usize,
     speed: f64,
     jump: f64,
     preceding_far: Option<u64>,
@@ -43,6 +45,7 @@ struct Loss {
 
 struct ActiveLoss {
     start: u64,
+    row: usize,
     speed: f64,
     hold: Vec3,
     state4: bool,
@@ -63,7 +66,7 @@ struct RawTracker {
 }
 
 impl RawTracker {
-    fn observe(&mut self, t: u64, status: i8, value: Option<&Converted>, far: bool) {
+    fn observe(&mut self, row: usize, t: u64, status: i8, value: Option<&Converted>, far: bool) {
         let status = base(status);
         let continuous = self
             .last_at
@@ -87,6 +90,7 @@ impl RawTracker {
         {
             self.active = Some(ActiveLoss {
                 start: t,
+                row,
                 speed: self
                     .speeds
                     .iter()
@@ -111,6 +115,7 @@ impl RawTracker {
                 self.losses.push(Loss {
                     start: loss.start,
                     end: t,
+                    row: loss.row,
                     speed: loss.speed,
                     jump: (loss.hold - value.truth).norm(),
                     preceding_far: loss.preceding_far,
@@ -128,7 +133,11 @@ impl RawTracker {
                 {
                     last.last = t;
                 } else {
-                    self.far.push(Far { first: t, last: t });
+                    self.far.push(Far {
+                        first: t,
+                        last: t,
+                        row,
+                    });
                 }
             }
             self.last_far = far;
@@ -150,6 +159,8 @@ struct RawLabel {
     kind: &'static str,
     reference: u64,
     end: u64,
+    /// Ordinal in the recording of the pose that sets `reference`.
+    row: usize,
 }
 
 struct RawNight {
@@ -169,7 +180,7 @@ fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
     let mut last = 0;
     let mut trackers: BTreeMap<Key, RawTracker> = BTreeMap::new();
     let mut unknown = 0;
-    for record in reader.by_ref() {
+    for (row, record) in reader.by_ref().enumerate() {
         let record = match record {
             Ok(record) => record,
             Err(ReadError::HeaderMismatch) => break,
@@ -208,7 +219,7 @@ fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
         trackers
             .entry(key)
             .or_default()
-            .observe(pose.t, pose.st, usable, far);
+            .observe(row, pose.t, pose.st, usable, far);
     }
     let mut labels = Vec::new();
     let tracking_s = trackers.values().map(|tracker| tracker.tracking_s).sum();
@@ -232,6 +243,7 @@ fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
                 kind: "far",
                 reference: far.first,
                 end,
+                row: far.row,
             });
         }
         for loss in &tracker.losses {
@@ -247,6 +259,7 @@ fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
                     kind: "near_loss",
                     reference: loss.start,
                     end: loss.end,
+                    row: loss.row,
                 });
             }
         }
@@ -283,12 +296,43 @@ struct VariantTracker {
     last_active: bool,
 }
 
-fn close_entry(tracker: &mut VariantTracker, at: u64, ending: &str, entries: &mut Vec<Entry>) {
+/// The recorded row that ends a stop.
+#[derive(Clone, Copy)]
+struct Close<'a> {
+    at: u64,
+    row: usize,
+    ending: &'a str,
+    /// The row is a pose that left tracking, so the stop held until it.
+    lost: bool,
+}
+
+fn close_entry(tracker: &mut VariantTracker, close: Close<'_>, entries: &mut Vec<Entry>) {
     if let Some(mut active) = tracker.active.take() {
-        active.row.duration_s = seconds(at.saturating_sub(active.at));
-        active.row.ending = ending.to_owned();
+        active.row.duration_s = seconds(close.at.saturating_sub(active.at));
+        active.row.ending = close.ending.to_owned();
+        active.row.end_row = close.row;
+        active.row.lost = close.lost;
         entries.push(active.row);
     }
+}
+
+fn close_lost(
+    tracker: &mut VariantTracker,
+    (at, row): (u64, usize),
+    status: i8,
+    entries: &mut Vec<Entry>,
+) {
+    let ending = if status == 4 { "loss" } else { "other" };
+    close_entry(
+        tracker,
+        Close {
+            at,
+            row,
+            ending,
+            lost: true,
+        },
+        entries,
+    );
 }
 
 fn maximum(target: &mut Option<f64>, value: f64) {
@@ -327,9 +371,14 @@ fn associate(labels: &mut [Label], entries: &mut [Entry]) {
     // Timestamps are derived from integer microseconds. This tolerance is below
     // a recorded microsecond and absorbs only addition roundoff at an endpoint.
     const EPS: f64 = 1e-9;
+    // Rows may share a timestamp, so their order in the recording, not the time,
+    // decides whether a stop still held at the reference pose: a reset just
+    // before that pose has already released the position (#1154). A loss at the
+    // pose itself still counts as held.
     let continuing = |entry: &Entry, label: &Label| {
-        entry.at_s <= label.reference_s + EPS
-            && entry.at_s + entry.duration_s + EPS >= label.reference_s
+        entry.start_row <= label.reference_row
+            && (entry.end_row > label.reference_row
+                || (entry.end_row == label.reference_row && entry.lost))
     };
     for entry in entries.iter_mut() {
         entry.label_id = labels
@@ -363,7 +412,7 @@ fn associate(labels: &mut [Label], entries: &mut [Entry]) {
             let chosen = candidates
                 .iter()
                 .copied()
-                .filter(|entry| entry.at_s + entry.duration_s + EPS >= label.reference_s)
+                .filter(|entry| entry.end_row >= label.reference_row)
                 .min_by(|a, b| a.at_s.total_cmp(&b.at_s).then(a.id.cmp(&b.id)))
                 .or_else(|| {
                     candidates
@@ -398,13 +447,19 @@ fn variant_night(
     let mut trackers: BTreeMap<Key, VariantTracker> = BTreeMap::new();
     let mut history: VecDeque<(u64, Vec3)> = VecDeque::new();
     let mut replaced_s = 0.0;
-    for record in reader.by_ref() {
+    for (row, record) in reader.by_ref().enumerate() {
         let record = match record {
             Ok(record) => record,
             Err(ReadError::HeaderMismatch) => break,
             Err(error) => return Err(error),
         };
         let t = record.row.t().unwrap_or(raw.origin);
+        let released = |at, ending| Close {
+            at,
+            row,
+            ending,
+            lost: false,
+        };
         let (reset, discarded) = context.before_row_resets(&record, &mut estimator);
         if reset {
             history.clear();
@@ -418,7 +473,7 @@ fn variant_night(
                 {
                     replaced_s += seconds(t.saturating_sub(last));
                 }
-                close_entry(tracker, t, "other", entries);
+                close_entry(tracker, released(t, "other"), entries);
                 tracker.last_at = Some(t);
                 tracker.last_active = false;
             }
@@ -445,12 +500,7 @@ fn variant_night(
         let status = base(pose.st);
         let Some(value) = context.convert(pose, record.space.as_deref(), false) else {
             if status != 2 {
-                close_entry(
-                    tracker,
-                    pose.t,
-                    if status == 4 { "loss" } else { "other" },
-                    entries,
-                );
+                close_lost(tracker, (pose.t, row), status, entries);
             }
             tracker.last_at = Some(pose.t);
             tracker.last_status = status;
@@ -460,12 +510,7 @@ fn variant_night(
         let output = estimator.step(value.sample, &context.refs());
         let active = estimator.runaway_active(u32::from(dev));
         if status != 2 {
-            close_entry(
-                tracker,
-                pose.t,
-                if status == 4 { "loss" } else { "other" },
-                entries,
-            );
+            close_lost(tracker, (pose.t, row), status, entries);
         } else if tracker.active.is_some() && !active {
             let ending = output
                 .events
@@ -476,7 +521,7 @@ fn variant_night(
                     _ => None,
                 })
                 .unwrap_or("other");
-            close_entry(tracker, pose.t, ending, entries);
+            close_entry(tracker, released(pose.t, ending), entries);
         }
         let hmd = context.hmd(pose.t);
         if let Some(event) = output
@@ -484,7 +529,7 @@ fn variant_night(
             .iter()
             .find(|event| event.kind == EventKind::Runaway)
         {
-            close_entry(tracker, pose.t, "other", entries);
+            close_entry(tracker, released(pose.t, "other"), entries);
             let at_s = seconds(pose.t.saturating_sub(raw.origin));
             tracker.active = Some(ActiveEntry {
                 at: pose.t,
@@ -494,6 +539,7 @@ fn variant_night(
                     variant: variant.name.clone(),
                     id: 0,
                     at_s,
+                    start_row: row,
                     rule: match event.reason {
                         Some(Reason::Far) => "far",
                         _ => "residual",
@@ -548,7 +594,14 @@ fn variant_night(
         context.remember(key, value.sample, &output);
     }
     for tracker in trackers.values_mut() {
-        close_entry(tracker, raw.last, "other", entries);
+        // No row ends the stop: it held through the last pose.
+        let end = Close {
+            at: raw.last,
+            row: usize::MAX,
+            ending: "other",
+            lost: false,
+        };
+        close_entry(tracker, end, entries);
     }
     Ok(replaced_s)
 }
@@ -611,6 +664,7 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
                 kind: label.kind.to_owned(),
                 reference_s: seconds(label.reference.saturating_sub(raw.origin)),
                 end_s: seconds(label.end.saturating_sub(raw.origin)),
+                reference_row: label.row,
                 variants: variants
                     .iter()
                     .map(|variant| (variant.name.clone(), LabelMetrics::default()))

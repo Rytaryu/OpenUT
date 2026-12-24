@@ -128,6 +128,11 @@ fn far_followed_by_loss_extends_to_recovery_and_is_not_a_second_near_label() {
     );
 }
 
+/// One synthetic row every 0.1 s, so that rows and times agree.
+fn row_at(t: f64) -> usize {
+    (t * 10.0).round() as usize
+}
+
 fn label(id: usize, reference: f64, end: f64) -> Label {
     Label {
         night: 1,
@@ -136,6 +141,7 @@ fn label(id: usize, reference: f64, end: f64) -> Label {
         kind: "far".into(),
         reference_s: reference,
         end_s: end,
+        reference_row: row_at(reference),
         variants: [("on".into(), LabelMetrics::default())].into(),
     }
 }
@@ -147,6 +153,8 @@ fn entry(id: usize, at: f64, end: f64, offset: f64) -> Entry {
         id,
         at_s: at,
         duration_s: end - at,
+        start_row: row_at(at),
+        end_row: row_at(end),
         offset_cm: Some(offset),
         rule: "residual".into(),
         ..Entry::default()
@@ -189,6 +197,21 @@ fn continuing_stop_detects_both_labels_with_one_entry_and_metrics_prefer_still_a
 }
 
 #[test]
+fn a_stop_ended_by_the_reference_pose_covers_it_only_when_that_pose_is_a_loss() {
+    for (lost, detected) in [(true, true), (false, false)] {
+        let mut labels = vec![label(1, 100.0, 105.0), label(2, 130.0, 135.0)];
+        let mut entries = vec![Entry {
+            lost,
+            ..entry(1, 100.0, 130.0, 60.0)
+        }];
+        associate(&mut labels, &mut entries);
+        assert_eq!(entries[0].label_id, Some(1));
+        assert!(labels[0].variants["on"].detected);
+        assert_eq!(labels[1].variants["on"].detected, detected, "lost={lost}");
+    }
+}
+
+#[test]
 fn neighbor_crop_keeps_own_interval_and_disabled_maxima_do_not_include_previous_runaway() {
     let rows = [
         (0, 0.5),
@@ -217,6 +240,7 @@ fn neighbor_crop_keeps_own_interval_and_disabled_maxima_do_not_include_previous_
             kind: "far",
             reference: 100 * SECOND,
             end: 132 * SECOND,
+            row: 0,
         },
         RawLabel {
             key: Key('A', 1),
@@ -224,6 +248,7 @@ fn neighbor_crop_keeps_own_interval_and_disabled_maxima_do_not_include_previous_
             kind: "far",
             reference: 130 * SECOND,
             end: 135 * SECOND,
+            row: 1,
         },
     ];
     assert!(
@@ -579,6 +604,150 @@ fn actual_cli_is_deterministic_and_never_prints_source_names_or_coordinates() {
             assert!(
                 !out.contains(secret),
                 "output contains a prohibited source field"
+            );
+        }
+    }
+}
+
+/// One stop entered in the first runaway, held at 2.8 m through the gap, and
+/// whatever `at_reference` puts around the reference time of the second one.
+fn two_runaways(at_reference: Vec<Value>) -> Fixture {
+    let mut rows = Vec::new();
+    for i in 0..1300_u64 {
+        let t = i * 100_000;
+        let ramp = seconds(t.saturating_sub(97_450_000)) * 1.2;
+        let (x, velocity) = if t < 97_450_000 {
+            (0.0, 0.0)
+        } else if t <= 105 * SECOND {
+            (ramp.min(4.0), 1.2)
+        } else {
+            (2.8, 1.2)
+        };
+        rows.extend(frame(t, x, 2, velocity, Some(true)));
+    }
+    rows.extend(at_reference);
+    Fixture::new(rows, true)
+}
+
+fn calibration_row(t: u64) -> Value {
+    json!({"type":"space","t":t,"cause":"calibration",
+        "axis_map":"+x+y+z","calibration":{"yaw_rad":0,"translation":[0,0,0],"scale":1},
+        "body_rotation":"+x+y+z","body_origin":"dongle","origin_offset":[0,0,0]})
+}
+
+#[test]
+fn a_stop_covers_the_next_runaway_only_while_it_holds_at_the_reference_pose() {
+    const REFERENCE: u64 = 130 * SECOND;
+    let far = |from: u64| -> Vec<Value> {
+        (from..=50)
+            .flat_map(|i| frame(REFERENCE + i * 100_000, 3.5, 2, 0.0, Some(true)))
+            .collect()
+    };
+    let around = |t: u64, before_the_pose: bool| -> Vec<Value> {
+        let mut rows = far(0);
+        // `frame` writes the HMD row and then the pose row.
+        rows.insert(if before_the_pose { 0 } else { 2 }, calibration_row(t));
+        rows
+    };
+    let loss = |status: i8| -> Vec<Value> {
+        let mut rows = frame(REFERENCE, 2.8, status, 1.2, Some(true));
+        rows.extend(frame(REFERENCE + 100_000, 2.8, 4, 1.2, Some(true)));
+        rows.extend(frame(REFERENCE + 200_000, 0.5, 2, 0.0, Some(true)));
+        rows
+    };
+    let cases = [
+        (
+            "reset 1 us before",
+            around(REFERENCE - 1, true),
+            "far",
+            1,
+            30.0,
+        ),
+        (
+            "reset at the same time, before the pose",
+            around(REFERENCE, true),
+            "far",
+            1,
+            30.0,
+        ),
+        (
+            "reset at the same time, after the pose",
+            around(REFERENCE, false),
+            "far",
+            2,
+            30.0,
+        ),
+        (
+            "reset 1 us after",
+            around(REFERENCE + 1, false),
+            "far",
+            2,
+            30.0,
+        ),
+        ("no reset", far(0), "far", 2, 35.0),
+        (
+            "end of the recording at the reference pose",
+            frame(REFERENCE, 3.5, 2, 0.0, Some(true)),
+            "far",
+            2,
+            30.0,
+        ),
+        ("loss at the reference", loss(4), "near_loss", 2, 30.0),
+        (
+            "loss that starts with state 3 at the reference",
+            loss(3),
+            "near_loss",
+            2,
+            30.0,
+        ),
+    ];
+    for (name, rows, kind, detected, duration) in cases {
+        let fixture = two_runaways(rows);
+        let options = fixture.options(&[
+            "--set",
+            "ready_samples=20",
+            "--set",
+            "ready_pairs=10",
+            "--set",
+            "outlier_m=0.05",
+            "--set",
+            "offset_tau_s=0",
+            "--variant",
+            "joint=joint,runaway=true",
+            "--variant",
+            "ridge=ridge,gate=turn,runaway=true",
+        ]);
+        let report = evaluate(&options).unwrap();
+        let view = serde_json::to_string_pretty(&report).unwrap();
+        assert_eq!(report.labels.len(), 2, "{name}: {view}");
+        assert_eq!(report.labels[0].reference_s, 100.0, "{name}");
+        assert_eq!(report.labels[1].reference_s, 130.0, "{name}");
+        assert_eq!(report.labels[1].kind, kind, "{name}");
+        for summary in &report.summaries {
+            let variant = &summary.variant;
+            let entries: Vec<_> = report
+                .entries
+                .iter()
+                .filter(|entry| entry.variant == *variant)
+                .collect();
+            assert_eq!(entries.len(), 1, "{name}, {variant}: {view}");
+            let entry = entries[0];
+            assert_eq!(entry.label_id, Some(1), "{name}, {variant}");
+            let end = entry.at_s + entry.duration_s;
+            assert!(
+                (end - 100.0 - duration).abs() < 0.001,
+                "{name}, {variant}: {end}"
+            );
+            assert_eq!(summary.detected, detected, "{name}, {variant}: {view}");
+            assert_eq!(
+                summary.detected_within_1m, detected,
+                "{name}, {variant}: {view}"
+            );
+            assert_eq!(summary.false_positives, 0, "{name}, {variant}");
+            assert_eq!(
+                report.labels[1].variants[variant].entry_id,
+                (detected == 2).then_some(entry.id),
+                "{name}, {variant}"
             );
         }
     }

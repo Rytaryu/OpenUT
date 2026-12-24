@@ -31,6 +31,9 @@ pub(crate) struct Label {
     pub reference_s: f64,
     #[serde(serialize_with = "decimal")]
     pub end_s: f64,
+    /// Ordinal of the reference pose in the recording, only for the association.
+    #[serde(skip)]
+    pub reference_row: usize,
     pub variants: BTreeMap<String, LabelMetrics>,
 }
 
@@ -62,6 +65,14 @@ pub(crate) struct Entry {
     #[serde(serialize_with = "decimal")]
     pub duration_s: f64,
     pub ending: String,
+    /// Ordinals of the rows that began and ended the stop, only for the association.
+    #[serde(skip)]
+    pub start_row: usize,
+    #[serde(skip)]
+    pub end_row: usize,
+    /// The ending row is a pose that left tracking.
+    #[serde(skip)]
+    pub lost: bool,
     #[serde(serialize_with = "optional_decimal")]
     pub separation_max_cm: Option<f64>,
     #[serde(serialize_with = "optional_decimal")]

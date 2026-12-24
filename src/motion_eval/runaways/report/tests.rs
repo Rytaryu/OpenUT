@@ -24,6 +24,7 @@ fn sample() -> RunawayReport {
         hmd_speed_m_s: Some(0.26),
         offset_cm: None,
         entry_hmd_cm: Some(250.06),
+        ..Entry::default()
     };
     RunawayReport {
         recordings: 2,
@@ -43,6 +44,7 @@ fn sample() -> RunawayReport {
             kind: "far".to_owned(),
             reference_s: 1.26,
             end_s: 4.94,
+            reference_row: 0,
             variants: BTreeMap::from([("v".to_owned(), metrics)]),
         }],
         entries: vec![
