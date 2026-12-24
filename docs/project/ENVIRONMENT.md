@@ -51,7 +51,7 @@ PM は、デスクトップの Claude のアプリに `C:\UTLogs` をつない�
 | OpenUT の SteamVR ドライバーの登録（`openut driver register`） | 動作確認済み（11/29 から SteamVR に OpenUT のデバイスが出ている） | #120、#220、#267 | 12/2 |
 | VIVE Hub の SteamVR ドライバーの入り切り（`openut driver hub-off`・`hub-on`） | 動作確認済み（12/1 に、切ると OpenUT の 3 台だけが出て、入れると元に戻った）。いまどちらになっているかは未確認（`openut driver status` で分かる） | #220、D-90 | 12/1 |
 | ログの収集（`C:\UTLogs\Collect-UTLogs.cmd`。VIVE Hub のログと、トラッカーの中のログ） | 動作確認済み（1 台ずつつなぐ流れ）。2 台以上をつないだままの流れは未確認 | `history/STATUS-until-2026-12-03.md` の「ログの収集」 | 12/1 |
-| マップ入りの束の取り出し（`C:\UTLogs\Collect-UTMap.cmd`。トラッカーの中のログと、マップ。置く場所は `C:\UTMaps` と `C:\UTLogs\<日時>_map`） | 動作確認済み（12/13 に 1 台、12/14 に 3 台。v1）。12/15 に、マップ入りの束を取り出しのあとに消す形に直した（v2。実行はまだ。直す前のものは `Collect-UTMap.v1.ps1`）。当面、利用のたびに `Collect-UTLogs.cmd` の代わりに使う | D-317、D-320、D-324、#982 の C | 12/15 |
+| マップ入りの束の取り出し（`C:\UTLogs\Collect-UTMap.cmd`。トラッカーの中のログと、マップ。置く場所は `C:\UTMaps` と `C:\UTLogs\<日時>_map`） | 動作確認済み（12/13 に 1 台、12/14 に 3 台。v1）。12/15 に、マップ入りの束を取り出しのあとに消す形に直した（v2。実行はまだ。直す前のものは `Collect-UTMap.v1.ps1`）。当面、利用のたびに `Collect-UTLogs.cmd` の代わりに使う。12/25 に、束ができるのを待つ時間の上限を 10 分から 30 分に延ばした（v3。直す前のものは `Collect-UTMap.v2.ps1`。12/24 の夜に、約 1.7 GB の束が 12 分の待ちに間に合わなかったため） | D-317、D-320、D-324、#982 の C | 12/25 |
 | VIVE Hub の電源周波数の設定（50 Hz） | 存在確認済み（VIVE Hub のログの `Camera frame rate: 50`。OpenUT は、設定がなければこの値を引き継ぐ） | `settings-power.md` の 3.1（11/23〜28 のログ） | 11/28 |
 | VIVE Hub の Ultimate Tracker のランタイムの版 | 1.2.7 Beta（12/4 の 2 時ごろに、オーナーが 1.2.5 から更新した。報告済み。ベータをやめたときに 1.2.5 へ戻るかは未確認） | #387、D-173、PR #436 | 12/4 |
 | `C:\UTLogs\OpenUT\run-velocity.toml`（#317 用の設定） | 失効（#317 を取り下げた。#376 の用意で、`velocity.toml` と `velocity-angular.toml` を作る） | #317、#376 | 12/3 |
