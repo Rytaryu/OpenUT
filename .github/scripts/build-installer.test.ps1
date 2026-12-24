@@ -1,4 +1,5 @@
-# No Windows IO or installer execution: import functions without invoking main.
+# No installer execution: import functions without invoking main. The only
+# Windows IO is a uniquely named scratch registry key, on Windows only.
 . (Join-Path $PSScriptRoot 'build-installer.ps1')
 $script:Passed = 0
 
@@ -145,5 +146,88 @@ $parent = [pscustomobject]@{ HasExited = $true; ExitCode = 7 }
 Assert-Throws {
     Wait-Uninstalled -Observe { $empty } -Elapsed { 0 } -Pause { throw 'must not sleep' } -Process $parent
 } 'Nonzero uninstaller exit is rejected'
+
+# The uninstaller may delete the registry key while its state is read (#1150).
+class FakeInstallKey {
+    [scriptblock]$Read
+    [int]$Disposed = 0
+    FakeInstallKey([scriptblock]$Read) { $this.Read = $Read }
+    [object] GetValue([string]$Name) {
+        if ($Name -cne 'InstallDir') { throw "Unexpected registry value: $Name." }
+        return & $this.Read
+    }
+    [void] Dispose() { $this.Disposed++ }
+}
+
+# Functions shadow the production opener only inside this function's scope.
+function Get-StateWithOpener([scriptblock]$Open) {
+    function Open-InstallKey { return & $Open }
+    $missing = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+    return Get-InstallState $missing $missing
+}
+
+$opened = [pscustomobject]@{ Count = 0 }
+$state = Get-StateWithOpener { $opened.Count++; return $null }
+Assert-Equal $state.InstallDir $false 'A key deleted before it is opened has no InstallDir'
+Assert-Equal $opened.Count 1 'An absent key is looked up only once'
+foreach ($case in @(
+    @{ Name = 'Present InstallDir'; Expected = $true; Read = { 'C:\OpenUT' } },
+    @{ Name = 'Present empty InstallDir'; Expected = $true; Read = { '' } },
+    @{ Name = 'Key without InstallDir'; Expected = $false; Read = { $null } },
+    @{ Name = 'Key deleted after it was opened'; Expected = $false
+        Read = { throw [IO.IOException]::new('The key has been marked for deletion.') } }
+)) {
+    $key = [FakeInstallKey]::new($case.Read)
+    $opened = [pscustomobject]@{ Count = 0 }
+    $state = Get-StateWithOpener { $opened.Count++; return $key }
+    Assert-Equal $state.InstallDir $case.Expected $case.Name
+    Assert-Equal $opened.Count 1 "$($case.Name): opened once"
+    Assert-Equal $key.Disposed 1 "$($case.Name): closed once"
+}
+$key = [FakeInstallKey]::new({ throw [UnauthorizedAccessException]::new('denied') })
+Assert-Throws { Get-StateWithOpener { return $key } } 'An unreadable key is not reported as removed'
+Assert-Equal $key.Disposed 1 'An unreadable key is still closed'
+Assert-Throws { Get-StateWithOpener { throw [Security.SecurityException]::new('denied') } } 'A key that cannot be opened is not reported as removed'
+
+$parent = [pscustomobject]@{ HasExited = $true; ExitCode = 0 }
+$clock = [pscustomobject]@{ Seconds = 0 }
+$key = [FakeInstallKey]::new({
+    if ($clock.Seconds -eq 0) { return 'C:\OpenUT' }
+    throw [IO.IOException]::new('The key has been marked for deletion.')
+})
+Wait-Uninstalled -Observe { Get-StateWithOpener { return $key } } -Elapsed { $clock.Seconds } -Pause { $clock.Seconds += 5 } -Process $parent
+Assert-Equal $clock.Seconds 5 'Removal completes when the key disappears during a read'
+$clock = [pscustomobject]@{ Seconds = 0 }
+$key = [FakeInstallKey]::new({ 'C:\OpenUT' })
+Assert-Throws {
+    Wait-Uninstalled -Observe { Get-StateWithOpener { return $key } } -Elapsed { $clock.Seconds } -Pause { $clock.Seconds += 10 } -Process $parent
+} 'A remaining InstallDir still fails the uninstall'
+Assert-Equal $clock.Seconds 60 'A remaining InstallDir is awaited for the full 60 seconds'
+
+if ($IsWindows) {
+    # The same sequence against the real registry, away from OpenUT's own key.
+    $productionKey = $script:InstallKey
+    $scratchKey = 'Software\OpenUT-installer-test-' + [guid]::NewGuid().ToString('N')
+    $user = [Microsoft.Win32.Registry]::CurrentUser
+    $missing = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+    try {
+        $script:InstallKey = "HKCU:\$scratchKey"
+        Assert-Equal (Get-InstallState $missing $missing).InstallDir $false 'Registry: absent key'
+        $user.CreateSubKey($scratchKey).Dispose()
+        Assert-Equal (Get-InstallState $missing $missing).InstallDir $false 'Registry: key without InstallDir'
+        Set-ItemProperty -LiteralPath $script:InstallKey -Name InstallDir -Value 'C:\OpenUT'
+        Assert-Equal (Get-InstallState $missing $missing).InstallDir $true 'Registry: remaining InstallDir'
+        $state = Get-StateWithOpener {
+            $key = $user.OpenSubKey($scratchKey)
+            $user.DeleteSubKeyTree($scratchKey)
+            return $key
+        }
+        Assert-Equal $state.InstallDir $false 'Registry: key deleted while it is open'
+        Assert-Equal (Test-Path -LiteralPath $script:InstallKey) $false 'Registry: the test really deleted the key'
+    } finally {
+        $script:InstallKey = $productionKey
+        $user.DeleteSubKeyTree($scratchKey, $false)
+    }
+}
 
 Write-Host "PowerShell installer policy tests passed: $script:Passed"

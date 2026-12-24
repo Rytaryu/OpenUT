@@ -112,11 +112,21 @@ function Invoke-VerifiedInno([hashtable]$Metadata, [scriptblock]$Install) {
     & $Install
 }
 
+# Returns $null, without an error, when the key does not exist.
+function Open-InstallKey {
+    return [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:InstallKey.Substring('HKCU:\'.Length))
+}
+
 function Get-InstallState([string]$Folder, [string]$Shortcut) {
+    # The running uninstaller may delete the key at any moment, so open it once
+    # instead of checking for it first (#1150). A key deleted after it was opened
+    # reads as $null or throws IOException; any other error still stops the job.
     $hasValue = $false
-    if (Test-Path -LiteralPath $script:InstallKey) {
-        $key = Get-Item -LiteralPath $script:InstallKey
-        $hasValue = @($key.GetValueNames()) -contains 'InstallDir'
+    $key = Open-InstallKey
+    if ($null -ne $key) {
+        try { $hasValue = $null -ne $key.GetValue('InstallDir') }
+        catch [IO.IOException] { $hasValue = $false }
+        finally { $key.Dispose() }
     }
     return @{
         Folder = Test-Path -LiteralPath $Folder
