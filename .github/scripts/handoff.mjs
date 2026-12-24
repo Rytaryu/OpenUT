@@ -43,6 +43,13 @@ export const MAX_RELEASES_PER_ROLE = 2;
 export const CLOSE_LOOKBACK_DAYS = 7;
 // Every PR is reviewed by one role, the reviewer, which works through this app (D-18).
 export const REVIEWER_APP = 'chatgpt-codex-connector';
+// A stand-in reviewer on the Claude side while the reviewer's app is unavailable
+// (D-380). Its reviews count only when written before STAND_IN_REVIEWER_UNTIL and
+// signed by the reviewer role, so other roles working through the same app
+// (PM, design, UI/UX, the stand-in implementer) do not approve by accident.
+export const STAND_IN_REVIEWER_APP = 'claude';
+export const STAND_IN_REVIEWER_UNTIL = '2026-12-27T15:00:00Z';
+export const STAND_IN_REVIEWER_SIGN = /^[—―-]\s*レビュー担当\s*[（(]Claude Opus 5\.6 xhigh[）)]\s*$/m;
 // The account that the job's token writes as.
 export const BOT = 'github-actions[bot]';
 const API_DELAYS = [1000, 2000];
@@ -115,12 +122,24 @@ export function originalRole(pr, comments, paths, owner) {
  * side (PM, design, UI/UX) cannot approve. The implementer works through the
  * same app as the reviewer and cannot be told apart here: not reviewing one's
  * own work is a rule the roles keep.
+ *
+ * Until STAND_IN_REVIEWER_UNTIL, a review written through the Claude app also
+ * counts when it carries the stand-in reviewer's signature line (D-380).
  */
 export function latestReview(comments, owner) {
   const reviews = comments.filter(
-    (c) => c.user?.login === owner && /^REVIEW:/.test(firstLine(c.body)) && [null, REVIEWER_APP].includes(appOf(c)),
+    (c) => c.user?.login === owner && /^REVIEW:/.test(firstLine(c.body)) && isReviewerComment(c),
   );
   return reviews.at(-1) ?? null;
+}
+
+function isReviewerComment(comment) {
+  const app = appOf(comment);
+  if ([null, REVIEWER_APP].includes(app)) return true;
+  if (app !== STAND_IN_REVIEWER_APP) return false;
+  const written = Date.parse(comment.created_at ?? '');
+  if (!(written < Date.parse(STAND_IN_REVIEWER_UNTIL))) return false;
+  return STAND_IN_REVIEWER_SIGN.test((comment.body ?? '').replace(/\r/g, ''));
 }
 
 /**
