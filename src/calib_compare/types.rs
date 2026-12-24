@@ -24,10 +24,11 @@ pub enum Method {
     Hist2,
     Hist3,
     Hist5,
+    Hist,
 }
 
 impl Method {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Saved,
         Self::Scale1,
         Self::Joint3,
@@ -42,6 +43,7 @@ impl Method {
         Self::Hist2,
         Self::Hist3,
         Self::Hist5,
+        Self::Hist,
     ];
 
     pub fn name(self) -> &'static str {
@@ -60,6 +62,7 @@ impl Method {
             Self::Hist2 => "hist-2",
             Self::Hist3 => "hist-3",
             Self::Hist5 => "hist-5",
+            Self::Hist => "hist",
         }
     }
 
@@ -111,6 +114,7 @@ impl Method {
                 | Self::Hist2
                 | Self::Hist3
                 | Self::Hist5
+                | Self::Hist
         ) {
             ScaleEstimator::Accel
         } else {
@@ -118,7 +122,9 @@ impl Method {
         };
         config.fit.scale_prior_sd = match self {
             Self::Joint3 | Self::Static3 | Self::Accel3 => 0.03,
-            Self::Static5 | Self::Accel5 | Self::Hist2 | Self::Hist3 | Self::Hist5 => 0.05,
+            Self::Static5 | Self::Accel5 | Self::Hist2 | Self::Hist3 | Self::Hist5 | Self::Hist => {
+                0.05
+            }
             Self::Static10 | Self::Accel10 => 0.10,
             Self::StaticNone | Self::AccelNone => 1000.0,
             Self::Saved | Self::Scale1 => unreachable!(),
