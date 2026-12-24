@@ -149,7 +149,7 @@ pub fn compare_directory_with_history_clears(
                     scale_prior_sd: 0.05,
                     ..FigureEightConfig::default()
                 };
-                let prior = history.prior(true, &prior_config);
+                let prior = history.legacy_prior(true, &prior_config);
                 let metadata = replay_method(&trace, Method::Accel5, &common_overrides, None);
                 let (update, failure) = history::update(
                     &mut history,

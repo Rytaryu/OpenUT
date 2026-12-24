@@ -11,8 +11,9 @@ use std::time::Duration;
 use openut_space::calib::{
     AccelFallback, AxisScore, CountConfig, CountProgress, FigureEightConfig,
     FigureEightDiagnostics, FigureEightFit, FitError, MatchedPair, PairConfig,
-    RefinementDiagnostics, SampleConditions, ScaleEstimator, ScaleHistorySkip, ScaleHistoryUpdate,
-    ScaleMethod, ScaleMode, ScalePriorSource, Stage2Reference, StageOneDiagnostics, TimedSample,
+    RefinementDiagnostics, SampleConditions, ScaleEstimator, ScaleHistoryMapCheck,
+    ScaleHistoryMapReason, ScaleHistorySkip, ScaleHistoryUpdate, ScaleMethod, ScaleMode,
+    ScalePriorSource, Stage2Reference, StageOneDiagnostics, TimedSample,
 };
 use openut_space::{AxisGroup, AxisMap, Calibration, Pose, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -602,6 +603,7 @@ enum SavedScalePriorSource {
     TooFew,
     Suspended,
     Disabled,
+    MapChanged,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -612,6 +614,25 @@ enum SavedScaleHistorySkip {
     StaticFallback,
     OutOfRange,
     Imprecise,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "ScaleHistoryMapReason", rename_all = "snake_case")]
+enum SavedScaleHistoryMapReason {
+    AxisMap,
+    Distance,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "ScaleHistoryMapCheck")]
+struct SavedScaleHistoryMapCheck {
+    changed: bool,
+    #[serde(
+        serialize_with = "serialize_history_map_reason",
+        deserialize_with = "deserialize_history_map_reason"
+    )]
+    reason: Option<ScaleHistoryMapReason>,
+    hand_distance_m: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -626,6 +647,8 @@ struct SavedScaleHistoryUpdate {
     z: Option<f64>,
     deviation: i8,
     reset: bool,
+    #[serde(default)]
+    cleared_map_change: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -640,6 +663,13 @@ struct SavedFitDiagnostics {
     scale_prior_source: Option<ScalePriorSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scale_history_count: Option<usize>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_history_map_check",
+        deserialize_with = "deserialize_history_map_check"
+    )]
+    scale_history_map_check: Option<ScaleHistoryMapCheck>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -906,6 +936,18 @@ saved_option!(
     deserialize_scale_history_skip,
     ScaleHistorySkip,
     "SavedScaleHistorySkip"
+);
+saved_option!(
+    serialize_history_map_reason,
+    deserialize_history_map_reason,
+    ScaleHistoryMapReason,
+    "SavedScaleHistoryMapReason"
+);
+saved_option!(
+    serialize_history_map_check,
+    deserialize_history_map_check,
+    ScaleHistoryMapCheck,
+    "SavedScaleHistoryMapCheck"
 );
 saved_option!(
     serialize_scale_history_update,
@@ -1361,6 +1403,16 @@ pub(crate) fn decode_with_refinement_defaults(bytes: &[u8]) -> io::Result<(Attem
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    if trace
+        .diagnostics
+        .as_ref()
+        .and_then(|d| d.fit.as_ref())
+        .and_then(|fit| fit.scale_history_map_check)
+        .and_then(|check| check.hand_distance_m)
+        .is_some_and(|distance| !distance.is_finite() || distance < 0.0)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     Ok((trace, used_defaults))
 }
 
@@ -1726,7 +1778,11 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
             .pair
             .is_none_or(|pair| pair.correlation.is_finite())
         && diagnostics.fit.as_ref().is_none_or(|fit| {
-            fit.scale_history_update.is_none_or(|update| {
+            fit.scale_history_map_check.is_none_or(|check| {
+                check
+                    .hand_distance_m
+                    .is_none_or(|distance| distance.is_finite() && distance >= 0.0)
+            }) && fit.scale_history_update.is_none_or(|update| {
                 update.z.is_none_or(f64::is_finite) && (-1..=1).contains(&update.deviation)
             }) && fit.static_scale.is_none_or(f64::is_finite)
                 && fit.static_scale_se.is_none_or(f64::is_finite)

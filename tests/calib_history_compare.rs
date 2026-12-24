@@ -96,7 +96,7 @@ fn chronological_history_matches_shared_rules_and_independent_replay_before_curr
         ..FigureEightConfig::default()
     };
     for record in &report.records {
-        let expected = history.prior(true, &prior_config);
+        let expected = history.legacy_prior(true, &prior_config);
         let h = record.history.as_ref().unwrap();
         assert_eq!(h.prior, expected);
         assert_eq!(h.recorded_center, Some(1.11));
@@ -152,7 +152,7 @@ fn chronological_history_matches_shared_rules_and_independent_replay_before_curr
             };
             transform_close(record.methods[i].transform.unwrap(), direct);
         }
-        let update = history.add(ScaleHistoryEntry {
+        let update = history.add_legacy(ScaleHistoryEntry {
             completed_at: trace.started_at_unix_ms.to_string(),
             attempt: record.file_name.clone(),
             scale,

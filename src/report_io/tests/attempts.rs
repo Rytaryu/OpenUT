@@ -133,10 +133,10 @@ fn rejected_attempts_are_counted_without_exporting_private_names_or_parse_errors
         .1;
     let text = std::str::from_utf8(readme).unwrap();
     for line in [
-        "2件を除外（名前が既定の形式でない）",
-        "2件を除外（開始時刻が過去24時間の範囲外）",
-        "1件を除外（読めない）",
-        "1件を除外（記録のバージョンが3でない）",
+        "calibration-attempts/ のファイルを2件除きました（名前が既定の形式でない）",
+        "calibration-attempts/ のファイルを2件除きました（開始時刻が過去24時間の範囲外）",
+        "calibration-attempts/ のファイルを1件除きました（読めない）",
+        "calibration-attempts/ のファイルを1件除きました（記録のバージョンが3でない）",
     ] {
         assert!(text.contains(line), "missing {line}");
     }
@@ -220,7 +220,7 @@ fn oversized_zip_removes_dongle_data_before_the_oldest_whole_attempt() {
     assert!(
         std::str::from_utf8(&readme.1)
             .unwrap()
-            .contains("1件を除外（大きさの上限）")
+            .contains("calibration-attempts/ のファイルを1件除きました（大きさの上限）")
     );
 }
 
@@ -247,6 +247,6 @@ fn a_private_inventory_failure_also_omits_attempts_without_exporting_the_private
     assert!(
         std::str::from_utf8(&readme.1)
             .unwrap()
-            .contains("1件を除外（個人情報の検査に失敗）")
+            .contains("calibration-attempts/ のファイルを1件除きました（個人情報の検査に失敗）")
     );
 }

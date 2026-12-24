@@ -315,7 +315,7 @@ pub fn start_failure_message(failure: Failure) -> String {
                 }
             }
         },
-        Failure::CloseTimedOut => lines.push("ドングルとの接続を閉じられませんでした".into()),
+        Failure::CloseTimedOut => {}
     }
     lines.push("いまのバージョンで再起動します".into());
     lines.join("\n")
@@ -323,7 +323,7 @@ pub fn start_failure_message(failure: Failure) -> String {
 
 pub fn early_error_message(console_line: &str) -> String {
     format!(
-        "OpenUT {}を起動できませんでした\n{console_line}\n前のバージョンのインストーラーを開くと、前のバージョンを使えます",
+        "OpenUT {}を起動できませんでした\n{console_line}\n前のバージョンに戻すときは、GitHub Releasesのページから前のバージョンをインストールしてください",
         crate::VERSION
     )
 }

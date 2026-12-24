@@ -3,12 +3,14 @@
 use std::f64::consts::{PI, TAU};
 use std::fmt;
 
+use crate::calib::{ScaleHistoryMapCheck, ScaleHistoryMapReason};
 use crate::fingerprint::SpaceFingerprint;
-use crate::{Calibration, Pose, Quat, Vec3};
+use crate::{AxisMap, Calibration, Pose, Quat, Vec3};
 
 const MAX_FOLLOW_TILT_RAD: f64 = 0.5_f64.to_radians();
 const COMPARISON_ROUNDOFF: f64 = 8.0 * f64::EPSILON;
 const DISCRIMINATION_M: f64 = 0.03;
+const SCALE_HISTORY_MAP_CHANGE_M: f64 = 0.1;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum OriginChangePolicy {
@@ -183,6 +185,53 @@ impl CalibrationComparison {
             ComparisonConclusion::Neither
         }
     }
+}
+
+/// Tests map continuity using T1, before selecting the second-stage scale.
+/// A changed origin can explain the rigid part; unavailable origins leave A only.
+pub fn scale_history_map_check(
+    previous_axis: AxisMap,
+    previous: Calibration,
+    previous_fingerprint: &SpaceFingerprint,
+    first_axis: AxisMap,
+    first: Calibration,
+    first_fingerprint: &SpaceFingerprint,
+    hand_mean: Vec3,
+) -> Option<ScaleHistoryMapCheck> {
+    if previous_axis != first_axis {
+        return Some(ScaleHistoryMapCheck {
+            changed: true,
+            reason: Some(ScaleHistoryMapReason::AxisMap),
+            hand_distance_m: None,
+        });
+    }
+    if !valid_calibration(previous) || !valid_calibration(first) || !finite_vector(hand_mean) {
+        return None;
+    }
+    let keep = (apply_position(first, hand_mean) - apply_position(previous, hand_mean)).norm();
+    if !keep.is_finite() {
+        return None;
+    }
+    let distance = compare_calibrations(
+        previous,
+        first,
+        previous_fingerprint,
+        first_fingerprint,
+        hand_mean,
+    )
+    .map_or(keep, |comparison| {
+        comparison
+            .keep
+            .hand_m
+            .min(comparison.follow.hand_m)
+            .min(comparison.inverse_reading.hand_m)
+    });
+    let changed = distance > SCALE_HISTORY_MAP_CHANGE_M + COMPARISON_ROUNDOFF;
+    Some(ScaleHistoryMapCheck {
+        changed,
+        reason: changed.then_some(ScaleHistoryMapReason::Distance),
+        hand_distance_m: Some(distance),
+    })
 }
 
 /// Compares at a hand mean already expressed in remapped tracker coordinates.
@@ -373,6 +422,129 @@ mod tests {
             compose(change, saved.standing_origin).position,
             compose(change, saved.standing_origin).rotation,
         )
+    }
+
+    #[test]
+    fn scale_history_map_check_uses_axis_and_an_inclusive_ten_centimeter_boundary() {
+        let saved = baseline();
+        let hand = Vec3::new(0.2, 1.3, -0.6);
+        let first = Calibration::new(0.2, Vec3::new(0.4, -0.05, -0.1), 1.0);
+        for (distance, changed) in [(0.1, false), (0.15, true)] {
+            let previous = Calibration::new(
+                first.yaw_rad,
+                first.translation + Vec3::new(distance, 0.0, 0.0),
+                1.0,
+            );
+            let check = scale_history_map_check(
+                AxisMap::IDENTITY,
+                previous,
+                &saved,
+                AxisMap::IDENTITY,
+                first,
+                &saved,
+                hand,
+            )
+            .unwrap();
+            assert_eq!(check.changed, changed);
+            assert_eq!(
+                check.reason,
+                changed.then_some(ScaleHistoryMapReason::Distance)
+            );
+            assert!((check.hand_distance_m.unwrap() - distance).abs() < 1e-12);
+        }
+        let other_axis = AxisMap::all()
+            .find(|axis| *axis != AxisMap::IDENTITY)
+            .unwrap();
+        let check = scale_history_map_check(
+            other_axis,
+            first,
+            &saved,
+            AxisMap::IDENTITY,
+            first,
+            &saved,
+            hand,
+        )
+        .unwrap();
+        assert_eq!(
+            check,
+            ScaleHistoryMapCheck {
+                changed: true,
+                reason: Some(ScaleHistoryMapReason::AxisMap),
+                hand_distance_m: None
+            }
+        );
+    }
+
+    #[test]
+    fn scale_history_map_check_accepts_each_rigid_origin_explanation_and_falls_back_to_a() {
+        let old = Calibration::new(0.2, Vec3::new(0.4, -0.05, -0.1), 1.0);
+        let saved = baseline();
+        let current = moved(
+            saved,
+            Pose {
+                position: Vec3::new(0.6, -0.2, 0.4),
+                rotation: Quat::yaw(0.3),
+            },
+        );
+        let hand = Vec3::new(0.2, 1.3, -0.6);
+        let followed = OriginDelta::between(&saved, &current)
+            .unwrap()
+            .follow(old)
+            .unwrap();
+        let inverse_delta = compose(inverse(current.standing_origin), saved.standing_origin);
+        let inverse = Calibration::new(
+            old.yaw_rad + vertical_twist(inverse_delta.rotation).unwrap(),
+            inverse_delta.rotation.rotate(old.translation) + inverse_delta.position,
+            old.scale,
+        );
+        for first in [old, followed, inverse] {
+            let check = scale_history_map_check(
+                AxisMap::IDENTITY,
+                old,
+                &saved,
+                AxisMap::IDENTITY,
+                first,
+                &current,
+                hand,
+            )
+            .unwrap();
+            assert!(!check.changed);
+            assert_eq!(check.reason, None);
+            assert!(check.hand_distance_m.unwrap() < 1e-12);
+        }
+        let mut unavailable = saved;
+        unavailable.standing_origin.rotation = Quat::new(0.0, 0.0, 0.0, 0.0);
+        for (distance, changed) in [(0.1, false), (0.15, true)] {
+            let first = Calibration::new(
+                old.yaw_rad,
+                old.translation + Vec3::new(distance, 0.0, 0.0),
+                old.scale,
+            );
+            let check = scale_history_map_check(
+                AxisMap::IDENTITY,
+                old,
+                &unavailable,
+                AxisMap::IDENTITY,
+                first,
+                &current,
+                hand,
+            )
+            .unwrap();
+            assert_eq!(check.changed, changed);
+            assert!((check.hand_distance_m.unwrap() - distance).abs() < 1e-12);
+        }
+        assert!(
+            scale_history_map_check(
+                AxisMap::IDENTITY,
+                old,
+                &saved,
+                AxisMap::IDENTITY,
+                old,
+                &current,
+                Vec3::new(f64::NAN, 0.0, 0.0)
+            )
+            .is_none()
+        );
     }
 
     #[test]

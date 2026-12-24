@@ -567,6 +567,48 @@ fn the_old_waiting_parent_ends_on_the_updated_childs_zero_without_resurrecting_i
 }
 
 #[test]
+fn installer_failure_message_keeps_reason_lines_without_close_timeout_details() {
+    for (failure, reason) in [
+        (
+            Failure::Spawn {
+                kind: io::ErrorKind::NotFound,
+                code: Some(2),
+            },
+            Some("インストーラーが見つかりません"),
+        ),
+        (
+            Failure::Wait {
+                kind: io::ErrorKind::PermissionDenied,
+                code: Some(5),
+            },
+            Some("インストーラーへのアクセスが拒否されました"),
+        ),
+        (
+            Failure::Spawn {
+                kind: io::ErrorKind::Other,
+                code: Some(123),
+            },
+            Some("エラーコード 123"),
+        ),
+        (
+            Failure::Wait {
+                kind: io::ErrorKind::Other,
+                code: None,
+            },
+            None,
+        ),
+        (Failure::CloseTimedOut, None),
+    ] {
+        let message = start_failure_message(failure);
+        let mut expected = vec!["インストーラーを起動できませんでした"];
+        expected.extend(reason);
+        expected.push("いまのバージョンで再起動します");
+        assert_eq!(message.lines().collect::<Vec<_>>(), expected);
+        assert!(!message.contains("ドングルとの接続を閉じられませんでした"));
+    }
+}
+
+#[test]
 fn updated_early_error_uses_the_compiled_version_without_echoing_the_marker() {
     let mut messages = Vec::new();
     assert!(notify_early_error_with(
@@ -578,8 +620,13 @@ fn updated_early_error_uses_the_compiled_version_without_echoing_the_marker() {
         "OpenUT {}を起動できませんでした\n",
         crate::VERSION
     )));
-    assert!(
-        messages[0].contains("前のバージョンのインストーラーを開くと、前のバージョンを使えます")
+    assert_eq!(
+        messages[0].lines().collect::<Vec<_>>(),
+        [
+            format!("OpenUT {}を起動できませんでした", crate::VERSION),
+            "設定を読み取れませんでした".to_owned(),
+            "前のバージョンに戻すときは、GitHub Releasesのページから前のバージョンをインストールしてください".to_owned(),
+        ]
     );
     assert!(!messages[0].contains("9.9.9"));
     assert!(!notify_early_error_with(

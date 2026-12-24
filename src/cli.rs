@@ -1793,6 +1793,21 @@ mod command_tests {
                 "scale_prior center 1.065000 sd 0.030000 source history history_count 6\n"
             )
         );
+        let fit = trace.diagnostics.as_mut().unwrap().fit.as_mut().unwrap();
+        fit.scale_prior_source = Some(openut_space::calib::ScalePriorSource::MapChanged);
+        fit.scale_history_map_check = Some(openut_space::calib::ScaleHistoryMapCheck {
+            changed: true,
+            reason: Some(openut_space::calib::ScaleHistoryMapReason::Distance),
+            hand_distance_m: Some(0.412),
+        });
+        fs::write(&path, calib_attempt::to_bytes(&trace).unwrap()).unwrap();
+        let mut out = Vec::new();
+        run_calib_replay([path.clone().into_os_string()].into_iter(), &mut out).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        assert!(output.contains("source map_changed history_count 6\n"));
+        assert!(output.contains(
+            "scale_history_map_check changed true reason distance hand_distance_m 0.412000\n"
+        ));
         let mut out = Vec::new();
         run_calib_replay(
             [
@@ -1804,10 +1819,28 @@ mod command_tests {
             &mut out,
         )
         .unwrap();
+        let output = String::from_utf8(out).unwrap();
         assert!(
-            String::from_utf8(out).unwrap().contains(
+            output.contains(
                 "scale_prior center 1.040000 sd 0.030000 source disabled history_count 0\n"
             )
+        );
+        assert!(!output.contains("scale_history_map_check"));
+        let mut out = Vec::new();
+        run_calib_replay(
+            [
+                path.clone().into_os_string(),
+                OsString::from("--theta-orientation-weight"),
+                OsString::from("3.01"),
+            ]
+            .into_iter(),
+            &mut out,
+        )
+        .unwrap();
+        assert!(
+            !String::from_utf8(out)
+                .unwrap()
+                .contains("scale_history_map_check")
         );
         for (option, value) in [("--scale-method", "joint"), ("--fix-scale", "true")] {
             let mut out = Vec::new();
@@ -1824,6 +1857,7 @@ mod command_tests {
             let output = String::from_utf8(out).unwrap();
             assert!(output.contains("source disabled history_count 0\n"));
             assert!(!output.contains("source history history_count"));
+            assert!(!output.contains("scale_history_map_check"));
         }
         fs::remove_dir_all(directory).unwrap();
     }
