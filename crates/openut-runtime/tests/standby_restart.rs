@@ -273,6 +273,34 @@ fn a_restarted_client_gets_wifi_when_it_asks_and_no_retry_when_it_stays_away() {
 }
 
 #[test]
+fn a_verified_client_of_an_earlier_process_is_not_retried_after_its_repeat() {
+    let mut session = Session {
+        runtime: Runtime::new(on()),
+        trace: Vec::new(),
+    };
+    session.runtime.start(0);
+    for (number, host) in [(H, true), (A, false)] {
+        session.apply(10, Input::Attached(target(number)));
+        let conn = session.runtime.current().connections[usize::from(number)].unwrap();
+        let output = session
+            .runtime
+            .inherit_connection(20, slot(number), conn, host, false);
+        assert_eq!(output, []);
+    }
+    session.apply(100, Input::HostWifi(slot(H), ()));
+    session.pose(200, A, PoseStatus::Ok);
+    session.pose(LOST_MS, A, PoseStatus::RecentlyLost);
+    let output = session.advance(DUE_MS + 1);
+    assert_eq!(commands(&output), to(A, &CLIENT));
+    session.sent(&output);
+    session.trace.clear();
+    // It has never reported WC1, so its request would start the usual retries.
+    session.apply(DUE_MS + 8_000, Input::WifiRequest(slot(A)));
+    session.advance(DUE_MS + 80_000);
+    assert_eq!(commands(&session.trace), to(A, &REPLY));
+}
+
+#[test]
 fn a_restarted_host_keeps_its_wifi_until_the_next_one_and_hands_that_over_once() {
     let mut session = Session::new(on());
     session.pose(LOST_MS, H, PoseStatus::RecentlyLost);
@@ -610,6 +638,24 @@ fn a_queued_repeat_is_dropped_when_its_reason_is_gone() {
         assert_eq!(session.restarts(), []);
         assert_eq!(session.results(), []);
     }
+
+    // Not even for a client which has not joined the Wi-Fi, and whose first
+    // start commands would be queued again after a change of host.
+    let mut session = Session::new(on());
+    session.apply(300, Input::Disconnected(slot(A)));
+    session.connect(400, A);
+    session.pose(500, A, PoseStatus::Ok);
+    session.pose(LOST_MS, A, PoseStatus::RecentlyLost);
+    let output = session.advance(LOST_MS + 2 * AFTER_MS);
+    let repeat = sends(&output)
+        .into_iter()
+        .rfind(|send| send.reason == SendReason::StandbyRestart)
+        .unwrap();
+    session.apply(LOST_MS + 2 * AFTER_MS, Input::Disconnected(slot(H)));
+    assert_eq!(session.runtime.snapshot().host, Some(slot(B)));
+    let dropped = SendOutcome::Dropped(DropReason::HostChanged);
+    let at_ms = LOST_MS + 2 * AFTER_MS + 1;
+    assert_eq!(session.runtime.outcome(at_ms, &repeat, dropped), []);
 
     // Once the role command is out, the rest of the start still follows.
     let (mut session, queued) = queued();
