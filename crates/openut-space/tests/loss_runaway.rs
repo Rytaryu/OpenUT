@@ -1,4 +1,6 @@
 //! LE-21 synthetic replay: the unchanged analytic three-tracker leg fixture.
+//! Tests of behavior which LE-28 changed name the earlier values explicitly;
+//! LE-28 itself is covered by src/estimate/runaway_tests.rs.
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -15,17 +17,37 @@ const START: u64 = 660_000_000;
 const STEP: u64 = 10_000;
 const TARGET: u32 = leg::LEFT_ANKLE;
 
+/// The values which restore the runaway stop as it was before LE-28.
+fn before_le28() -> Params {
+    Params {
+        runaway_rule: 3.0,
+        runaway_return: 0.0,
+        runaway_back_s: 0.0,
+        runaway_resid_move_m: 0.0,
+        ..Params::default()
+    }
+}
+
 fn trained_for(rule: u8, guard_start: bool) -> Estimator {
-    static BASE: OnceLock<Mutex<BTreeMap<(u8, bool), Estimator>>> = OnceLock::new();
+    trained_with(rule, guard_start, false)
+}
+
+fn trained_with(rule: u8, guard_start: bool, legacy: bool) -> Estimator {
+    type Trained = BTreeMap<(u8, bool, bool), Estimator>;
+    static BASE: OnceLock<Mutex<Trained>> = OnceLock::new();
     BASE.get_or_init(Mutex::default)
         .lock()
         .unwrap()
-        .entry((rule, guard_start))
+        .entry((rule, guard_start, legacy))
         .or_insert_with(|| {
             let mut engine = Estimator::new(Params {
                 runaway_rule: f64::from(rule),
                 guard_start: f64::from(guard_start),
-                ..Params::default()
+                ..if legacy {
+                    before_le28()
+                } else {
+                    Params::default()
+                }
             })
             .unwrap();
             engine.set_method(Method::Ridge);
@@ -62,6 +84,12 @@ fn frozen(at: u64, displacement: Vec3, status: i8) -> (TrackerSample, Vec<Refere
 
 fn configured(rule: &str) -> Estimator {
     let mut engine = trained_for(rule.parse().unwrap(), true);
+    engine.set_runaway(true);
+    engine
+}
+
+fn configured_before_le28(rule: &str) -> Estimator {
+    let mut engine = trained_with(rule.parse().unwrap(), true, true);
     engine.set_runaway(true);
     engine
 }
@@ -172,7 +200,7 @@ fn horizontal_far_detection_reaches_the_reference_limit_and_repairs_at_the_speci
 #[test]
 fn residual_detection_prefers_ridge_then_joint_and_ignores_a_moving_reference() {
     for method in [Method::Ridge, Method::Joint] {
-        let mut engine = configured("2");
+        let mut engine = configured_before_le28("2");
         engine.set_method(method);
         let rows = accelerated(&mut engine, 3.0);
         let event = rows
@@ -191,7 +219,7 @@ fn residual_detection_prefers_ridge_then_joint_and_ignores_a_moving_reference() 
             method == Method::Ridge
         );
     }
-    let mut engine = configured("2");
+    let mut engine = configured_before_le28("2");
     let mut seen = false;
     for tick in 0..1600 {
         let t = tick as f64 * 0.01;
@@ -203,7 +231,7 @@ fn residual_detection_prefers_ridge_then_joint_and_ignores_a_moving_reference() 
         );
     }
     assert!(seen, "slow drift must be detected by the residual rule");
-    let mut engine = configured("2");
+    let mut engine = configured_before_le28("2");
     for tick in 0..500 {
         let t = tick as f64 * 0.01;
         let (mut sample, mut refs) =
@@ -248,7 +276,7 @@ fn hmd_motion_alone_never_stops_a_stationary_tracker_but_learning_still_excludes
 
 #[test]
 fn runaway_to_loss_keeps_the_offset_and_does_not_wait_for_a_turn() {
-    let mut engine = configured("1");
+    let mut engine = configured_before_le28("1");
     let rows = accelerated(&mut engine, 2.5);
     let previous = rows.last().unwrap().2.position;
     let (sample, refs) = frozen(START + 2_510_000, Vec3::new(4.0, 0.0, 0.0), 4);
@@ -264,7 +292,7 @@ fn runaway_to_loss_keeps_the_offset_and_does_not_wait_for_a_turn() {
 
 #[test]
 fn far_positions_never_timeout_but_nearby_model_disagreement_does() {
-    let mut engine = configured("1");
+    let mut engine = configured_before_le28("1");
     accelerated(&mut engine, 2.5);
     for tick in 251..2251 {
         let (sample, refs) = frozen(START + tick * STEP, Vec3::new(5.0, 0.0, 0.0), 2);
@@ -346,6 +374,21 @@ fn runaway_parameters_reject_unsupported_and_nonfinite_values() {
             vec!["0.1", "2"],
             vec!["0", "-1", "NaN", "inf"],
         ),
+        (
+            "runaway_return",
+            vec!["0", "1"],
+            vec!["2", "0.5", "-1", "NaN", "inf"],
+        ),
+        (
+            "runaway_back_s",
+            vec!["0", "4", "6.5"],
+            vec!["-1", "NaN", "inf", "-inf"],
+        ),
+        (
+            "runaway_resid_move_m",
+            vec!["0", "0.3"],
+            vec!["-0.1", "NaN", "inf", "-inf"],
+        ),
     ] {
         for value in accepted {
             Params::default().set(name, value).unwrap();
@@ -358,7 +401,11 @@ fn runaway_parameters_reject_unsupported_and_nonfinite_values() {
         }
     }
     assert_eq!(Params::default().guard_start, 1.0);
-    assert_eq!(Params::default().runaway_rule, 3.0);
+    let params = Params::default();
+    assert_eq!(params.runaway_rule, 1.0);
+    assert_eq!(params.runaway_return, 1.0);
+    assert_eq!(params.runaway_back_s, 4.0);
+    assert_eq!(params.runaway_resid_move_m, 0.5);
 }
 
 fn stationary(method: Method, gate: Gate, reference_id: ReferenceId) -> Estimator {

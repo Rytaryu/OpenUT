@@ -9,6 +9,19 @@ use serde_json::{Value, json};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// The values which restore the runaway stop as it was before LE-28, for the
+/// bookkeeping tests which need stops entered by the residual rule.
+const BEFORE_LE28: [&str; 8] = [
+    "--set",
+    "runaway_rule=3",
+    "--set",
+    "runaway_return=0",
+    "--set",
+    "runaway_back_s=0",
+    "--set",
+    "runaway_resid_move_m=0",
+];
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(rows: Vec<Value>, calibrated: bool) -> Self {
@@ -30,6 +43,9 @@ impl Fixture {
         let text: String = all.into_iter().map(|row| format!("{row}\n")).collect();
         fs::write(&path, text).unwrap();
         Self(path)
+    }
+    fn options_before_le28(&self, extra: &[&str]) -> Options {
+        self.options(&[&BEFORE_LE28[..], extra].concat())
     }
     fn options(&self, extra: &[&str]) -> Options {
         let args = std::iter::once(self.0.as_os_str().to_owned())
@@ -320,7 +336,7 @@ fn synthetic_night_has_two_labels_two_false_positives_and_analytic_scalars() {
         rows.extend(frame(t, x, status, velocity, Some(true)));
     }
     let fixture = Fixture::new(rows, true);
-    let options = fixture.options(&[
+    let options = fixture.options_before_le28(&[
         "--set",
         "ready_samples=20",
         "--set",
@@ -422,6 +438,47 @@ fn synthetic_night_has_two_labels_two_false_positives_and_analytic_scalars() {
 }
 
 #[test]
+fn a_continued_stop_is_not_entered_again_and_the_new_reasons_have_names() {
+    // A stop with a loss in the middle, and one entered on the return itself.
+    let mut rows = Vec::new();
+    for i in 0..=150_u64 {
+        let t = i * 100_000;
+        let (x, status) = match i {
+            30..=34 | 40..=59 => (4.0, 2),
+            35..=39 => (4.0, 4),
+            90..=94 => (0.0, 4),
+            95..=109 => (4.0, 2),
+            _ => (0.0, 2),
+        };
+        rows.extend(frame(t, x, status, 0.0, Some(true)));
+    }
+    let fixture = Fixture::new(rows, true);
+    let options = fixture.options(&[
+        "--variant",
+        "on=joint,runaway=true",
+        "--variant",
+        "before=joint,runaway=true,runaway_rule=3,runaway_return=0,runaway_back_s=0,runaway_resid_move_m=0",
+    ]);
+    let report = evaluate(&options).unwrap();
+    let view = serde_json::to_string_pretty(&report).unwrap();
+    let entries = |variant: &str| -> Vec<_> {
+        report
+            .entries
+            .iter()
+            .filter(|entry| entry.variant == variant)
+            .map(|entry| (entry.at_s, entry.rule.as_str(), entry.ending.as_str()))
+            .collect()
+    };
+    // The loss still closes the row; LE-29 makes it one row per stop.
+    assert_eq!(
+        entries("on"),
+        [(3.0, "far", "loss"), (9.5, "return", "near")],
+        "{view}"
+    );
+    assert_eq!(entries("before"), [(3.0, "far", "loss")], "{view}");
+}
+
+#[test]
 fn model_less_holding_ends_at_the_real_loss_even_without_a_start_event() {
     let rows = [
         (0, 0.0, 2),
@@ -490,7 +547,10 @@ fn entry_uses_previous_sent_position_and_half_second_hmd_speed() {
             rows.extend(pair);
         }
         let fixture = Fixture::new(rows, true);
-        let report = evaluate(&fixture.options(&["--variant", "on=joint,runaway=true"])).unwrap();
+        // Hold the entry position, whose separation is easy to state.
+        let report =
+            evaluate(&fixture.options(&["--variant", "on=joint,runaway=true,runaway_back_s=0"]))
+                .unwrap();
         assert_eq!(report.entries.len(), 1);
         let entry = &report.entries[0];
         // Mean speed over HMD timestamps [1.6, 2.1], including a 50 ms old sample.
@@ -546,7 +606,7 @@ fn a_near_residual_stop_times_out_without_becoming_a_ground_truth_label() {
         rows.extend(frame(t, x, 2, 0.0, Some(true)));
     }
     let fixture = Fixture::new(rows, true);
-    let options = fixture.options(&[
+    let options = fixture.options_before_le28(&[
         "--set",
         "ready_samples=20",
         "--set",
@@ -703,7 +763,7 @@ fn a_stop_covers_the_next_runaway_only_while_it_holds_at_the_reference_pose() {
     ];
     for (name, rows, kind, detected, duration) in cases {
         let fixture = two_runaways(rows);
-        let options = fixture.options(&[
+        let options = fixture.options_before_le28(&[
             "--set",
             "ready_samples=20",
             "--set",

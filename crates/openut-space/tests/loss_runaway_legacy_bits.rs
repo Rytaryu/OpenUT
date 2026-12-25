@@ -154,6 +154,9 @@ fn fold_events(hash: &mut u64, events: &[Event]) {
                 Some(Reason::Timeout) => 14,
                 Some(Reason::Runaway) => 15,
                 Some(Reason::Guarded) => 16,
+                Some(Reason::Return) => 17,
+                Some(Reason::Continued) => 18,
+                Some(Reason::Near) => 19,
             },
         );
     }
@@ -299,6 +302,131 @@ fn disabled_runaway_preserves_the_pre_le21_output_bits() {
                     actual.0, expected[index],
                     "{method:?}/{gate:?}/drift={drift}"
                 );
+                index += 1;
+            }
+        }
+    }
+}
+
+/// Departures of tracker 3 which reach every rule and ending from before
+/// LE-28. Displacements stay on one axis, and the speed limit is out of
+/// reach, so that no output bit depends on the platform's `hypot`.
+fn departure(tick: u64) -> (f64, i8) {
+    let x = match tick {
+        // Growing residual, then the timeout.
+        100..160 => (tick - 100).min(10) as f64 / 8.0,
+        // Growing residual, then agreement.
+        260..280 => (tick - 260).min(10) as f64 / 8.0,
+        // Beyond the reach of the body at once, with losses while far away.
+        340..380 => 2.25 + (tick - 340) as f64 / 8.0,
+        // Far away for more than ten seconds, then within reach.
+        440..580 => (tick - 440).min(20) as f64 / 4.0,
+        580..600 => 1.0,
+        _ => 0.0,
+    };
+    let status = match tick {
+        360..364 | 372..380 | 620..640 => 4,
+        660 => 3,
+        _ => 2,
+    };
+    (x, status)
+}
+
+fn runaway_corpus(method: Method, gate: Gate, params: Params, runaway: bool) -> (u64, Vec<Event>) {
+    let mut estimator = Estimator::new(params).unwrap();
+    estimator.set_method(method);
+    estimator.set_gate(gate);
+    estimator.set_runaway(runaway);
+    estimator.set_calibrated(true, 0);
+    estimator.observe_floor(0.0);
+    let mut hash = 0xcbf29ce484222325;
+    let mut events = Vec::new();
+    for tick in 0..700 {
+        let (samples, references) = scene(tick);
+        let (x, status) = departure(tick);
+        for mut sample in samples {
+            if sample.dev == 3 {
+                sample.position.x += x;
+                sample.status = status;
+                sample.state = u8::from(status != 2);
+            }
+            let refs: Vec<_> = references
+                .iter()
+                .copied()
+                .filter(|r| match r.id {
+                    ReferenceId::Tracker(dev) => dev != sample.dev && dev != 3,
+                    _ => true,
+                })
+                .collect();
+            let output = estimator.step(sample, &refs);
+            fold(&mut hash, tick);
+            fold(&mut hash, u64::from(sample.dev));
+            fold_output(&mut hash, &output);
+            events.extend(output.events);
+        }
+    }
+    (hash, events)
+}
+
+fn runaway_params() -> Params {
+    Params {
+        max_speed_m_s: 1e300,
+        runaway_m: 0.5,
+        runaway_sigma: 0.0,
+        runaway_ref_speed_m_s: 1e300,
+        ..legacy_params()
+    }
+}
+
+#[test]
+fn runaway_stops_preserve_the_pre_le28_output_bits_with_the_named_values() {
+    // Captured by running this corpus on the unmodified engine at main de76cc0.
+    // The same values come out with a sqrt(x*x+y*y+z*z) norm in its place.
+    let expected = [
+        6320568124009518716,
+        12478289989505795855,
+        14075948193483049358,
+        16868495531484003559,
+        1391907481622896622,
+        5533752120392603380,
+        7802423052150544127,
+        5533752120392603380,
+    ];
+    let mut index = 0;
+    for runaway in [true, false] {
+        for method in [Method::Joint, Method::Ridge] {
+            for gate in [Gate::Score, Gate::Turn] {
+                let params = if runaway {
+                    Params {
+                        runaway_rule: 3.0,
+                        runaway_return: 0.0,
+                        runaway_back_s: 0.0,
+                        runaway_resid_move_m: 0.0,
+                        ..runaway_params()
+                    }
+                } else {
+                    // Off, the new defaults must not change a single bit.
+                    runaway_params()
+                };
+                let (hash, events) = runaway_corpus(method, gate, params, runaway);
+                let context = format!("runaway={runaway}/{method:?}/{gate:?}");
+                for (kind, reason) in [
+                    (EventKind::Runaway, Reason::Far),
+                    (EventKind::Runaway, Reason::Residual),
+                    (EventKind::Recover, Reason::Agreed),
+                    (EventKind::Recover, Reason::Timeout),
+                    (EventKind::Start, Reason::Runaway),
+                    (EventKind::Reset, Reason::State3),
+                ] {
+                    assert_eq!(
+                        events
+                            .iter()
+                            .any(|e| e.kind == kind && e.reason == Some(reason)),
+                        runaway || reason == Reason::State3,
+                        "{context}: {kind:?}/{reason:?}"
+                    );
+                }
+                assert_eq!(hash, expected[index], "{context}");
                 index += 1;
             }
         }

@@ -80,7 +80,7 @@ pub(super) struct VariantReplay {
 /// Keep metres at full precision until presentation. Only scalar distances can
 /// enter this type; positions and orientations have no reporting representation.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Cm(pub Option<f64>);
+pub struct Cm(pub Option<f64>);
 
 impl Serialize for Cm {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -95,16 +95,19 @@ fn distance_tenths(metres: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
 
-fn round(value: f64) -> f64 {
+pub(super) fn round(value: f64) -> f64 {
     let value = (value * 10.0).round() / 10.0;
     if value == 0.0 { 0.0 } else { value }
 }
 
-fn decimal<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+pub(super) fn decimal<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
     round(*value).serialize(serializer)
 }
 
-fn optional_decimal<S: Serializer>(value: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error> {
+pub(super) fn optional_decimal<S: Serializer>(
+    value: &Option<f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     value.map(round).serialize(serializer)
 }
 
@@ -363,7 +366,7 @@ pub(super) struct Scenario {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(super) struct VariantSettings {
+pub struct VariantSettings {
     pub name: String,
     pub method: &'static str,
     pub gate: &'static str,
@@ -818,7 +821,7 @@ pub(super) fn write_intervals(report: &Comparison, out: &mut impl Write) -> io::
     Ok(())
 }
 
-fn distance(value: Cm) -> String {
+pub(super) fn distance(value: Cm) -> String {
     value.0.map_or_else(
         || "-".to_owned(),
         |v| format!("{:.1}", distance_tenths(v) / 10.0),

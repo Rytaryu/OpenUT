@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use openut_space::Vec3;
+use openut_space::estimate::Reference;
 use serde::Serialize;
 
-use crate::motion_record::{ReadError, ReadStats, Reader, Row};
+use crate::motion_record::{Pose, ReadError, ReadStats, Reader, Row};
 
-use super::replay::{Context, Key, exceeds, speed};
+use super::replay::{Context, Converted, Key, exceeds, speed};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Rejected {
@@ -119,31 +121,15 @@ pub(crate) fn select(path: &Path, length_us: u64) -> Result<Selection, ReadError
             let key = Key(pose.slot, dev);
             keys.insert(key);
             let value = context.convert(pose, record.space.as_deref(), false);
-            let mut flags = 0;
-            if base(pose.st) != 2 {
-                flags |= STATE;
-            }
-            if record.space.is_none() {
-                flags |= UNKNOWN;
-            }
+            let flags = pose_flags(
+                pose,
+                value.as_ref(),
+                record.space.is_some(),
+                previous.get(&key),
+                context.hmd(t),
+            );
             if let Some(value) = &value {
-                if exceeds(speed(value.raw_velocity), 4.0) {
-                    flags |= SPEED;
-                }
-                if let Some((last_t, last_p)) = previous.get(&key)
-                    && t.saturating_sub(*last_t) < 1_000_000
-                    && exceeds((value.truth - *last_p).norm(), 0.2)
-                {
-                    flags |= JUMP;
-                }
-                if let Some(reference) = context.hmd(t)
-                    && exceeds((reference.position - value.truth).norm(), 2.5)
-                {
-                    flags |= DISTANCE;
-                }
                 previous.insert(key, (t, value.truth));
-            } else if record.space.is_some() {
-                flags |= INVALID;
             }
             if in_window {
                 let cell = cells.entry((key, index)).or_default();
@@ -216,6 +202,43 @@ pub(crate) fn select(path: &Path, length_us: u64) -> Result<Selection, ReadError
         }
     }
     Ok(result)
+}
+
+/// Why one recorded pose cannot serve as ground truth; zero when it can.
+/// `previous` is the tracker's last convertible pose, whatever its state.
+pub(super) fn pose_flags(
+    pose: &Pose,
+    value: Option<&Converted>,
+    known_transform: bool,
+    previous: Option<&(u64, Vec3)>,
+    hmd: Option<Reference>,
+) -> u16 {
+    let mut flags = 0;
+    if base(pose.st) != 2 {
+        flags |= STATE;
+    }
+    if !known_transform {
+        flags |= UNKNOWN;
+    }
+    if let Some(value) = value {
+        if exceeds(speed(value.raw_velocity), 4.0) {
+            flags |= SPEED;
+        }
+        if let Some((last_t, last_p)) = previous
+            && pose.t.saturating_sub(*last_t) < 1_000_000
+            && exceeds((value.truth - *last_p).norm(), 0.2)
+        {
+            flags |= JUMP;
+        }
+        if let Some(reference) = hmd
+            && exceeds((reference.position - value.truth).norm(), 2.5)
+        {
+            flags |= DISTANCE;
+        }
+    } else if known_transform {
+        flags |= INVALID;
+    }
+    flags
 }
 
 pub(crate) fn spacing_us(length_us: u64) -> u64 {
