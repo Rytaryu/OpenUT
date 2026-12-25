@@ -8,8 +8,9 @@ mod masked;
 mod plan;
 pub(super) mod report;
 
+pub(super) use masked::Source;
 use openut_space::Vec3;
-use openut_space::estimate::Reference;
+use openut_space::estimate::{Estimator, Reference};
 use serde::Serialize;
 
 use crate::motion_record::ReadError;
@@ -187,6 +188,14 @@ pub(super) enum BodyPart {
 impl BodyPart {
     pub(super) const ALL: [Self; 3] = [Self::Torso, Self::Foot, Self::Unknown];
 
+    pub(super) fn of(estimator: &Estimator, dev: u32) -> Self {
+        match estimator.parts_status().torso {
+            None => Self::Unknown,
+            Some(torso) if torso == dev => Self::Torso,
+            Some(_) => Self::Foot,
+        }
+    }
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Torso => "torso",
@@ -258,18 +267,7 @@ pub(super) fn evaluate(options: &Options) -> Result<LongReport, ReadError> {
     } else {
         options.variants.clone()
     };
-    let priors = variants
-        .iter()
-        .map(|variant| {
-            options
-                .prior
-                .map(|mode| {
-                    prior::recordings(options, variant)
-                        .map(|records| prior::inputs(&records, mode, options.prior_swap))
-                })
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let priors = prior::nights(options, &variants)?;
     let mut nights = Vec::new();
     for (index, path) in options.paths.iter().enumerate() {
         let plan = plan::plan(path, &options.long_settings)?;

@@ -8,7 +8,7 @@ use openut_space::estimate::{
 use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 
 use crate::motion_record::{
-    DeviceClass, Hand, Host, ReadError, Reader, Record, Restart, Row, Space, SpaceCause,
+    DeviceClass, Hand, Host, ReadError, ReadStats, Reader, Record, Restart, Row, Space, SpaceCause,
     SteamVrEvent,
 };
 use crate::run::pipeline::MAX_VELOCITY_M_S;
@@ -1262,6 +1262,30 @@ struct ActualReplay {
     readiness: Vec<ReadySample>,
     snapshot: PriorSnapshot,
     parts: Option<NightParts>,
+    stats: ReadStats,
+}
+
+/// One row of the unmasked replay, once the row has been applied.
+pub(super) struct Observed<'a> {
+    pub record: &'a Record,
+    /// The row changed the space, so poses before it are in another one.
+    pub reset: bool,
+    pub context: &'a Context,
+    pub estimator: &'a Estimator,
+    /// `None` for a row that is no pose, and for a pose that has no position in
+    /// the SteamVR space.
+    pub pose: Option<(&'a Converted, &'a EstimateOutput)>,
+}
+
+/// Replays a recording as it is and shows every row to `observe`.
+pub(super) fn observe_actual(
+    path: &Path,
+    options: &Options,
+    variant: &Variant,
+    prior: Option<&PriorSnapshot>,
+    observe: &mut impl FnMut(Observed<'_>),
+) -> Result<ReadStats, ReadError> {
+    actual_replay_observed(path, options, Some(variant), prior, observe).map(|replay| replay.stats)
 }
 
 fn actual_replay(
@@ -1269,6 +1293,16 @@ fn actual_replay(
     options: &Options,
     variant: Option<&Variant>,
     prior: Option<&PriorSnapshot>,
+) -> Result<ActualReplay, ReadError> {
+    actual_replay_observed(path, options, variant, prior, &mut |_| {})
+}
+
+fn actual_replay_observed(
+    path: &Path,
+    options: &Options,
+    variant: Option<&Variant>,
+    prior: Option<&PriorSnapshot>,
+    observe: &mut impl FnMut(Observed<'_>),
 ) -> Result<ActualReplay, ReadError> {
     let mut context = Context::default();
     let mut estimator = new_estimator(options, variant, prior)?;
@@ -1299,6 +1333,13 @@ fn actual_replay(
             parts.observe(&mut estimator);
         }
         let Row::Pose(pose) = &record.row else {
+            observe(Observed {
+                record: &record,
+                reset,
+                context: &context,
+                estimator: &estimator,
+                pose: None,
+            });
             continue;
         };
         let Some(dev) = pose.dev else { continue };
@@ -1308,6 +1349,13 @@ fn actual_replay(
         }
         let Some(value) = context.convert(pose, record.space.as_deref(), false) else {
             trackers.entry(key).or_default().unusable(pose.t, pose.st);
+            observe(Observed {
+                record: &record,
+                reset,
+                context: &context,
+                estimator: &estimator,
+                pose: None,
+            });
             continue;
         };
         let before = estimator.learning_guard_statistics(value.sample.dev);
@@ -1343,6 +1391,13 @@ fn actual_replay(
             );
         }
         context.remember(key, value.sample, &output);
+        observe(Observed {
+            record: &record,
+            reset,
+            context: &context,
+            estimator: &estimator,
+            pose: Some((&value, &output)),
+        });
     }
     for tracker in trackers.values_mut() {
         tracker.complete();
@@ -1352,7 +1407,22 @@ fn actual_replay(
         readiness: learning.finish(),
         snapshot: estimator.prior_snapshot(),
         parts: parts.map(|parts| parts.finish(&estimator)),
+        stats: reader.stats().clone(),
     })
+}
+
+/// The table of recorded losses, without the simulated ones.
+#[cfg(test)]
+pub(super) fn recorded_losses(
+    path: &Path,
+    options: &Options,
+    variant: &Variant,
+) -> Result<BTreeMap<String, BTreeMap<String, RealLoss>>, ReadError> {
+    Ok(actual_replay(path, options, Some(variant), None)?
+        .trackers
+        .into_iter()
+        .map(|(key, tracker)| (key.name(), tracker.report().real_losses))
+        .collect())
 }
 
 pub(super) fn record_prior(

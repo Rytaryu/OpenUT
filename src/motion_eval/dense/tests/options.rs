@@ -87,7 +87,7 @@ fn dense_works_with_the_documented_options_in_any_order() {
 
 #[test]
 fn dense_rejects_other_modes_and_misplaced_or_invalid_values() {
-    for mode in ["--cv", "--runaways", "--long"] {
+    for mode in ["--cv", "--runaways", "--long", "--losses"] {
         for args in [
             ["a", "b", "c", "--dense", "5", mode],
             ["a", "b", "c", mode, "--dense", "5"],
@@ -161,7 +161,13 @@ fn dense_rejects_other_modes_and_misplaced_or_invalid_values() {
 
 #[test]
 fn values_belong_to_the_evaluations_that_use_them() {
-    let modes = [&[][..], &["--dense", "5"], &["--long"], &["--runaways"]];
+    let modes = [
+        &[][..],
+        &["--dense", "5"],
+        &["--long"],
+        &["--losses"],
+        &["--runaways"],
+    ];
     let usable = |more: &[&str]| -> Vec<bool> {
         modes
             .iter()
@@ -169,31 +175,32 @@ fn values_belong_to_the_evaluations_that_use_them() {
             .collect()
     };
     for (setting, expected) in [
-        ("novel_lev=8", [false, true, false, false]),
-        ("posture_low_m=0.7", [false, true, true, false]),
-        ("posture_stand_m=1.3", [false, true, true, false]),
-        ("long_step_s=600", [false, false, true, false]),
-        ("long_truth_guard_s=5", [false, false, true, false]),
+        ("novel_lev=8", [false, true, false, false, false]),
+        ("posture_low_m=0.7", [false, true, true, true, false]),
+        ("posture_stand_m=1.3", [false, true, true, true, false]),
+        ("long_step_s=600", [false, false, true, false, false]),
+        ("long_truth_guard_s=5", [false, false, true, false, false]),
+        ("loss_list_min_s=30", [false, false, false, true, false]),
     ] {
         assert_eq!(usable(&["--set", setting]), expected, "{setting}");
         // A variant with its own values would get other intervals.
         let variant = format!("v=ridge,{setting}");
-        assert_eq!(usable(&["--variant", &variant]), [false; 4], "{setting}");
+        assert_eq!(usable(&["--variant", &variant]), [false; 5], "{setting}");
     }
     for (value, expected) in [
-        ("unseen=low", [false, true, true, false]),
-        ("unseen=sit", [false, true, true, false]),
-        ("unseen=stand", [false, true, true, false]),
-        ("unseen=none", [false, true, true, false]),
-        ("unseen=unknown", [false; 4]),
-        ("unseen=", [false; 4]),
-        ("yaw_drift=1", [false, false, true, false]),
-        ("standby_s=60", [false, false, true, false]),
-        ("standby=ridge", [false, false, true, false]),
+        ("unseen=low", [false, true, true, false, false]),
+        ("unseen=sit", [false, true, true, false, false]),
+        ("unseen=stand", [false, true, true, false, false]),
+        ("unseen=none", [false, true, true, false, false]),
+        ("unseen=unknown", [false; 5]),
+        ("unseen=", [false; 5]),
+        ("yaw_drift=1", [false, false, true, false, false]),
+        ("standby_s=60", [false, false, true, false, false]),
+        ("standby=ridge", [false, false, true, false, false]),
     ] {
         let variant = format!("v=ridge,{value}");
         assert_eq!(usable(&["--variant", &variant]), expected, "{value}");
-        assert_eq!(usable(&["--set", value]), [false; 4], "{value}");
+        assert_eq!(usable(&["--set", value]), [false; 5], "{value}");
     }
     for value in ["0", "-1", "NaN", "inf", "", "private"] {
         let error = dense(&["--set", &format!("novel_lev={value}")]).unwrap_err();

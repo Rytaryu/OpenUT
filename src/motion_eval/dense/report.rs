@@ -393,12 +393,7 @@ pub(super) fn assemble(
     let mut items = Vec::new();
     for (index, night) in nights.into_iter().enumerate() {
         let plan = night.plan;
-        skipped.malformed_lines += plan.skipped.malformed_lines;
-        skipped.unknown_types += plan.skipped.unknown_types;
-        skipped.unknown_fields += plan.skipped.unknown_fields;
-        skipped.order_late += plan.skipped.order_late;
-        skipped.unjoined_segments += plan.skipped.unjoined_segments;
-        skipped.unknown_transform_poses += plan.skipped.unknown_transform_poses;
+        skipped += &plan.skipped;
         feet.extend(dense.lengths_us.iter().map(|&length_us| FeetRow {
             night: index + 1,
             length_s: seconds(length_us),

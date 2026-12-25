@@ -181,15 +181,10 @@ impl Scan<'_> {
         {
             return;
         }
-        let torso = self.estimator.parts_status().torso;
         let trackers = connected()
             .map(|(&key, track)| TrackerPlan {
                 key,
-                part: match torso {
-                    None => BodyPart::Unknown,
-                    Some(dev) if dev == u32::from(key.1) => BodyPart::Torso,
-                    Some(_) => BodyPart::Foot,
-                },
+                part: BodyPart::of(&self.estimator, u32::from(key.1)),
                 learn_us: t.saturating_sub(self.learning.start(key)),
                 learned_us: track.learned_us,
             })
@@ -386,15 +381,7 @@ pub(super) fn plan(path: &Path, settings: &LongSettings) -> Result<NightPlan, Re
         scan.row(&record, t.unwrap_or(0));
         scan.pose(&record, guard_us);
     }
-    let stats = reader.stats();
-    let skipped = ReadCounts {
-        malformed_lines: stats.malformed_lines,
-        unknown_types: stats.unknown_types,
-        unknown_fields: stats.unknown_fields,
-        order_late: stats.order_late,
-        unjoined_segments: stats.unjoined_segments,
-        unknown_transform_poses: stats.unknown_transform_poses,
-    };
+    let skipped = ReadCounts::from(reader.stats());
     let Some((origin_us, last)) = bounds else {
         return Ok(NightPlan {
             skipped,

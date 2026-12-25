@@ -19,6 +19,25 @@ pub(super) fn recordings(
         .collect()
 }
 
+/// The snapshot of each night for every variant; `None` without `--prior`.
+pub(super) fn nights(
+    options: &Options,
+    variants: &[Variant],
+) -> Result<Vec<Option<Vec<PriorSnapshot>>>, ReadError> {
+    variants
+        .iter()
+        .map(|variant| {
+            options
+                .prior
+                .map(|mode| {
+                    recordings(options, variant)
+                        .map(|records| inputs(&records, mode, options.prior_swap))
+                })
+                .transpose()
+        })
+        .collect()
+}
+
 /// Resolve each anatomical part independently, just as a runtime save preserves
 /// an older part when the latest night has too few samples for that part.
 pub(super) fn inputs(
