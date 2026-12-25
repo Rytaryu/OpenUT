@@ -1,6 +1,6 @@
 use super::*;
 use openut::text::connection_advice;
-use openut_core::tracker::Serial;
+use openut_core::tracker::{HubNumber, Serial};
 use openut_runtime::pairing::UnpairKind;
 use openut_runtime::{Slot, SlotRev};
 
@@ -35,6 +35,7 @@ fn fixture() -> (WindowView<'static>, Vec<Option<PairingAction>>) {
         view.devices.push(DeviceView {
             row_advice: None,
             name: format!("VIVE Ultimate Tracker {}", index + 1),
+            number: Some(HubNumber(index as u16 + 1)),
             host: index == 0,
             serial: Some(("SYNTHETIC-", tail)),
             notice_tail: Some(tail),

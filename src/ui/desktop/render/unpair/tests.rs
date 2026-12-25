@@ -101,7 +101,7 @@ fn one_click_submits_once_with_the_unpair_accessible_name_and_hover_style() {
         let context = egui::Context::default();
         let rect = Rect::from_min_size(row_rect().min, vec2(row_rect().width(), height));
         let bounds = row_bounds(rect);
-        let paint = |ui: &mut egui::Ui| row(ui, rect, IDENTITY);
+        let paint = |ui: &mut egui::Ui| row(ui, Language::Ja, rect, IDENTITY);
         let (_, normal) = frame(&context, 0.0, vec![], paint);
         assert_icon_ink(&normal.shapes, INK_2);
         assert!(!normal.shapes.iter().any(|clipped| matches!(
@@ -148,7 +148,7 @@ fn tab_focus_uses_the_existing_ring_and_keyboard_activation_submits_once() {
     for activate in [Key::Enter, Key::Space] {
         let context = egui::Context::default();
         let bounds = row_bounds(row_rect());
-        let paint = |ui: &mut egui::Ui| row(ui, row_rect(), IDENTITY);
+        let paint = |ui: &mut egui::Ui| row(ui, Language::Ja, row_rect(), IDENTITY);
         frame(&context, 0.0, vec![], paint);
         let (clicked, tab) = frame(&context, 0.1, key(Key::Tab, true), paint);
         assert!(!clicked);
@@ -184,7 +184,7 @@ fn tab_focus_uses_the_existing_ring_and_keyboard_activation_submits_once() {
 fn tooltip_uses_the_unpair_label_and_secondary_clicks_open_no_menu() {
     let context = egui::Context::default();
     let bounds = row_bounds(row_rect());
-    let paint = |ui: &mut egui::Ui| row(ui, row_rect(), IDENTITY);
+    let paint = |ui: &mut egui::Ui| row(ui, Language::Ja, row_rect(), IDENTITY);
     frame(&context, 0.0, vec![], paint);
     frame(
         &context,
@@ -241,7 +241,7 @@ fn changing_the_slot_or_revision_during_a_click_does_not_submit_a_new_identity()
     for replacement in [(1, 4, 17), (1, 3, 18), (2, 3, 17)] {
         let context = egui::Context::default();
         let at = row_bounds(row_rect()).center();
-        let paint = |ui: &mut egui::Ui| row(ui, row_rect(), IDENTITY);
+        let paint = |ui: &mut egui::Ui| row(ui, Language::Ja, row_rect(), IDENTITY);
         frame(&context, 0.0, vec![], paint);
         assert!(
             !frame(
@@ -257,7 +257,7 @@ fn changing_the_slot_or_revision_during_a_click_does_not_submit_a_new_identity()
                 &context,
                 0.2,
                 pointer(at, PointerButton::Primary, false),
-                |ui| row(ui, row_rect(), replacement),
+                |ui| row(ui, Language::Ja, row_rect(), replacement),
             )
             .0
         );
@@ -298,7 +298,7 @@ fn saved_row_unpair_events_replay_in_time_order_without_duplicate_or_stale_click
         );
         let expected_clicked: bool = fields[5].parse().unwrap();
         let (clicked, _) = frame(&context, time_ms as f64 / 1000.0, events, |ui| {
-            row(ui, row_rect(), identity)
+            row(ui, Language::Ja, row_rect(), identity)
         });
         assert_eq!(clicked, expected_clicked, "recorded CSV line {}", index + 2);
         clicks += usize::from(clicked);
@@ -375,7 +375,7 @@ fn busy_entrances_keep_a_centered_spinner_and_cannot_take_pointer_or_keyboard_fo
         let context = egui::Context::default();
         let bounds = row_bounds(row_rect());
         let paint = |ui: &mut egui::Ui| {
-            busy(ui, bounds, size, IDENTITY);
+            busy(ui, Language::Ja, bounds, size, IDENTITY);
             false
         };
         frame(&context, 0.0, vec![], paint);

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use openut::autostart::{AutostartSettings, DesktopLaunch};
 use openut::config::{NotifyConfig, WatchConfig};
+use openut::language::Language;
 use openut::paths::AppPaths;
 use openut::run::battery_notice::NotifyControl;
 use openut::run::estimate_io::EstimateControl;
@@ -139,19 +140,24 @@ impl SettingsWindow {
         self.state.release.cards.observe_connection(connected)
     }
 
-    pub(super) fn cards(&mut self, _context: &egui::Context) -> Vec<crate::ui::release::Card> {
+    pub(super) fn cards(&mut self, language: Language) -> Vec<crate::ui::release::Card> {
         let now = self.release.elapsed();
         self.state
             .release
             .cards
-            .visible(now, self.steamvr_connected)
+            .visible(language, now, self.steamvr_connected)
     }
 
     pub(super) fn defer_hub(&mut self) {
         self.state.release.hub_question.defer();
     }
 
-    pub(super) fn hub_dialog(&mut self, ui: &mut egui::Ui, another_modal: bool) -> bool {
+    pub(super) fn hub_dialog(
+        &mut self,
+        ui: &mut egui::Ui,
+        language: Language,
+        another_modal: bool,
+    ) -> bool {
         if !another_modal && self.state.release.hub_question.needs_recheck() {
             let should_ask = self.release.should_ask_hub();
             self.state.release.hub_question.rechecked(should_ask);
@@ -164,7 +170,7 @@ impl SettingsWindow {
             return false;
         }
         if let Some(choice) =
-            super::render::release::hub_question(ui, &mut self.state.release.hub_question)
+            super::render::release::hub_question(ui, language, &self.state.release.hub_question)
             && self.state.release.hub_question.choose(choice)
         {
             match choice {
@@ -189,7 +195,7 @@ impl SettingsWindow {
     }
 
     /// Returns true when this frame belongs to the settings, including its closing frame.
-    pub(super) fn draw_if_open(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(super) fn draw_if_open(&mut self, ui: &mut egui::Ui, language: Language) -> bool {
         if !self.open {
             return false;
         }
@@ -199,19 +205,22 @@ impl SettingsWindow {
         let mut selected_autostart = self.autostart.enabled();
         let response = render::settings(
             ui,
+            render::settings::SettingsView {
+                language,
+                version: &self.version,
+                rows: settings::general_rows(
+                    true,
+                    self.features.contains(openut_command::Operation::Tracking),
+                    self.features.contains(openut_command::Operation::Tracking),
+                ),
+                frequency: Some(FrequencyView {
+                    hz: self.snapshot.rate.fps(),
+                    pending: self.snapshot.pending,
+                }),
+            },
             &mut self.state,
             &mut selected_notify,
             &mut selected_autostart,
-            &self.version,
-            settings::general_rows(
-                true,
-                self.features.contains(openut_command::Operation::Tracking),
-                self.features.contains(openut_command::Operation::Tracking),
-            ),
-            Some(FrequencyView {
-                hz: self.snapshot.rate.fps(),
-                pending: self.snapshot.pending,
-            }),
         );
         for (row, previous, selected) in [
             (
@@ -227,9 +236,8 @@ impl SettingsWindow {
         ] {
             if previous != selected {
                 let result = persist_notify(self.config.as_deref(), row, selected);
-                let saved = result.as_ref().ok().copied();
-                self.state.save_result(row, result.map(|_| ()));
-                if let Some(saved) = saved {
+                self.state.save_result(row, result.is_ok());
+                if let Ok(saved) = result {
                     self.notify = saved;
                     self.notify_control.set(saved);
                 }
@@ -238,23 +246,22 @@ impl SettingsWindow {
         }
         if selected_autostart != self.autostart.enabled() {
             self.autostart.set(selected_autostart);
-            self.state.save_result(
-                SettingRow::Startup,
-                self.autostart
-                    .error()
-                    .map_or(Ok(()), |error| Err(error.to_owned())),
-            );
+            self.state
+                .save_result(SettingRow::Startup, self.autostart.error().is_none());
             ui.ctx().request_repaint();
         }
         if let Some(mode) = response.estimate_mode {
             let result = self.estimate.select(mode);
             self.state.estimate_mode = self.estimate.snapshot();
-            self.state.save_result(SettingRow::EstimateMode, result);
+            self.state
+                .save_result(SettingRow::EstimateMode, result.is_ok());
             ui.ctx().request_repaint();
         }
         if let Some(hz) = response.frequency {
-            self.state
-                .save_result(SettingRow::PowerFrequency, self.frequency.select(hz));
+            self.state.save_result(
+                SettingRow::PowerFrequency,
+                self.frequency.select(hz).is_ok(),
+            );
             self.poll_changed();
             ui.ctx().request_repaint();
         }
@@ -274,7 +281,7 @@ fn persist_notify(
     config: Option<&Path>,
     row: SettingRow,
     enabled: bool,
-) -> Result<NotifyConfig, String> {
+) -> std::io::Result<NotifyConfig> {
     let save = || {
         let config = config.ok_or(std::io::ErrorKind::NotFound)?;
         // Read the current file so choosing a notification does not replace its latest log folder.
@@ -294,8 +301,7 @@ fn persist_notify(
         WatchConfig::save_selections(config, watch.log_dir.as_deref(), notify)?;
         Ok(notify)
     };
-    save().map_err(|error: std::io::Error| {
+    save().inspect_err(|error: &std::io::Error| {
         openut::watcher::log_ui_failure("通知の設定の保存", error.kind());
-        "設定を保存できませんでした".to_owned()
     })
 }

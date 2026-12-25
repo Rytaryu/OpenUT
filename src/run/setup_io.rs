@@ -16,13 +16,13 @@ use openut_runtime::{DropReason, Output, SendOutcome, SendSeq, Slot};
 
 use super::display::input::TrackerEvents;
 use super::k4::SetupSender;
+use crate::language::Language;
+use crate::text;
 
 #[cfg(test)]
 mod button_tests;
 #[cfg(test)]
 mod calibration_tests;
-#[path = "../ui/operation_reason.rs"]
-mod operation_reason;
 #[cfg(any(windows, test))]
 mod readiness;
 #[cfg(any(windows, test))]
@@ -341,8 +341,8 @@ impl SetupSender for SetupRuntime {
 fn status(view: SetupView) -> &'static str {
     if let Some(failure) = view.failure {
         return match failure {
-            Failure::Conflict(reason) => operation_reason::conflict(reason).0,
-            Failure::DongleStopped => operation_reason::DONGLE_STOPPED.0,
+            Failure::Conflict(reason) => text::operation_running(Language::Ja, reason).0,
+            Failure::DongleStopped => text::dongle_stopped(Language::Ja).0,
             Failure::HubRunning | Failure::HubAppeared => "VIVE Hub が動いています",
             Failure::DongleRemoved => "ドングルが接続されていません",
             Failure::HostDisconnected => "ホストとの接続が切れました",

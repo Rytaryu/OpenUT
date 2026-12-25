@@ -3,6 +3,8 @@ use openut_runtime::setup::{AreaOutcome, Setup, SetupArea, SetupConfig};
 
 use super::*;
 
+const JA: Language = Language::Ja;
+
 fn snapshot(stage: Stage, step: u8) -> SetupView {
     let mut view = Setup::new(SetupConfig::default()).view();
     view.stage = stage;
@@ -479,7 +481,7 @@ fn blocked_starts_stay_off_the_setup_screen() {
     ] {
         view.failure = Some(reason);
         assert!(present(&view, None).is_none());
-        let dialog = blocked(reason);
+        let dialog = blocked(JA, reason);
         assert_eq!(dialog.heading.replace('|', ""), heading);
         assert!(!dialog.detail.is_empty());
         if reason == Failure::AttachedTrackers {
@@ -501,8 +503,8 @@ fn operation_conflicts_and_attached_trackers_have_close_only_guidance() {
         Failure::Conflict(Conflict::Unpair),
         Failure::AttachedTrackers,
     ] {
-        let expected = blocked(reason);
-        assert_eq!(restart_required(reason), expected);
+        let expected = blocked(JA, reason);
+        assert_eq!(blocked(JA, restart_required(reason)), expected);
         let mut view = snapshot(Stage::Idle, 0);
         view.failure = Some(reason);
         assert!(present(&view, None).is_none());
@@ -555,8 +557,8 @@ fn stop_cases() -> [(Failure, &'static str, &'static str); 3] {
 #[test]
 fn latched_stops_use_setup_specific_headings_and_only_the_filled_close_action() {
     for (reason, heading, detail) in stop_cases() {
-        assert_ne!(blocked(reason).heading, heading);
-        assert_eq!(restart_required(reason), blocked(reason));
+        assert_ne!(blocked(JA, reason).heading, heading);
+        assert_eq!(restart_required(reason), reason);
         let mut view = snapshot(Stage::Idle, 0);
         view.failure = Some(reason);
         assert!(present(&view, None).is_none());
@@ -595,8 +597,11 @@ fn restart_dialogs_use_the_approved_reason_specific_heading_and_details() {
             "ドングルをPCに接続し、OpenUTを再起動してください",
         ),
     ] {
-        assert_eq!(restart_required(reason), blocked(mapped));
-        assert_eq!(restart_required(reason), Blocked { heading, detail });
+        assert_eq!(restart_required(reason), mapped);
+        assert_eq!(
+            blocked(JA, restart_required(reason)),
+            Blocked { heading, detail }
+        );
     }
     for reason in [
         Failure::SendingDisabled,
@@ -608,7 +613,7 @@ fn restart_dialogs_use_the_approved_reason_specific_heading_and_details() {
         Failure::NotTracking,
         Failure::TimedOut,
     ] {
-        assert_eq!(restart_required(reason), blocked(reason));
+        assert_eq!(restart_required(reason), reason);
     }
 }
 
@@ -696,9 +701,9 @@ fn late_latches_preserve_cancelled_and_saved_map_outcomes_including_stage_ten_sa
                 view.stage,
                 view.start_sent
             );
-            assert_eq!(restart_required(latched), blocked(latched));
+            assert_eq!(restart_required(latched), latched);
             assert!(
-                restart_required(latched)
+                blocked(JA, restart_required(latched))
                     .detail
                     .contains("再起動してください")
             );

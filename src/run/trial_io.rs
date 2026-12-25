@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 use openut_runtime::pairing::PairingAction;
 use openut_runtime::power::{PowerAction, PowerBlock};
 
+use super::ActionRejected;
 #[cfg(windows)]
 use super::RunOptions;
 use super::battery_notice::NotifyControl;
@@ -162,13 +163,13 @@ impl TrialUiSession {
     pub fn power_snapshot(&self) -> Option<PowerSnapshot> {
         self.power.snapshot()
     }
-    pub fn pairing_action(&self, action: PairingAction) -> Result<(), String> {
+    pub fn pairing_action(&self, action: PairingAction) -> Result<(), ActionRejected> {
         self.pairing.action(action)
     }
-    pub fn setup_action(&self, action: SetupAction) -> Result<(), String> {
+    pub fn setup_action(&self, action: SetupAction) -> Result<(), ActionRejected> {
         self.setup.action(action)
     }
-    pub fn power_action(&self, action: PowerAction) -> Result<(), String> {
+    pub fn power_action(&self, action: PowerAction) -> Result<(), ActionRejected> {
         self.power.action(action)
     }
     pub fn take_start_reply(&self) -> Option<Result<(), SetupStartError>> {
@@ -194,7 +195,7 @@ impl TrialUiSession {
         self.exit.snapshot()
     }
 
-    pub fn power_off_and_exit(&self) -> Result<(), String> {
+    pub fn power_off_and_exit(&self) -> Result<(), ActionRejected> {
         self.exit.power_off()?;
         self.estimate.close();
         Ok(())

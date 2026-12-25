@@ -9,6 +9,7 @@ use openut_core::state::Connection;
 use openut_runtime::exit::ExitResult;
 use openut_runtime::power::PowerAction;
 
+use super::ActionRejected;
 use super::power_io::PowerSnapshot;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -68,7 +69,7 @@ impl ExitUiControl {
         self.0.latest.lock().ok()?.latest.clone()
     }
 
-    pub(in crate::run) fn power_off(&self) -> Result<(), String> {
+    pub(in crate::run) fn power_off(&self) -> Result<(), ActionRejected> {
         self.0.power_requested.store(true, Ordering::Release);
         Ok(())
     }

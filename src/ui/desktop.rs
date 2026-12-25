@@ -86,6 +86,7 @@ fn run_inner(
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([1000.0, 600.0]),
         move |ui, openings| {
+            let language = openut::language::current();
             let mut settings = window_settings.borrow_mut();
             let mut release = window_release.borrow_mut();
             frame::release_banner(ui.ctx(), settings.release.banner(), false);
@@ -110,12 +111,15 @@ fn run_inner(
                 let mut selected_autostart = autostart.enabled();
                 let response = render::settings(
                     ui,
+                    render::settings::SettingsView {
+                        language,
+                        version: &version,
+                        rows: settings_rows,
+                        frequency: None,
+                    },
                     &mut settings,
                     &mut selected_notify,
                     &mut selected_autostart,
-                    &version,
-                    settings_rows,
-                    None,
                 );
                 settings_open = !response.closed;
                 if let Some(action) = response.action {
@@ -142,16 +146,13 @@ fn run_inner(
                         | SettingRow::UpdateBeta => continue,
                     }
                     if requested != window_session.notify() {
-                        settings.save_result(row, window_session.set_notify(requested));
+                        settings.save_result(row, window_session.set_notify(requested).is_ok());
                         ui.ctx().request_repaint();
                     }
                 }
                 if autostart.enabled() != selected_autostart {
                     autostart.set(selected_autostart);
-                    let result = autostart
-                        .error()
-                        .map_or(Ok(()), |error| Err(error.to_owned()));
-                    settings.save_result(SettingRow::Startup, result);
+                    settings.save_result(SettingRow::Startup, autostart.error().is_none());
                     ui.ctx().request_repaint();
                 }
                 if !settings_open {
@@ -162,11 +163,7 @@ fn run_inner(
             }
             let clicked = {
                 let current = window_display.borrow();
-                let view = view::window(
-                    openut::language::current(),
-                    &current.model,
-                    window_session.tracking_wait_s(),
-                );
+                let view = view::window(language, &current.model, window_session.tracking_wait_s());
                 render::draw(
                     ui,
                     &view,

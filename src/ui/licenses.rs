@@ -1,11 +1,27 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-const MISSING: &str = "ライセンスのファイルが見つかりません";
-const CANNOT_OPEN: &str = "ライセンスのフォルダーを開けませんでした";
+use openut::language::Language;
+use openut::text::settings;
+
+/// Why the folder of the licenses did not open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OpenError {
+    Missing,
+    NotOpened,
+}
+
+impl OpenError {
+    pub(crate) const fn text(self, language: Language) -> &'static str {
+        match self {
+            Self::Missing => settings::licenses_missing(language),
+            Self::NotOpened => settings::licenses_not_opened(language),
+        }
+    }
+}
 
 #[cfg(windows)]
-pub(super) fn open() -> Result<(), &'static str> {
+pub(super) fn open() -> Result<(), OpenError> {
     use openut::watcher::log_ui_failure;
 
     open_with(
@@ -36,18 +52,18 @@ fn open_with(
     executable: io::Result<PathBuf>,
     is_directory: impl FnOnce(&Path) -> io::Result<bool>,
     launch: impl FnOnce(&Path) -> io::Result<()>,
-) -> Result<(), &'static str> {
-    let executable = executable.map_err(|_| CANNOT_OPEN)?;
+) -> Result<(), OpenError> {
+    let executable = executable.map_err(|_| OpenError::NotOpened)?;
     let directory = executable
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or(CANNOT_OPEN)?
+        .ok_or(OpenError::NotOpened)?
         .join("licenses");
     match is_directory(&directory) {
-        Ok(true) => launch(&directory).map_err(|_| CANNOT_OPEN),
-        Ok(false) => Err(MISSING),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(MISSING),
-        Err(_) => Err(CANNOT_OPEN),
+        Ok(true) => launch(&directory).map_err(|_| OpenError::NotOpened),
+        Ok(false) => Err(OpenError::Missing),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(OpenError::Missing),
+        Err(_) => Err(OpenError::NotOpened),
     }
 }
 
@@ -105,9 +121,13 @@ mod tests {
                     |_| response,
                     |_| panic!("unexpected launch")
                 ),
-                Err(MISSING),
+                Err(OpenError::Missing),
             );
         }
+        assert_eq!(
+            OpenError::Missing.text(Language::Ja),
+            "ライセンスのファイルが見つかりません"
+        );
     }
 
     #[test]
@@ -118,7 +138,7 @@ mod tests {
                 |_| panic!("unexpected directory check"),
                 |_| panic!("unexpected launch"),
             ),
-            Err(CANNOT_OPEN),
+            Err(OpenError::NotOpened),
         );
         assert_eq!(
             open_with(
@@ -126,7 +146,7 @@ mod tests {
                 |_| Err(io::ErrorKind::PermissionDenied.into()),
                 |_| panic!("unexpected launch"),
             ),
-            Err(CANNOT_OPEN),
+            Err(OpenError::NotOpened),
         );
         assert_eq!(
             open_with(
@@ -134,7 +154,11 @@ mod tests {
                 |_| Ok(true),
                 |_| Err(io::ErrorKind::PermissionDenied.into())
             ),
-            Err(CANNOT_OPEN),
+            Err(OpenError::NotOpened),
+        );
+        assert_eq!(
+            OpenError::NotOpened.text(Language::Ja),
+            "ライセンスのフォルダーを開けませんでした"
         );
     }
 
@@ -153,20 +177,17 @@ mod tests {
         };
         let mut state = SettingsState::default();
         state.change_page(SettingsPage::Version);
-        state.save_result(
-            SettingRow::Startup,
-            Err("synthetic save failure".to_owned()),
-        );
+        state.save_result(SettingRow::Startup, false);
 
         state.license_result(attempt(Err(io::ErrorKind::NotFound.into()), Ok(())));
-        assert_eq!(state.license_error, Some(MISSING));
+        assert_eq!(state.license_error, Some(OpenError::Missing));
         assert_eq!(launches.get(), 0);
 
         state.license_result(attempt(
             Ok(true),
             Err(io::ErrorKind::PermissionDenied.into()),
         ));
-        assert_eq!(state.license_error, Some(CANNOT_OPEN));
+        assert_eq!(state.license_error, Some(OpenError::NotOpened));
         assert_eq!(launches.get(), 1);
 
         state.license_result(attempt(Ok(true), Ok(())));
@@ -190,10 +211,7 @@ mod tests {
         assert_eq!(state.save_error, None);
         assert_eq!(state.page, SettingsPage::Version);
 
-        state.save_result(
-            SettingRow::DesktopNotification,
-            Err("synthetic save failure".to_owned()),
-        );
+        state.save_result(SettingRow::DesktopNotification, false);
         state.license_result(attempt(Ok(false), Ok(())));
         state.hidden();
         assert_eq!(state.license_error, None);
