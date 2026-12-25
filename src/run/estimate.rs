@@ -6,7 +6,8 @@ use std::fmt;
 use openut_bridge::{Pose as BridgePose, TrackingState};
 use openut_space::estimate::{
     Estimator, Event, EventKind, LearningGuardStatistics, ModelSwapCounter, PartEvent,
-    PartEventKind, PartStatus, Phase, PriorSnapshot, Reason, Reference, ReferenceId, TrackerSample,
+    PartEventKind, PartStatus, Phase, PriorSnapshot, Reason, Reference, ReferenceId, RoleRestart,
+    TrackerSample,
 };
 use openut_space::{Quat, Vec3};
 
@@ -127,6 +128,15 @@ pub(super) fn part_log(event: PartEvent, number: impl Fn(u32) -> Option<u64>) ->
         name(event.status.right),
         action,
         event.status.torso_votes
+    )
+}
+
+/// The number is the same one as in the part line above.
+pub(super) fn role_restart_log(restart: RoleRestart, number: Option<u64>) -> String {
+    let number = number.map_or_else(|| "-".to_owned(), |number| format!("#{number}"));
+    format!(
+        "位置の推定: トラッカー {number} がホストへの切り替えから {:.1} 秒後に状態 3 になりました。学習を残します。",
+        restart.since_us as f64 / 1_000_000.0
     )
 }
 
@@ -296,6 +306,14 @@ impl RuntimeEstimate {
         let events = self.engine.disconnect_tracker(dev, at_us);
         self.events(events);
         self.clear_tracker_state(dev);
+    }
+
+    pub(super) fn host_changed(&mut self, dev: u32, at_us: u64) {
+        self.engine.host_changed(dev, at_us);
+    }
+
+    pub(super) fn take_role_restarts(&mut self) -> Vec<RoleRestart> {
+        self.engine.take_role_restarts()
     }
 
     fn clear_tracker_state(&mut self, dev: u32) {

@@ -68,7 +68,7 @@ pub fn parse_line(line: &[u8]) -> Result<ParsedLine, ParseError> {
 }
 
 const KINDS: &[&str] = &[
-    "header", "pose", "vr", "est", "setting", "space", "steamvr", "gap", "clock", "footer",
+    "header", "pose", "vr", "est", "setting", "host", "space", "steamvr", "gap", "clock", "footer",
 ];
 const SETTINGS: &[&str] = &[
     "send_velocity",
@@ -104,6 +104,7 @@ fn fields(kind: &str) -> Option<&'static [&'static str]> {
         ],
         "vr" => &["type", "t", "dev"],
         "setting" => &["type", "t", "estimate_mode"],
+        "host" => &["type", "t", "dev"],
         "est" => &[
             "type",
             "t",
@@ -220,7 +221,7 @@ fn valid(row: &Row) -> bool {
                 | (GapReason::Queue, Some(GapSource::Client), None)
                 | (GapReason::Limit, None, None)
         ),
-        Row::Setting(_) | Row::Clock(_) | Row::Footer(_) => true,
+        Row::Setting(_) | Row::Host(_) | Row::Clock(_) | Row::Footer(_) => true,
     }
 }
 

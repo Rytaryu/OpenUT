@@ -6,7 +6,7 @@ use super::ridge::{self, Candidate, Frame, Ridge};
 use super::{
     EstimateOutput, Event, EventKind, Gate, Method, Offset, Params, Part, PartEvent, PartEventKind,
     PartStatus, Phase, PriorError, PriorEvent, PriorSnapshot, PriorStatus, Reason, Reference,
-    ReferenceId, RidgeStatus, TrackerSample, base_status, finite, seconds,
+    ReferenceId, RidgeStatus, RoleRestart, TrackerSample, base_status, finite, seconds,
 };
 use crate::{Quat, Vec3};
 
@@ -146,6 +146,11 @@ struct Tracker {
     runaway_since: Option<u64>,
     runaway_end_since: Option<u64>,
     runaway_start: Option<u64>,
+    /// When OpenUT last made this tracker the host, until tracking resumes
+    /// after the state 3 which that causes.
+    host_changed_at: Option<u64>,
+    /// That state 3 has begun, and no tracked pose has followed yet.
+    restarting: bool,
 }
 impl Default for Tracker {
     fn default() -> Self {
@@ -173,6 +178,8 @@ impl Default for Tracker {
             runaway_since: None,
             runaway_end_since: None,
             runaway_start: None,
+            host_changed_at: None,
+            restarting: false,
         }
     }
 }
@@ -195,6 +202,7 @@ pub struct Estimator {
     part_events: Vec<PartEvent>,
     prior: PriorSnapshot,
     prior_events: Vec<PriorEvent>,
+    role_restarts: Vec<RoleRestart>,
     floor: Option<f64>,
     trackers: BTreeMap<u32, Tracker>,
     statistics: Statistics,
@@ -466,6 +474,19 @@ impl Estimator {
         events.extend(self.disconnect_reference(ReferenceId::Tracker(dev), at_us));
         events
     }
+    /// OpenUT has made this connected tracker the host, which restarts its
+    /// tracking. The state 3 which begins within `role_restart_s` keeps the
+    /// learning: the tracker stays connected and nobody touched it. Callers
+    /// report only trackers which have been tracked on this connection.
+    pub fn host_changed(&mut self, dev: u32, at_us: u64) {
+        if let Some(tracker) = self.trackers.get_mut(&dev) {
+            tracker.host_changed_at = Some(at_us);
+        }
+    }
+    /// One entry for each state 3 which kept its learning, for the app log.
+    pub fn take_role_restarts(&mut self) -> Vec<RoleRestart> {
+        std::mem::take(&mut self.role_restarts)
+    }
     /// Invalidates learning on a device-kind/role change or tracker reconnect.
     pub fn forget_reference(&mut self, id: ReferenceId, at_us: u64) -> Vec<Event> {
         if matches!(id, ReferenceId::Tracker(_)) {
@@ -568,14 +589,23 @@ impl Estimator {
                 self.observe_floor(r.position.y);
             }
         }
-        let state3_reset = base_status(sample.status) == 3
+        let state3_started = base_status(sample.status) == 3
             && finite(sample.position)
             && finite(sample.velocity)
             && sample.rotation.normalized().is_some()
             && self.trackers.get(&sample.dev).is_none_or(|t| {
                 t.last_status != 3 && t.last_at.is_none_or(|at| sample.at_us >= at)
             });
-        let dependent_events = if state3_reset {
+        let since_host_change = self
+            .trackers
+            .get(&sample.dev)
+            .and_then(|t| sample.at_us.checked_sub(t.host_changed_at?))
+            .filter(|&since_us| {
+                state3_started
+                    && self.params.role_restart_s > 0.0
+                    && seconds(since_us) <= self.params.role_restart_s
+            });
+        let dependent_events = if state3_started && since_host_change.is_none() {
             self.learning_guards.remove(&sample.dev);
             self.forget_reference(ReferenceId::Tracker(sample.dev), sample.at_us)
         } else {
@@ -624,7 +654,14 @@ impl Estimator {
         let previous = t.last_position;
         let previous_phase = t.phase;
         let status = base_status(sample.status);
-        if status == 4 && t.loss_rotation.is_none() {
+        if status == 2 && std::mem::take(&mut t.restarting) {
+            t.host_changed_at = None;
+        }
+        // A restarted tracker has not proved that its orientation fits the map
+        // again, so state 4 holds like state 3 until the first tracked pose.
+        let restarting = status == 4 && t.restarting;
+        let lost = status == 4 && !restarting;
+        if lost && t.loss_rotation.is_none() {
             t.loss_rotation = sample.rotation.normalized();
             t.loss_turn_deg = Some(turn_deg);
             t.turned = false;
@@ -633,7 +670,7 @@ impl Estimator {
             t.loss_turn_deg = None;
             t.turned = false;
         }
-        if status == 4
+        if lost
             && self.gate == Gate::Turn
             && !t.turned
             && let (Some(initial), Some(current)) = (t.loss_rotation, sample.rotation.normalized())
@@ -693,7 +730,16 @@ impl Estimator {
             interrupt_runaway(t);
         }
         if status == 3 {
-            if t.last_status != 3 {
+            if let Some(since_us) = since_host_change {
+                if !std::mem::replace(&mut t.restarting, true) {
+                    self.role_restarts.push(RoleRestart {
+                        at_us: sample.at_us,
+                        dev: sample.dev,
+                        since_us,
+                    });
+                }
+                hold_restart(t, &sample, &mut events);
+            } else if t.last_status != 3 {
                 events.push(reset(t, sample.dev, Reason::State3, sample.at_us));
             }
             t.phase = Phase::Holding;
@@ -794,7 +840,7 @@ impl Estimator {
                 }
             }
         }
-        if status == 4 && t.runaway_start.take().is_some() {
+        if lost && t.runaway_start.take().is_some() {
             t.turned = true;
             if t.active.is_some() || t.ridge_active.is_some() {
                 let metadata = t
@@ -838,7 +884,7 @@ impl Estimator {
                 }
                 t.phase = Phase::Estimating;
             }
-        } else if status == 4
+        } else if lost
             && guarded_start
             && self.gate == Gate::Turn
             && matches!(previous_phase, Phase::Tracking | Phase::Blending)
@@ -870,7 +916,7 @@ impl Estimator {
                 events.extend(selected);
             }
         }
-        if status == 4 || (status == 2 && t.runaway_start.is_some()) {
+        if lost || (status == 2 && t.runaway_start.is_some()) {
             let was_runaway = t.runaway_start.is_some();
             let mut active_available = t
                 .active
@@ -1067,7 +1113,7 @@ impl Estimator {
                     velocity = Vec3::ZERO;
                 }
             }
-        } else if status == 3 {
+        } else if status == 3 || restarting {
             position = previous.unwrap_or(sample.position);
             state = if previous.is_some() { 1 } else { 2 };
             velocity = Vec3::ZERO;
@@ -1441,6 +1487,8 @@ fn reset(t: &mut Tracker, dev: u32, reason: Reason, at_us: u64) -> Event {
     t.runaway_since = None;
     t.runaway_start = None;
     t.runaway_end_since = None;
+    t.host_changed_at = None;
+    t.restarting = false;
     t.phase = if t.last_status == 2 {
         Phase::Tracking
     } else {
@@ -1530,6 +1578,15 @@ fn experimental_hold(
         ));
     }
     hold(t, sample, reason, events);
+}
+/// Stop the output at the last position like the reset of state 3 does, but
+/// keep every fit. Its orientation is not a turn of the loss before it.
+fn hold_restart(t: &mut Tracker, sample: &TrackerSample, events: &mut Vec<Event>) {
+    experimental_hold(t, sample, Reason::State3, events);
+    t.loss_rotation = None;
+    t.loss_turn_deg = None;
+    t.turned = false;
+    t.runaway_start = None;
 }
 fn connect(
     t: &mut Tracker,
