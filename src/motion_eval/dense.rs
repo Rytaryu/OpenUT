@@ -95,18 +95,7 @@ pub(super) fn evaluate(options: &Options, dense: &DenseSettings) -> Result<Dense
     } else {
         options.variants.clone()
     };
-    let priors = variants
-        .iter()
-        .map(|variant| {
-            options
-                .prior
-                .map(|mode| {
-                    prior::recordings(options, variant)
-                        .map(|records| prior::inputs(&records, mode, options.prior_swap))
-                })
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let priors = prior::nights(options, &variants)?;
     let mut nights = Vec::new();
     for (index, path) in options.paths.iter().enumerate() {
         let plan = plan::plan(path, index + 1, &options.long_settings, dense)?;

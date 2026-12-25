@@ -286,11 +286,7 @@ impl Scan<'_> {
                     continue;
                 };
                 let dev = u32::from(key.1);
-                candidate.part = match torso {
-                    None => BodyPart::Unknown,
-                    Some(torso) if torso == dev => BodyPart::Torso,
-                    Some(_) => BodyPart::Foot,
-                };
+                candidate.part = BodyPart::of(&self.estimator, dev);
                 candidate.learned = self.estimator.ridge_learned(dev);
                 candidate.ready = candidate.learned.is_some();
             }
@@ -528,15 +524,7 @@ pub(super) fn plan(
             _ => {}
         }
     }
-    let stats = reader.stats();
-    let skipped = ReadCounts {
-        malformed_lines: stats.malformed_lines,
-        unknown_types: stats.unknown_types,
-        unknown_fields: stats.unknown_fields,
-        order_late: stats.order_late,
-        unjoined_segments: stats.unjoined_segments,
-        unknown_transform_poses: stats.unknown_transform_poses,
-    };
+    let skipped = ReadCounts::from(reader.stats());
     let Some((_, end_us)) = bounds else {
         return Ok(NightPlan {
             skipped,
