@@ -242,7 +242,7 @@ fn cell(row: &Value, field: &str) -> String {
     }
 }
 
-fn table(
+pub(crate) fn table(
     out: &mut impl Write,
     heading: &str,
     columns: &[(&str, &str)],
