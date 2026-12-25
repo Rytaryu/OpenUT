@@ -1,11 +1,13 @@
-use std::fs;
-use std::io::{Cursor, Read};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
 use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use openut_dongle::record::session::open_or_replacement;
 use openut_dongle::record::{Device, EndReason, Header, Mode, Record, RecordReader, RecordWriter};
 use openut_dongle::run::Stamp;
 
@@ -204,8 +206,11 @@ fn report_the_current_session_of_a_default_live_runtime() {
     assert!(!directory.0.join("config.toml").exists());
 }
 
-/// Writes closed segments and the one still being recorded; returns the latter.
-fn write_segments(directory: &Path, session: &str, now: i64, count: u64) -> PathBuf {
+const SESSION: &str = "20261206-120000";
+const SEGMENTS: i64 = 60;
+
+/// Writes the closed segments and, as the last one, the one being recorded.
+fn write_segments(directory: &Path, now: i64) -> Vec<PathBuf> {
     let header = Header {
         tool: "openut 0.0.0".to_owned(),
         mode: Mode::Record,
@@ -215,20 +220,20 @@ fn write_segments(directory: &Path, session: &str, now: i64, count: u64) -> Path
         anonymized: false,
     };
     fs::create_dir_all(directory).unwrap();
-    let mut path = PathBuf::new();
-    for number in 1..=count {
+    let mut paths = Vec::new();
+    for number in 1..=SEGMENTS {
         let mut output = RecordWriter::new(Vec::new(), &header).unwrap();
         output
             .write_record(&Record::Tick {
-                mono_us: number,
-                wall_ms: now + number as i64,
+                mono_us: number as u64,
+                wall_ms: now + number,
             })
             .unwrap();
-        if number < count {
+        if number < SEGMENTS {
             output
                 .write_record(&Record::Footer {
-                    mono_us: number,
-                    wall_ms: Some(now + number as i64),
+                    mono_us: number as u64,
+                    wall_ms: Some(now + number),
                     reports: 0,
                     malformed: 0,
                     estimated_lost: None,
@@ -238,42 +243,60 @@ fn write_segments(directory: &Path, session: &str, now: i64, count: u64) -> Path
                 })
                 .unwrap();
         }
-        path = directory.join(format!("{session}-{number:03}.jsonl"));
+        let path = directory.join(format!("{SESSION}-{number:03}.jsonl"));
         fs::write(&path, output.into_inner()).unwrap();
+        paths.push(path);
     }
-    path
+    paths
+}
+
+/// Runs the real cleanup on another thread while `body` uses the same segments.
+/// `body` receives the raw paths, the last of which is still being recorded, and
+/// a function that tells whether the cleanup has finished.
+fn while_segments_are_compressed(
+    local: &Path,
+    now: i64,
+    body: impl FnOnce(&[PathBuf], &dyn Fn() -> bool),
+) {
+    let sessions = local.join("OpenUT/dongle/sessions");
+    let paths = write_segments(&sessions.join(SESSION), now);
+    let budget = Budget::new(cleanup::scan_usage(&sessions).unwrap(), u64::MAX);
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        let cleaner = scope.spawn(|| {
+            start.wait();
+            cleanup::run_once(
+                &sessions,
+                &budget,
+                paths.last().map(PathBuf::as_path),
+                SystemTime::now(),
+                Limits::default(),
+                &AtomicBool::new(false),
+                &RealFiles,
+            )
+        });
+        start.wait();
+        body(&paths, &|| cleaner.is_finished());
+        let stats = cleaner.join().unwrap();
+        assert_eq!(stats.failures, []);
+        assert_eq!(stats.compressed, paths.len() - 1);
+    });
 }
 
 #[test]
 fn reports_created_while_segments_are_compressed_keep_every_row() {
-    const SEGMENTS: u64 = 60;
     for _ in 0..10 {
         let directory = TestDirectory::new().unwrap();
-        let sessions = directory.0.join("OpenUT/dongle/sessions");
-        let session = "20261206-120000";
         let now = wall_now();
-        let active = write_segments(&sessions.join(session), session, now, SEGMENTS);
-        let expected: Vec<_> = (1..=SEGMENTS as i64).map(|number| now + number).collect();
-        let budget = Budget::new(cleanup::scan_usage(&sessions).unwrap(), u64::MAX);
-        let start = Barrier::new(2);
-        thread::scope(|scope| {
-            let cleaner = scope.spawn(|| {
-                start.wait();
-                cleanup::run_once(
-                    &sessions,
-                    &budget,
-                    Some(&active),
-                    SystemTime::now(),
-                    Limits::default(),
-                    &AtomicBool::new(false),
-                    &RealFiles,
-                )
-            });
-            start.wait();
+        // A compressed segment ends at the time its raw file was written, which
+        // must not be later than the report.
+        let report_at = now + 60_000;
+        let expected: Vec<_> = (1..=SEGMENTS).map(|number| now + number).collect();
+        while_segments_are_compressed(&directory.0, now, |_, finished| {
             for index in 0.. {
-                let last = cleaner.is_finished();
+                let last = finished();
                 let reports = directory.0.join(format!("reports-{index}"));
-                let request = report_request(&directory.0, reports, now + SEGMENTS as i64);
+                let request = report_request(&directory.0, reports, report_at);
                 let report = create_report_with(request, |_| false).unwrap();
                 assert!(report.includes_recording, "report {index}");
                 let recordings = reported_recordings(&report.path);
@@ -290,9 +313,35 @@ fn reports_created_while_segments_are_compressed_keep_every_row() {
                     break;
                 }
             }
-            let stats = cleaner.join().unwrap();
-            assert_eq!(stats.failures, []);
-            assert_eq!(stats.compressed as u64, SEGMENTS - 1);
         });
     }
+}
+
+/// Follows each raw file up to the moment it stops opening. The replacement
+/// must open right then, whatever the reason the platform gives for the raw one.
+#[test]
+fn a_segment_opens_at_every_moment_of_its_replacement() {
+    let mut reasons = BTreeMap::<String, u32>::new();
+    for _ in 0..10 {
+        let directory = TestDirectory::new().unwrap();
+        while_segments_are_compressed(&directory.0, wall_now(), |paths, _| {
+            for path in &paths[..paths.len() - 1] {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                let error = loop {
+                    if let Err(error) = File::open(path) {
+                        break error;
+                    }
+                    assert!(Instant::now() < deadline, "the raw file is replaced");
+                };
+                *reasons.entry(format!("{:?}", error.kind())).or_default() += 1;
+                let (_, replaced) = open_or_replacement(path)
+                    .unwrap_or_else(|failure| panic!("{failure} after {error}"));
+                assert!(replaced, "after {error}");
+            }
+        });
+    }
+    // Not captured by the test harness: this shows in the CI log which errors
+    // the platform returns while cleanup deletes a file.
+    let line = format!("raw segments stopped opening with {reasons:?}\n");
+    std::io::stdout().write_all(line.as_bytes()).unwrap();
 }
