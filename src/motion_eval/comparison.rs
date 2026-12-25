@@ -10,7 +10,7 @@ use super::report::{Distribution, ReadCounts, Report};
 use super::{Options, prior, replay};
 use crate::motion_record::ReadError;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Measures {
     pub mean_m: f64,
     pub end_m: f64,
@@ -111,7 +111,7 @@ pub(super) fn optional_decimal<S: Serializer>(
     value.map(round).serialize(serializer)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Motion {
     Still,
@@ -120,7 +120,18 @@ pub(super) enum Motion {
     Other,
 }
 
-fn classify(sample: &IntervalSample) -> Motion {
+impl Motion {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Still => "still",
+            Self::Moving => "moving",
+            Self::Late => "late",
+            Self::Other => "other",
+        }
+    }
+}
+
+pub(super) fn classify(sample: &IntervalSample) -> Motion {
     // Match the existing evaluator's f32 coordinate boundary tolerance.
     // A JSON 3 cm value must not become still after its f32 round trip.
     if replay::exceeds(0.03, sample.hold.max_m) {

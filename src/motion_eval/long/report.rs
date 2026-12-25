@@ -42,7 +42,7 @@ fn seconds(us: u64) -> f64 {
 pub struct Percent(Option<f64>);
 
 impl Percent {
-    fn of(part: u64, whole: u64) -> Self {
+    pub(in crate::motion_eval) fn of(part: u64, whole: u64) -> Self {
         Self((whole > 0).then(|| part as f64 * 100.0 / whole as f64))
     }
 }
@@ -766,7 +766,7 @@ fn night(value: Option<usize>) -> String {
     value.map_or_else(|| EVERY.to_owned(), |night| night.to_string())
 }
 
-fn percent(value: Percent) -> String {
+pub(in crate::motion_eval) fn percent(value: Percent) -> String {
     value
         .0
         .map_or_else(|| "-".to_owned(), |value| format!("{:.1}", round(value)))

@@ -18,13 +18,13 @@ mod learning;
 mod output;
 mod standby;
 
-const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+pub(in crate::motion_eval) const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 
 /// A recording in a temporary file, removed when dropped.
-pub(in crate::motion_eval) struct Recording(pub(in crate::motion_eval) PathBuf);
+pub(in crate::motion_eval) struct Recording(pub PathBuf);
 
 impl Recording {
-    pub(in crate::motion_eval) fn new(rows: &[Row]) -> Self {
+    pub fn new(rows: &[Row]) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "openut-long-test-{}-{}.jsonl",
@@ -49,39 +49,39 @@ impl Drop for Recording {
 
 #[derive(Clone)]
 pub(in crate::motion_eval) struct Hmd {
-    pub(in crate::motion_eval) p: [f32; 3],
-    q: [f32; 4],
-    ok: bool,
-    worn: bool,
+    pub p: [f32; 3],
+    pub q: [f32; 4],
+    pub ok: bool,
+    pub worn: bool,
 }
 
 #[derive(Clone)]
 pub(in crate::motion_eval) struct Tracked {
-    slot: char,
-    dev: u8,
-    pub(in crate::motion_eval) p: [f32; 3],
-    pub(in crate::motion_eval) q: [f32; 4],
-    pub(in crate::motion_eval) st: i8,
+    pub slot: char,
+    pub dev: u8,
+    pub p: [f32; 3],
+    pub q: [f32; 4],
+    pub st: i8,
 }
 
 /// Every row that one moment adds to a recording.
 pub(in crate::motion_eval) struct Frame {
-    pub(in crate::motion_eval) hmd: Option<Hmd>,
-    pub(in crate::motion_eval) trackers: Vec<Tracked>,
-    pub(in crate::motion_eval) extra: Vec<Row>,
+    pub hmd: Option<Hmd>,
+    pub trackers: Vec<Tracked>,
+    pub extra: Vec<Row>,
 }
 
 impl Frame {
-    pub(in crate::motion_eval) fn tracker(&mut self, dev: u8) -> &mut Tracked {
+    pub fn tracker(&mut self, dev: u8) -> &mut Tracked {
         self.trackers.iter_mut().find(|t| t.dev == dev).unwrap()
     }
 
     /// Hides a tracker's pose from the recording.
-    pub(in crate::motion_eval) fn drop_pose(&mut self, dev: u8) {
+    pub fn drop_pose(&mut self, dev: u8) {
         self.trackers.retain(|t| t.dev != dev);
     }
 
-    pub(in crate::motion_eval) fn keep(&mut self, count: usize) {
+    pub fn keep(&mut self, count: usize) {
         self.trackers.truncate(count);
     }
 }

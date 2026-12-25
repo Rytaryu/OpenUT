@@ -21,7 +21,7 @@ pub use parts::{PartEvent, PartEventKind, PartStatus};
 pub use prior::{
     Part, PartPrior, PriorError, PriorEvent, PriorSnapshot, PriorState, PriorStatus, SubsetPrior,
 };
-pub use ridge::{RidgeScoreObservation, RidgeStatus, RidgeSubsetStatus};
+pub use ridge::{RidgeLearned, RidgeScoreObservation, RidgeStatus, RidgeSubsetStatus};
 pub use swaps::{ModelSwapCounter, ModelSwaps};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
