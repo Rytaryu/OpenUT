@@ -389,7 +389,8 @@ fn disabling_runaway_or_raw_two_hold_immediately_matches_normal_hold() {
                     .iter()
                     .any(|event| event.reason.as_deref() == Some("ref_lost"))
             );
-            assert_eq!(session.last.unwrap().state, TrackingState::RotationOnly);
+            // A stop without a model keeps the state of the estimate.
+            assert_eq!(session.last.unwrap().state, TrackingState::Tracked);
         }
         let accepted = session.last.unwrap();
         assert!((accepted.position[0] - position(tracker)[0]).abs() > 0.1);

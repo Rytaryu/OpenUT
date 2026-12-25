@@ -517,6 +517,7 @@ fn variant_night(
                 .iter()
                 .find_map(|event| match event.reason {
                     Some(Reason::Agreed) => Some("agreed"),
+                    Some(Reason::Near) => Some("near"),
                     Some(Reason::Timeout) => Some("timeout"),
                     _ => None,
                 })
@@ -527,7 +528,10 @@ fn variant_night(
         if let Some(event) = output
             .events
             .iter()
-            .find(|event| event.kind == EventKind::Runaway)
+            // A stop which goes on after a loss is not another entry.
+            .find(|event| {
+                event.kind == EventKind::Runaway && event.reason != Some(Reason::Continued)
+            })
         {
             close_entry(tracker, released(pose.t, "other"), entries);
             let at_s = seconds(pose.t.saturating_sub(raw.origin));
@@ -542,6 +546,7 @@ fn variant_night(
                     start_row: row,
                     rule: match event.reason {
                         Some(Reason::Far) => "far",
+                        Some(Reason::Return) => "return",
                         _ => "residual",
                     }
                     .to_owned(),

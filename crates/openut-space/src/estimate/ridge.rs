@@ -1140,7 +1140,7 @@ fn solve(matrix: &[f64], rhs: &[[f64; 3]]) -> Option<Vec<[f64; 3]>> {
 mod le17_tests;
 #[cfg(test)]
 #[path = "../../tests/common/loss_ridge_body.rs"]
-mod leg_body;
+pub(super) mod leg_body;
 #[cfg(test)]
 mod prior_tests;
 #[cfg(test)]

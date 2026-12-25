@@ -127,6 +127,12 @@ pub enum Reason {
     Timeout,
     Runaway,
     Guarded,
+    /// A runaway stop entered at the pose which ended a loss or state 3.
+    Return,
+    /// The same runaway stop goes on after a loss; not another detection.
+    Continued,
+    /// Tracking resumes within reach of the HMD, without a model to compare.
+    Near,
 }
 
 /// Coordinate-free event metadata for the motion recorder and offline reports.
