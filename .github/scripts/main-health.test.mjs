@@ -140,6 +140,7 @@ test('an older Windows package cannot cover embedded UI asset changes or renames
     'docs/design/ui/sound/setup-mark-1.wav',
     'docs/design/ui/icons/openut.ico',
     'docs/design/ui/icons/app-48.png',
+    'docs/design/ui/text/main_window.toml',
   ]) {
     const documentation = filename.replace('docs/design/ui/', 'docs/guide/');
     for (const file of [
