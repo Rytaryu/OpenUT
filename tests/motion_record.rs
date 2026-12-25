@@ -105,6 +105,107 @@ fn ridge_transitions_round_trip_without_losing_the_new_reasons() {
     }
 }
 
+/// The counts for actual losses come from the existing columns alone.
+#[test]
+fn model_swaps_counted_from_reread_est_rows_match_the_original_events() {
+    use openut_space::estimate::{Event, EventKind, ModelSwapCounter, ModelSwaps, ReferenceId};
+
+    const KINDS: [EventKind; 8] = [
+        EventKind::Start,
+        EventKind::Hold,
+        EventKind::Switch,
+        EventKind::Resume,
+        EventKind::Recover,
+        EventKind::Tracked,
+        EventKind::Runaway,
+        EventKind::Reset,
+    ];
+    const IDS: [ReferenceId; 6] = [
+        ReferenceId::Hmd,
+        ReferenceId::Left,
+        ReferenceId::Right,
+        ReferenceId::Tracker(2),
+        ReferenceId::Vr(3),
+        ReferenceId::Ridge,
+    ];
+    let event = |dev, kind, reference, offset_mm| Event {
+        at_us: 0,
+        dev,
+        kind,
+        reference,
+        score_mm: None,
+        offset_mm,
+        reason: None,
+    };
+    let hmd = Some(ReferenceId::Hmd);
+    let ridge = Some(ReferenceId::Ridge);
+    // Tracker 1 has the loss given in the acceptance criteria. Tracker 5 has a
+    // runaway stop, a change of reference and one change of model kind.
+    let events = [
+        event(1, EventKind::Start, hmd, 900),
+        event(5, EventKind::Runaway, Some(ReferenceId::Right), 3_000),
+        event(1, EventKind::Switch, ridge, 120),
+        event(5, EventKind::Start, Some(ReferenceId::Right), 10),
+        event(1, EventKind::Switch, hmd, 350),
+        event(5, EventKind::Switch, Some(ReferenceId::Tracker(2)), 800),
+        event(1, EventKind::Hold, None, 0),
+        event(5, EventKind::Reset, Some(ReferenceId::Vr(3)), 0),
+        event(1, EventKind::Resume, ridge, 80),
+        event(5, EventKind::Switch, ridge, 60),
+        event(1, EventKind::Switch, ridge, 700),
+    ];
+    let mut original = ModelSwapCounter::default();
+    let mut reread = ModelSwapCounter::default();
+    for expected in events {
+        original.observe(&expected);
+        let line = serde_json::to_string(&Row::Est(expected.into())).unwrap();
+        // The recorded row keeps its existing shape.
+        for key in [
+            "t",
+            "dev",
+            "event",
+            "ref",
+            "score_mm",
+            "offset_mm",
+            "reason",
+        ] {
+            assert_eq!(line.matches(&format!("\"{key}\":")).count(), 1, "{line}");
+        }
+        assert!(!line.contains("swap"), "{line}");
+        let Some(Row::Est(row)) = parse_line(line.as_bytes()).unwrap().row else {
+            panic!("estimator transition was not preserved");
+        };
+        // Rebuild the input from `event`, `ref` and `offset_mm` alone.
+        let kind = KINDS
+            .into_iter()
+            .find(|&kind| Est::from(event(row.dev, kind, None, 0)).event == row.event)
+            .unwrap();
+        let reference = row
+            .reference
+            .map(|name| IDS.into_iter().find(|id| id.name() == name).unwrap());
+        reread.observe(&event(row.dev, kind, reference, row.offset_mm));
+    }
+    for counter in [&original, &reread] {
+        assert_eq!(
+            counter.loss(1),
+            ModelSwaps {
+                switches: 3,
+                model_swaps: 3,
+                swap_mm: Some(350),
+            }
+        );
+        assert_eq!(
+            counter.loss(5),
+            ModelSwaps {
+                switches: 2,
+                model_swaps: 1,
+                swap_mm: Some(60),
+            }
+        );
+        assert_eq!(counter.total(), 4);
+    }
+}
+
 #[test]
 fn motion_wire_round_trips_every_row_and_nullable_variant() {
     let raw = sample();
