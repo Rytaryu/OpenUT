@@ -92,7 +92,7 @@ function measureNotice() {
   const all = async (file, scene, fn) => Object.fromEntries(await Promise.all(LANGS.map(async (l) => [l, await run(file, scene, l, fn)])));
   const [desk, dash, note] = await Promise.all([all("dialogs.html", "hub", measureDesktop), all("dashboard.html", "needed", measureDashboard), all("vr.html", "", measureNotice)]);
   await browser.close();
-  const esc = (s) => s.replace(/\u00A0/g, " ").replace(/\|/g, "\\|");
+  const esc = (s) => s.replace(/\u00A0/g, " ").replace(/[\\|]/g, "\\$&");
   let bad = 0;
   const table = (t) => {
     console.log("| 場所 | 幅 | 日本語 | 英語（いちばん長い語） | 中国語 | 韓国語 |\n|---|---|---|---|---|---|");

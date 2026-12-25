@@ -218,7 +218,8 @@
 
   const merge = (to, from) => {
     for (const [k, v] of Object.entries(from || {})) {
-      if (v && typeof v === "object" && !Array.isArray(v) && to[k] && typeof to[k] === "object") merge(to[k], v);
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      if (v && typeof v === "object" && !Array.isArray(v) && Object.hasOwn(to, k) && to[k] && typeof to[k] === "object") merge(to[k], v);
       else to[k] = v;
     }
   };
