@@ -24,6 +24,11 @@ fn sample() -> RunawayReport {
         hmd_speed_m_s: Some(0.26),
         offset_cm: None,
         entry_hmd_cm: Some(250.06),
+        losses: 2,
+        hold_s: 1.26,
+        hold_hmd_cm: Some(150.06),
+        return_cm: Some(33.33),
+        learning_discarded: true,
         ..Entry::default()
     };
     RunawayReport {
@@ -56,6 +61,28 @@ fn sample() -> RunawayReport {
                 ..entry
             },
         ],
+        away: vec![
+            AwayTime {
+                night: 2,
+                tracker: "A:1".to_owned(),
+                variant: None,
+                over_2m_s: 7.06,
+                over_2_5m_s: 6.04,
+                tracked_over_2m_s: 7.06,
+                tracked_over_2_5m_s: 6.04,
+                max_hmd_cm: Some(910.06),
+            },
+            AwayTime {
+                night: 2,
+                tracker: "A:1".to_owned(),
+                variant: Some("v".to_owned()),
+                over_2m_s: 5.06,
+                over_2_5m_s: 4.04,
+                tracked_over_2m_s: 3.06,
+                tracked_over_2_5m_s: 2.04,
+                max_hmd_cm: None,
+            },
+        ],
         summaries: vec![Summary {
             variant: "v".to_owned(),
             far_labels: 1,
@@ -72,6 +99,18 @@ fn sample() -> RunawayReport {
             tracking_seconds: 10.04,
             use_seconds: 20.04,
             replaced_tracking_fraction: Some(0.12345),
+            over_2m_s: 5.06,
+            over_2_5m_s: 4.04,
+            tracked_over_2m_s: 3.06,
+            tracked_over_2_5m_s: 2.04,
+            away_returns: 3,
+            away_returns_stopped: 2,
+            hold_s: 1.26,
+            hold_max_s: Some(1.26),
+            learning_discarded: 1,
+            false_far: 1,
+            false_residual: 4,
+            false_return: 5,
         }],
         ..RunawayReport::default()
     }
@@ -100,10 +139,29 @@ fn text_and_json_share_scalar_rounding_unknowns_and_percent_units() {
         text.lines()
             .any(|line| line == "7 v true 1 far 0.0 - 250.1 304.9")
     );
-    assert!(
-        text.lines()
-            .any(|line| line == "2 A:1 v 1 1.3 7 far 2.7 agreed 12.6 0.3 - 250.1")
-    );
+    assert!(text.lines().any(
+        |line| line == "2 A:1 v 1 1.3 7 far 2.7 agreed 12.6 0.3 - 250.1 2 1.3 150.1 33.3 true"
+    ));
+    for (key, expected) in [
+        ("losses", serde_json::json!(2)),
+        ("hold_s", serde_json::json!(1.3)),
+        ("hold_hmd_cm", serde_json::json!(150.1)),
+        ("return_cm", serde_json::json!(33.3)),
+        ("learning_discarded", serde_json::json!(true)),
+    ] {
+        assert_eq!(value["entries"][0][key], expected, "{key}");
+    }
+    // The row without a variant is the position from the dongle.
+    assert!(value["away"][0]["variant"].is_null());
+    assert_eq!(value["away"][0]["over_2_5m_s"], 6.0);
+    assert_eq!(value["away"][1]["tracked_over_2m_s"], 3.1);
+    for line in [
+        "2 A:1 - 7.1 6.0 7.1 6.0 910.1",
+        "2 A:1 v 5.1 4.0 3.1 2.0 -",
+        "v 5.1 4.0 3.1 2.0 3 2 1.3 1.3 1 1 4 5",
+    ] {
+        assert!(text.lines().any(|other| other == line), "{line}: {text}");
+    }
     assert!(
         text.lines()
             .any(|line| line == "v 1 0 1 0 1 360.060000 180.040000 1.2 10.0 20.0 12.3%")

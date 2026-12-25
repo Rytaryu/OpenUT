@@ -18,6 +18,7 @@ pub(crate) struct RunawayReport {
     pub skipped: ReadCounts,
     pub labels: Vec<Label>,
     pub entries: Vec<Entry>,
+    pub away: Vec<AwayTime>,
     pub summaries: Vec<Summary>,
 }
 
@@ -81,6 +82,39 @@ pub(crate) struct Entry {
     pub offset_cm: Option<f64>,
     #[serde(serialize_with = "optional_decimal")]
     pub entry_hmd_cm: Option<f64>,
+    /// Losses of the tracker in the middle of the stop.
+    pub losses: u64,
+    /// Time in which no model was usable, so that the position was held.
+    #[serde(serialize_with = "decimal")]
+    pub hold_s: f64,
+    /// Median distance from the HMD of the positions held in that time.
+    #[serde(serialize_with = "optional_decimal")]
+    pub hold_hmd_cm: Option<f64>,
+    /// From the last sent position to that of the dongle when tracking resumed.
+    #[serde(serialize_with = "optional_decimal")]
+    pub return_cm: Option<f64>,
+    /// The end of the stop discarded what the model in use had learned.
+    pub learning_discarded: bool,
+}
+
+/// Time for which the positions of one tracker were away from the HMD.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct AwayTime {
+    pub night: usize,
+    pub tracker: String,
+    /// `None` is the position from the dongle, which no variant changes.
+    pub variant: Option<String>,
+    #[serde(serialize_with = "decimal")]
+    pub over_2m_s: f64,
+    #[serde(serialize_with = "decimal")]
+    pub over_2_5m_s: f64,
+    /// The part of the times above in which the dongle reported tracking.
+    #[serde(serialize_with = "decimal")]
+    pub tracked_over_2m_s: f64,
+    #[serde(serialize_with = "decimal")]
+    pub tracked_over_2_5m_s: f64,
+    #[serde(serialize_with = "optional_decimal")]
+    pub max_hmd_cm: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -109,6 +143,29 @@ pub(crate) struct Summary {
     pub use_seconds: f64,
     #[serde(serialize_with = "fraction")]
     pub replaced_tracking_fraction: Option<f64>,
+    #[serde(serialize_with = "decimal")]
+    pub over_2m_s: f64,
+    #[serde(serialize_with = "decimal")]
+    pub over_2_5m_s: f64,
+    #[serde(serialize_with = "decimal")]
+    pub tracked_over_2m_s: f64,
+    #[serde(serialize_with = "decimal")]
+    pub tracked_over_2_5m_s: f64,
+    /// Real losses which ended more than 2.5 m away, the same for every variant.
+    pub away_returns: u64,
+    /// Those at which this variant was in a stop.
+    pub away_returns_stopped: u64,
+    #[serde(serialize_with = "decimal")]
+    pub hold_s: f64,
+    /// The longest `hold_s` of one stop.
+    #[serde(serialize_with = "optional_decimal")]
+    pub hold_max_s: Option<f64>,
+    /// Stops whose end discarded learning.
+    pub learning_discarded: u64,
+    /// `false_positives` by the rule which entered the stop.
+    pub false_far: u64,
+    pub false_residual: u64,
+    pub false_return: u64,
 }
 
 fn rounded(value: f64, precision: f64) -> Option<f64> {
@@ -285,8 +342,28 @@ pub(crate) fn write_text(report: &RunawayReport, out: &mut impl Write) -> io::Re
             ("hmd_speed_m_s", "HMDの速さ(m/s)"),
             ("offset_cm", "モデルから(cm)"),
             ("entry_hmd_cm", "入りのHMDから(cm)"),
+            ("losses", "途中の喪失"),
+            ("hold_s", "モデルなしで停止(秒)"),
+            ("hold_hmd_cm", "停止中のHMDから中央値(cm)"),
+            ("return_cm", "追跡に戻ったときの差(cm)"),
+            ("learning_discarded", "学習を破棄"),
         ],
         view["entries"].as_array().map_or(&[][..], Vec::as_slice),
+    )?;
+    table(
+        out,
+        "渡した位置がHMDから離れていた時間（方式が「-」の行はドングルの位置）",
+        &[
+            ("night", "夜"),
+            ("tracker", "tracker"),
+            ("variant", "方式"),
+            ("over_2m_s", "2m超(秒)"),
+            ("over_2_5m_s", "2.5m超(秒)"),
+            ("tracked_over_2m_s", "追跡中の2m超(秒)"),
+            ("tracked_over_2_5m_s", "追跡中の2.5m超(秒)"),
+            ("max_hmd_cm", "HMDから最大(cm)"),
+        ],
+        view["away"].as_array().map_or(&[][..], Vec::as_slice),
     )?;
     let summaries = view["summaries"].as_array().map_or(&[][..], Vec::as_slice);
     table(
@@ -305,6 +382,26 @@ pub(crate) fn write_text(report: &RunawayReport, out: &mut impl Write) -> io::Re
             ("tracking_seconds", "追跡の秒"),
             ("use_seconds", "利用の秒"),
             ("replaced_tracking_fraction", "置き換えた割合"),
+        ],
+        summaries,
+    )?;
+    table(
+        out,
+        "方式ごとのまとめ（HMDから離れた位置、止めの続き方）",
+        &[
+            ("variant", "方式"),
+            ("over_2m_s", "2m超(秒)"),
+            ("over_2_5m_s", "2.5m超(秒)"),
+            ("tracked_over_2m_s", "追跡中の2m超(秒)"),
+            ("tracked_over_2_5m_s", "追跡中の2.5m超(秒)"),
+            ("away_returns", "喪失から2.5m超へ復帰"),
+            ("away_returns_stopped", "復帰で止めていた"),
+            ("hold_s", "モデルなしで停止(秒)"),
+            ("hold_max_s", "1回の停止の最大(秒)"),
+            ("learning_discarded", "学習を破棄した止め"),
+            ("false_far", "取り違え(遠い)"),
+            ("false_residual", "取り違え(残差)"),
+            ("false_return", "取り違え(戻った位置)"),
         ],
         summaries,
     )?;

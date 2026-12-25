@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use openut_space::Quat;
 use serde_json::{Value, json};
 
+mod stops;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// The values which restore the runaway stop as it was before LE-28, for the
@@ -469,10 +471,10 @@ fn a_continued_stop_is_not_entered_again_and_the_new_reasons_have_names() {
             .map(|entry| (entry.at_s, entry.rule.as_str(), entry.ending.as_str()))
             .collect()
     };
-    // The loss still closes the row; LE-29 makes it one row per stop.
+    // One row per stop; without `runaway_return` the loss still closes it.
     assert_eq!(
         entries("on"),
-        [(3.0, "far", "loss"), (9.5, "return", "near")],
+        [(3.0, "far", "near"), (9.5, "return", "near")],
         "{view}"
     );
     assert_eq!(entries("before"), [(3.0, "far", "loss")], "{view}");
@@ -491,12 +493,27 @@ fn model_less_holding_ends_at_the_real_loss_even_without_a_start_event() {
     .flat_map(|(t, x, st)| frame(t, x, st, 0.0, Some(true)))
     .collect();
     let fixture = Fixture::new(rows, true);
-    let options = fixture.options(&["--variant", "on=joint,runaway=true"]);
+    let options = fixture.options(&[
+        "--variant",
+        "on=joint,runaway=true",
+        "--variant",
+        "ends=joint,runaway=true,runaway_return=0",
+    ]);
     let report = evaluate(&options).unwrap();
-    assert_eq!(report.entries.len(), 1);
-    assert_eq!(report.entries[0].offset_cm, None);
-    assert_eq!(report.entries[0].ending, "loss");
-    assert!((report.entries[0].duration_s - 0.1).abs() < 1e-9);
+    for (variant, ending, duration, losses) in [("on", "other", 0.2, 1), ("ends", "loss", 0.1, 0)] {
+        let entries: Vec<_> = report
+            .entries
+            .iter()
+            .filter(|entry| entry.variant == variant)
+            .collect();
+        assert_eq!(entries.len(), 1, "{variant}");
+        assert_eq!(entries[0].offset_cm, None);
+        assert_eq!(entries[0].ending, ending, "{variant}");
+        assert!((entries[0].duration_s - duration).abs() < 1e-9, "{variant}");
+        assert!((entries[0].hold_s - duration).abs() < 1e-9, "{variant}");
+        assert_eq!(entries[0].losses, losses, "{variant}");
+        assert_eq!(entries[0].return_cm, None, "{variant}");
+    }
     let mut estimator = new_estimator(&options, Some(&options.variants[0]), None).unwrap();
     let mut context = Context::default();
     let mut observed = false;

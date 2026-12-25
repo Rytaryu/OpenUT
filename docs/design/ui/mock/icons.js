@@ -126,8 +126,17 @@
   }
 
   // Power, 20 x 20: an arc of radius 6.5 around (10, 11), open by 60 degrees at the top, and a bar from y 3 to y 10.
-  function power(color) {
+  // With s and accent: the mark of the VR notice "a tracker went off after a long loss" (notify.md 2.2; #1232), in a box of s,
+  // as thick as the battery. A ring round (0.50 s, 0.55 s), radius 0.36 s, line 0.08 s, open by 70 degrees at the top, in
+  // `color`; a bar from (0.50 s, 0.11 s) to (0.50 s, 0.49 s), 0.12 s wide, in `accent`. Round ends.
+  function power(color, s, accent) {
     const c = color || "currentColor";
+    if (s) {
+      const f = (v) => (v * s).toFixed(2);
+      return svg(s, s,
+        `<path d="${arc(0.5 * s, 0.55 * s, 0.36 * s, -55, 235)}" fill="none" stroke="${c}" stroke-width="${f(0.08)}" stroke-linecap="round"/>` +
+        `<path d="M${f(0.5)} ${f(0.11)}V${f(0.49)}" fill="none" stroke="${accent || c}" stroke-width="${f(0.12)}" stroke-linecap="round"/>`, "g");
+    }
     return svg(20, 20,
       `<path d="${arc(10, 11, 6.5, -60, 240)}" fill="none" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>` +
       `<path d="M10 3V10" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>`, "ic");
