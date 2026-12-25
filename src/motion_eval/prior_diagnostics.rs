@@ -170,7 +170,7 @@ impl Collector {
                     part,
                     state,
                     r_p_cm: Cm((status.state == PriorState::Rejected)
-                        .then_some(status.rmse_m)
+                        .then_some(status.error_m)
                         .flatten()),
                 }
             })

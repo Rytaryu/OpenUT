@@ -154,7 +154,9 @@ impl Standby {
                 estimator.observe_floor(reference.position.y);
             }
         }
-        let refs = guarded(refs, &estimator.guards, at_us);
+        let mut refs = guarded(refs, &estimator.guards, at_us);
+        estimator.drop_distrusted(&mut refs, at_us);
+        let floor = estimator.floor_for(self.dev);
         let hmd = refs.get(&ReferenceId::Hmd)?.position;
         let params = &estimator.params;
         let ridge = estimator.trackers.get_mut(&self.dev)?.ridge.as_mut()?;
@@ -222,14 +224,7 @@ impl Standby {
                 (self.position, self.rotation)
             }
         };
-        let (position, _) = bounded(
-            position,
-            Some(hmd),
-            estimator.floor,
-            Some(self.position),
-            dt,
-            params,
-        );
+        let (position, _) = bounded(position, Some(hmd), floor, Some(self.position), dt, params);
         Some((position, rotation.normalized()?)).filter(|(position, _)| super::finite(*position))
     }
 }

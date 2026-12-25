@@ -125,7 +125,9 @@ pub struct PriorStatus {
     pub part: Option<Part>,
     pub state: PriorState,
     pub samples: u64,
-    pub rmse_m: Option<f64>,
+    /// The error of the prior alone: root mean square, or the median with
+    /// `prior_early`, once it is decided.
+    pub error_m: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,7 +136,8 @@ pub struct PriorEvent {
     pub dev: u32,
     pub part: Part,
     pub accepted: bool,
-    pub rmse_m: f64,
+    /// The deciding error, as in `PriorStatus`.
+    pub error_m: f64,
 }
 
 #[cfg(test)]

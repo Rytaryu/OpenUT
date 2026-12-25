@@ -5,9 +5,9 @@ use std::fmt;
 
 use openut_bridge::{Pose as BridgePose, TrackingState};
 use openut_space::estimate::{
-    Estimator, Event, EventKind, LearningGuardStatistics, ModelSwapCounter, PartEvent,
-    PartEventKind, PartStatus, Phase, PriorSnapshot, Reason, Reference, ReferenceId, RoleRestart,
-    TrackerSample,
+    Estimator, Event, EventKind, LearningGuardStatistics, LearningRuleStatistics, ModelSwapCounter,
+    PartEvent, PartEventKind, PartStatus, Phase, PriorSnapshot, Reason, Reference, ReferenceId,
+    RoleRestart, TrackerSample, WrongResume,
 };
 use openut_space::{Quat, Vec3};
 
@@ -58,6 +58,7 @@ pub struct Counts {
     pub reference_guard_hmd: u64,
     pub ignored_ridge_references: u64,
     pub learning_guard: LearningGuardStatistics,
+    pub learning_rules: LearningRuleStatistics,
     pub parts: Option<PartStatus>,
 }
 
@@ -97,6 +98,14 @@ impl fmt::Display for Counts {
             self.guarded_starts,
             self.model_swaps,
         )?;
+        write!(
+            f,
+            "、外れの継続 {} 回、使い始めてから外した過去の記録 {} 件、HMD が胴から離れていた時間 {:.1} 秒、誤った位置への復帰の疑い {} 回",
+            self.learning_rules.long_outliers,
+            self.learning_rules.removed_priors,
+            self.learning_rules.torso_far_us as f64 / 1_000_000.0,
+            self.learning_rules.wrong_resumes,
+        )?;
         if let Some(parts) = self.parts {
             let state = if parts.torso.is_some() && parts.left.is_some() && parts.right.is_some() {
                 "決定"
@@ -133,6 +142,14 @@ pub(super) fn part_log(event: PartEvent, number: impl Fn(u32) -> Option<u64>) ->
         name(event.status.right),
         action,
         event.status.torso_votes
+    )
+}
+
+/// The number is the same one as in the part line above.
+pub(super) fn wrong_resume_log(number: Option<u64>) -> String {
+    let number = number.map_or_else(|| "-".to_owned(), |number| format!("#{number}"));
+    format!(
+        "位置の推定: トラッカー {number} が、追跡が途切れる前と違う位置で復帰した疑いがあります。学習と、ほかのトラッカーの推定に使いません。"
     )
 }
 
@@ -261,6 +278,12 @@ impl RuntimeEstimate {
             }
         }
         self.events.extend(events);
+    }
+
+    /// No setting reaches the evaluation values, so tests bring an estimator.
+    #[cfg(test)]
+    pub(super) fn replace_engine(&mut self, engine: Estimator) {
+        self.engine = engine;
     }
 
     pub(super) fn calibrated(&mut self, available: bool, at_us: u64) {
@@ -565,6 +588,10 @@ impl RuntimeEstimate {
         self.engine.take_part_events()
     }
 
+    pub(super) fn take_wrong_resumes(&mut self) -> Vec<WrongResume> {
+        self.engine.take_wrong_resumes()
+    }
+
     pub(super) fn set_prior(&mut self, prior: PriorSnapshot) {
         // The persistence boundary already validates the immutable startup data.
         // A rejected snapshot is equivalent to starting without a prior.
@@ -592,7 +619,7 @@ impl RuntimeEstimate {
                 };
                 format!(
                     "過去の推定の記録: {part}（誤差 {:.1} cm）。{decision}。",
-                    event.rmse_m * 100.0
+                    event.error_m * 100.0
                 )
             })
             .collect()
@@ -655,6 +682,7 @@ impl RuntimeEstimate {
         counts.reference_guard_hmd = statistics.reference_guard_hmd;
         counts.ignored_ridge_references = statistics.ignored_ridge_references;
         counts.learning_guard = statistics.learning_guard;
+        counts.learning_rules = self.engine.learning_rule_totals();
         // A stop holding without a model has no event when it loses tracking.
         counts.runaway_loss = statistics.runaway_losses;
         counts.parts = self.report_parts.then(|| self.engine.parts_status());
@@ -784,6 +812,64 @@ mod tests {
                 assert!(line.contains(expected), "{line}");
             }
         }
+    }
+
+    #[test]
+    fn learning_rule_counts_reach_the_log_without_coordinates() {
+        let counts = Counts {
+            learning_rules: LearningRuleStatistics {
+                long_outliers: 3,
+                removed_priors: 1,
+                torso_far_us: 12_340_000,
+                wrong_resumes: 2,
+            },
+            ..Counts::default()
+        };
+        let line = counts.to_string();
+        for expected in [
+            "外れの継続 3 回",
+            "使い始めてから外した過去の記録 1 件",
+            "HMD が胴から離れていた時間 12.3 秒",
+            "誤った位置への復帰の疑い 2 回",
+        ] {
+            assert!(line.contains(expected), "{line}");
+        }
+
+        let mut adapter = RuntimeEstimate::new(EstimateSettings::default());
+        adapter.replace_engine(
+            Estimator::new(openut_space::estimate::Params {
+                resume_guard: 1.0,
+                ..openut_space::estimate::Params::default()
+            })
+            .unwrap(),
+        );
+        adapter.calibrated(true, 0);
+        for at_us in (0..=9_000_000).step_by(100_000) {
+            adapter.reference_snapshot(snapshot(at_us, true, true));
+            let mut input = pose();
+            let lost = (3_000_000..5_000_000).contains(&at_us);
+            if lost {
+                input.state = TrackingState::RotationOnly;
+            } else if at_us >= 5_000_000 {
+                input.position[0] = 0.734_567;
+            }
+            adapter.prepare(at_us, if lost { 4 } else { 2 }, &mut input);
+            adapter.learn_after_send();
+        }
+        let counts = adapter.counts();
+        assert_eq!(counts.learning_rules.wrong_resumes, 1);
+        assert!(counts.to_string().contains("誤った位置への復帰の疑い 1 回"));
+        let line = wrong_resume_log(Some(7));
+        assert!(line.contains("トラッカー #7 が"), "{line}");
+        for text in [
+            line,
+            counts.to_string(),
+            format!("{:?}", adapter.take_events()),
+        ] {
+            assert!(!text.contains("734567") && !text.contains("0.73"), "{text}");
+        }
+        assert_eq!(adapter.take_wrong_resumes().len(), 1);
+        assert!(adapter.take_wrong_resumes().is_empty());
     }
 
     #[test]
@@ -1280,6 +1366,10 @@ mod part_reporting_tests {
         let legacy = "推定開始 0 回、固定 0 回、走り出し 0 回、復帰補間 0 回、学習リセット {}、利用可能な組 0 個 / リッジ準備完了 0 台、リッジ回帰での推定開始 0 回、組み合わせ変更 0 回、静止による固定 0 回、静止による固定からの推定開始 0 回、学習範囲外による固定 0 回、走り出しの検知（急な移動）0 姿勢、走り出しの検知（HMD からの距離）0 姿勢、学習から外す期間の開始 0 回、学習から外した見本 0 件、参照の枠の超過 0 件、走り出しの止め（HMD からの距離）0 回、走り出しの止め（残差）0 回、走り出しの止め（戻った位置）0 回、走り出しの止めの終わり（位置が戻った 0 回 / 近くに戻った 0 回 / 時間切れ 0 回）、走り出しの止めのあいだの喪失 0 回、走り出しのあとの喪失で推定 0 回";
         // LE-24 appends one item and leaves every byte before it unchanged.
         let swaps = "、モデルの行き来 0 回";
+        // LE-31 does the same with the learning rules.
+        let swaps = &format!(
+            "{swaps}、外れの継続 0 回、使い始めてから外した過去の記録 0 件、HMD が胴から離れていた時間 0.0 秒、誤った位置への復帰の疑い 0 回"
+        );
         assert_eq!(Counts::default().to_string(), format!("{legacy}{swaps}"));
         let joint = RuntimeEstimate::new(EstimateSettings {
             method: EstimateMethod::Joint,

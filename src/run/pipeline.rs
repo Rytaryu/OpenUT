@@ -644,21 +644,28 @@ impl Pipeline {
         std::mem::take(&mut self.role_restart_logs)
     }
 
-    /// Classification notifications are application logs, not motion-record rows.
+    /// Notifications about the parts and the learning of the estimator are
+    /// application logs, not motion-record rows.
     pub fn take_estimate_part_logs(&mut self) -> Vec<String> {
         let mut events = std::mem::take(&mut self.pending_part_events);
+        let mut resumes = Vec::new();
         if let Some(estimate) = &mut self.estimate {
             events.extend(estimate.take_part_events());
+            resumes = estimate.take_wrong_resumes();
         }
+        let number = |dev| {
+            self.devices
+                .get(usize::try_from(dev).ok()?)
+                .map(|device| device.name_number)
+        };
         events
             .into_iter()
-            .map(|event| {
-                super::estimate::part_log(event, |dev| {
-                    self.devices
-                        .get(usize::try_from(dev).ok()?)
-                        .map(|device| device.name_number)
-                })
-            })
+            .map(|event| super::estimate::part_log(event, number))
+            .chain(
+                resumes
+                    .into_iter()
+                    .map(|resume| super::estimate::wrong_resume_log(number(resume.dev))),
+            )
             .collect()
     }
 
@@ -2234,6 +2241,20 @@ mod part_log_tests {
     use openut_space::estimate::PartStatus;
 
     fn recognized_pipeline() -> Pipeline {
+        let mut pipeline = empty_pipeline();
+        feed(&mut pipeline, 0..=130, [0.2, 0.1, 0.0], 2);
+        let parts = pipeline.estimate_counts().unwrap().parts.unwrap();
+        assert_eq!(parts.torso, Some(0));
+        assert_eq!(parts.left, Some(1));
+        assert_eq!(parts.right, Some(2));
+        // Public display numbers do not have to match bridge indices.
+        for (device, number) in pipeline.devices.iter_mut().zip([42, 7, 19]) {
+            device.name_number = number;
+        }
+        pipeline
+    }
+
+    fn empty_pipeline() -> Pipeline {
         let mut config = RunConfig::default();
         config.bridge.identify_wait_ms = 0;
         config.body_origin = BodyOrigin::Dongle;
@@ -2241,7 +2262,16 @@ mod part_log_tests {
         config.estimate.method = EstimateMethod::Ridge;
         let mut pipeline = Pipeline::from_config(NonZeroU32::MIN, 0, config);
         pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
-        for tick in 0..=130 {
+        pipeline
+    }
+
+    fn feed(
+        pipeline: &mut Pipeline,
+        ticks: std::ops::RangeInclusive<u64>,
+        right: [f32; 3],
+        right_status: i8,
+    ) {
+        for tick in ticks {
             let at_us = tick * 100_000;
             pipeline.observe_vr_references(Vr {
                 t: at_us,
@@ -2250,10 +2280,10 @@ mod part_log_tests {
                         .with_pose([0.0, 1.7, 0.0], [1.0, 0.0, 0.0, 0.0]),
                 ],
             });
-            for (label, position) in [
-                ('A', [0.0, 1.0, 0.0]),
-                ('B', [-0.2, 0.1, 0.0]),
-                ('C', [0.2, 0.1, 0.0]),
+            for (label, position, status) in [
+                ('A', [0.0, 1.0, 0.0], 2),
+                ('B', [-0.2, 0.1, 0.0], 2),
+                ('C', right, right_status),
             ] {
                 pipeline.apply_event(
                     at_us,
@@ -2268,7 +2298,7 @@ mod part_log_tests {
                             velocity_m_s: [0.0; 3],
                             angular_velocity_rad_s: [0.0; 3],
                             unknown_34_35: [0; 2],
-                            tracking_status: 2,
+                            tracking_status: status,
                             tracking_flags: 0,
                             extra: vec![],
                         },
@@ -2277,15 +2307,39 @@ mod part_log_tests {
                 pipeline.learn_estimate_after_send();
             }
         }
-        let parts = pipeline.estimate_counts().unwrap().parts.unwrap();
-        assert_eq!(parts.torso, Some(0));
-        assert_eq!(parts.left, Some(1));
-        assert_eq!(parts.right, Some(2));
-        // Public display numbers do not have to match bridge indices.
-        for (device, number) in pipeline.devices.iter_mut().zip([42, 7, 19]) {
-            device.name_number = number;
-        }
-        pipeline
+    }
+
+    #[test]
+    fn a_wrong_resume_is_one_app_log_line_with_the_public_number() {
+        use openut_space::estimate::{Estimator, Gate, Method, Params};
+        let mut engine = Estimator::new(Params {
+            resume_guard: 1.0,
+            ..Params::default()
+        })
+        .unwrap();
+        engine.set_method(Method::Ridge);
+        engine.set_gate(Gate::Turn);
+        engine.set_calibrated(true, 0);
+        let mut pipeline = empty_pipeline();
+        pipeline.estimate.as_mut().unwrap().replace_engine(engine);
+        feed(&mut pipeline, 0..=30, [0.2, 0.1, 0.0], 2);
+        feed(&mut pipeline, 31..=60, [0.2, 0.1, 0.0], 4);
+        feed(&mut pipeline, 61..=100, [0.754_321, 0.1, 0.0], 2);
+        pipeline.devices[2].name_number = 19;
+        let lines: Vec<_> = pipeline
+            .take_estimate_part_logs()
+            .into_iter()
+            .filter(|line| !line.starts_with("部位: "))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "位置の推定: トラッカー #19 が、追跡が途切れる前と違う位置で復帰した疑いがあります。学習と、ほかのトラッカーの推定に使いません。"
+            ]
+        );
+        assert!(pipeline.take_estimate_part_logs().is_empty());
+        let rows = format!("{:?}", pipeline.take_estimate_events());
+        assert!(!rows.contains("754321"), "{rows}");
     }
 
     #[test]

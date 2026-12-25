@@ -8,7 +8,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
-use super::model::Observation;
+use super::learning::LearnedHeight;
+use super::model::{Observation, long_run};
 use super::{
     Offset, Params, Part, PartPrior, PriorState, PriorStatus, Reference, ReferenceId, SubsetPrior,
     TrackerSample, finite, seconds,
@@ -374,11 +375,14 @@ impl Subset {
             range: None,
         })
     }
+    /// A `kept` outlier only trains the current fit: it reaches neither the
+    /// scores and the residual nor the sums which are saved for later sessions.
     fn observe(
         &mut self,
         frame: &Frame,
         sample: &TrackerSample,
         previous: Option<Vec3>,
+        kept: bool,
         params: &Params,
     ) -> bool {
         let z = frame.features(self.mask);
@@ -415,8 +419,9 @@ impl Subset {
         }
         self.errors = [None, None];
         // Start and score with coefficients from BEFORE this observation.
-        if let (Some(position), Some(frozen), Some(predicted)) =
-            (previous.filter(|p| finite(*p)), self.frozen(), predicted)
+        if !kept
+            && let (Some(position), Some(frozen), Some(predicted)) =
+                (previous.filter(|p| finite(*p)), self.frozen(), predicted)
         {
             let offset = Offset::new(position - predicted, frozen.sigma, params);
             self.starts.push_back(Start {
@@ -436,7 +441,8 @@ impl Subset {
         }
         let mut offset_params = params.clone();
         offset_params.offset_tau_s = params.ridge_offset_tau_s;
-        for (i, horizon) in params.horizon_s.into_iter().enumerate() {
+        let horizons = params.horizon_s.into_iter().enumerate();
+        for (i, horizon) in horizons.filter(|_| !kept) {
             let Some(target_us) = sample.at_us.checked_sub(micros(horizon)) else {
                 continue;
             };
@@ -466,8 +472,22 @@ impl Subset {
                 self.hold_error[i].add(hold_square, sample.at_us, params.score_tau_s);
             }
         }
-        // Saving uses the same accepted samples, without forgetting. Keep any
-        // numerical failure here independent of the ordinary online fit.
+        if !kept {
+            self.save(z, target);
+        }
+        self.gram = gram;
+        self.rhs = rhs;
+        self.weight = weight;
+        self.samples = self.samples.saturating_add(1);
+        self.fit_us = Some(sample.at_us);
+        if !kept && let Some(square) = residual_square.filter(|v| v.is_finite()) {
+            self.residual.add(square, sample.at_us, params.score_tau_s);
+        }
+        true
+    }
+    /// Saving uses the accepted samples, without forgetting. Keep any
+    /// numerical failure here independent of the ordinary online fit.
+    fn save(&mut self, z: Vec<f64>, target: [f64; 3]) {
         let mut saved_gram = self.saved_gram.clone();
         let mut saved_rhs = self.saved_rhs.clone();
         for i in 0..z.len() {
@@ -489,15 +509,6 @@ impl Subset {
                 self.saved_max[i] = self.saved_max[i].max(value);
             }
         }
-        self.gram = gram;
-        self.rhs = rhs;
-        self.weight = weight;
-        self.samples = self.samples.saturating_add(1);
-        self.fit_us = Some(sample.at_us);
-        if let Some(square) = residual_square.filter(|v| v.is_finite()) {
-            self.residual.add(square, sample.at_us, params.score_tau_s);
-        }
-        true
     }
     /// The penalized matrix of the normal equations, and its total weight.
     fn normal(&self, params: &Params, prior: Option<&PriorModel>) -> (Vec<f64>, f64) {
@@ -563,6 +574,9 @@ struct PriorModel {
     max: Vec<f64>,
     coefficients: Option<Vec<[f64; 3]>>,
     attempted: bool,
+    /// `prior_early` mixes before this model is solved alone, so it must stop
+    /// if either solution fails.
+    failed: bool,
 }
 impl PriorModel {
     fn solve(&mut self, params: &Params) -> bool {
@@ -587,6 +601,9 @@ pub(super) struct Ridge {
     max: [f64; FEATURES],
     outliers: u64,
     outlier_since: Option<u64>,
+    /// The current run of outliers is being learned.
+    keeping: bool,
+    height: LearnedHeight,
     observed_us: Option<u64>,
     solves: u64,
     last_solves: u64,
@@ -598,6 +615,9 @@ pub(super) struct Ridge {
     prior_samples: u64,
     prior_square: f64,
     prior_compensation: f64,
+    /// Errors of the prior alone, until `prior_early` decides on their median.
+    prior_errors: Vec<f64>,
+    prior_median: Option<f64>,
     prior_result: Option<(bool, f64)>,
 }
 impl Default for Ridge {
@@ -617,6 +637,8 @@ impl Ridge {
             max: [f64::NEG_INFINITY; FEATURES],
             outliers: 0,
             outlier_since: None,
+            keeping: false,
+            height: LearnedHeight::default(),
             observed_us: None,
             solves: 0,
             last_solves: 0,
@@ -628,6 +650,8 @@ impl Ridge {
             prior_samples: 0,
             prior_square: 0.0,
             prior_compensation: 0.0,
+            prior_errors: Vec::new(),
+            prior_median: None,
             prior_result: None,
         }
     }
@@ -660,6 +684,8 @@ impl Ridge {
         self.prior_samples = 0;
         self.prior_square = 0.0;
         self.prior_compensation = 0.0;
+        self.prior_errors.clear();
+        self.prior_median = None;
         self.prior_result = None;
         self.prior_state = if self.source_prior.is_some() {
             PriorState::Checking
@@ -676,8 +702,10 @@ impl Ridge {
             part: self.part,
             state: self.prior_state,
             samples: self.prior_samples,
-            rmse_m: (self.prior_samples > 0)
-                .then(|| (self.prior_square / self.prior_samples as f64).sqrt()),
+            error_m: self.prior_median.or_else(|| {
+                (self.prior_samples > 0 && self.prior_errors.is_empty())
+                    .then(|| (self.prior_square / self.prior_samples as f64).sqrt())
+            }),
         }
     }
     pub(super) fn take_prior_result(&mut self) -> Option<(bool, f64)> {
@@ -741,6 +769,7 @@ impl Ridge {
                     max: permutation.iter().map(|&i| prior.max[i]).collect(),
                     coefficients: None,
                     attempted: false,
+                    failed: false,
                 },
             );
         }
@@ -749,14 +778,23 @@ impl Ridge {
         if self.prior_state != PriorState::Checking {
             return;
         }
-        let Some(coefficients) = self
-            .prior_models
-            .get(&frame.mask)
-            .and_then(|prior| prior.coefficients.as_ref())
+        let mask = if params.prior_early == 1.0 {
+            // A prior in use needs a judgement even if it lacks the subset of
+            // every available reference.
+            self.prior_models
+                .iter()
+                .filter(|(mask, prior)| *mask & frame.mask == **mask && !prior.failed)
+                .map(|(&mask, _)| mask)
+                .max_by_key(|mask| ((mask & SLOT_MASK).count_ones(), mask & HIP_MASK))
+        } else {
+            Some(frame.mask)
+        };
+        let Some((mask, coefficients)) = mask
+            .and_then(|mask| Some((mask, self.prior_models.get(&mask)?.coefficients.as_ref()?)))
         else {
             return;
         };
-        let values = frame.features(frame.mask);
+        let values = frame.features(mask);
         let actual = frame.local(sample.position);
         let mut predicted = [0.0; 3];
         for (value, coefficient) in values.into_iter().zip(coefficients) {
@@ -765,7 +803,44 @@ impl Ridge {
             }
         }
         let difference = Vec3::new(predicted[0], predicted[1], predicted[2]) - actual;
-        self.check_prior_square(difference.dot(difference), params);
+        let square = difference.dot(difference);
+        if params.prior_early == 1.0 {
+            self.watch_prior_error(square.sqrt(), params);
+        } else {
+            self.check_prior_square(square, params);
+        }
+    }
+    /// The prior is already in use: remove it when it turns out not to fit.
+    fn watch_prior_error(&mut self, error: f64, params: &Params) {
+        if !error.is_finite() {
+            return;
+        }
+        self.prior_errors.push(error);
+        self.prior_samples = self.prior_samples.saturating_add(1);
+        if self.prior_samples < params.prior_watch_samples {
+            return;
+        }
+        let mut errors = std::mem::take(&mut self.prior_errors);
+        errors.sort_unstable_by(f64::total_cmp);
+        let middle = errors.len() / 2;
+        let median = if errors.len().is_multiple_of(2) {
+            (errors[middle - 1] + errors[middle]) * 0.5
+        } else {
+            errors[middle]
+        };
+        let accepted = median <= params.prior_watch_m;
+        self.prior_median = Some(median);
+        self.prior_state = if accepted {
+            PriorState::Accepted
+        } else {
+            PriorState::Rejected
+        };
+        self.prior_result = Some((accepted, median));
+        if !accepted {
+            for subset in &mut self.subsets {
+                subset.discard_mixed();
+            }
+        }
     }
     fn check_prior_square(&mut self, square: f64, params: &Params) {
         if !square.is_finite() || !(self.prior_square + square).is_finite() {
@@ -789,10 +864,21 @@ impl Ridge {
             self.prior_result = Some((accepted, rmse));
         }
     }
-    fn range(&self, mask: u8) -> ([f64; FEATURES], [f64; FEATURES]) {
+    /// Whether this subset is solved together with the prior.
+    fn mixes(&self, mask: u8, params: &Params) -> bool {
+        (self.prior_state == PriorState::Accepted || self.watches_prior(params))
+            && self
+                .prior_models
+                .get(&mask)
+                .is_some_and(|prior| !prior.failed)
+    }
+    fn watches_prior(&self, params: &Params) -> bool {
+        self.prior_state == PriorState::Checking && params.prior_early == 1.0
+    }
+    fn range(&self, mask: u8, params: &Params) -> ([f64; FEATURES], [f64; FEATURES]) {
         let mut min = self.min;
         let mut max = self.max;
-        if self.prior_state == PriorState::Accepted
+        if self.mixes(mask, params)
             && let Some(prior) = self.prior_models.get(&mask)
         {
             for (k, i) in indices(mask).enumerate() {
@@ -931,38 +1017,40 @@ impl Ridge {
             return Observation::Invalid;
         }
         self.observed_us = Some(sample.at_us);
-        let Some(full) = self.subsets.iter().find(|subset| subset.mask == frame.mask) else {
+        if !self.subsets.iter().any(|subset| subset.mask == frame.mask) {
             self.interrupt();
             return Observation::Invalid;
-        };
-        if full.ready(params)
-            && let Some(prediction) = full.frozen().and_then(|f| f.predict(frame))
-        {
-            let distance = (sample.position - prediction).norm();
-            if distance > params.outlier_m.max(params.outlier_sigma * full.sigma()) {
-                self.outliers = self.outliers.saturating_add(1);
-                let since = *self.outlier_since.get_or_insert(sample.at_us);
-                if seconds(sample.at_us.saturating_sub(since)) >= params.outlier_reset_s {
-                    let outliers = self.outliers;
-                    let torso = self.torso;
-                    let part = self.part;
-                    let part_ids = self.part_ids.clone();
-                    let source = self.source_prior.clone();
-                    *self = Self::new();
-                    self.outliers = outliers;
-                    self.torso = torso;
-                    self.set_parts(part, part_ids, source, false);
-                    return Observation::Reset;
+        }
+        // A prior in use can make every pose an outlier, and it must not hide
+        // its own errors that way.
+        let watching = self.watches_prior(params);
+        if watching {
+            self.check_prior(frame, sample, params);
+        }
+        let mut kept = None;
+        if self.is_outlier(frame, sample, params) {
+            self.outliers = self.outliers.saturating_add(1);
+            let since = *self.outlier_since.get_or_insert(sample.at_us);
+            if !long_run(sample.at_us.saturating_sub(since), params) {
+                if watching {
+                    self.solve_priors(params);
                 }
                 return Observation::Outlier;
             }
+            if params.outlier_keep == 0.0 {
+                self.reset_outlying(params);
+                return Observation::Reset;
+            }
+            let first = !std::mem::replace(&mut self.keeping, true);
+            kept = Some(Observation::Kept { first });
+        } else {
+            self.interrupt();
         }
-        self.outlier_since = None;
         let mut accepted = false;
         let torso_slot = self.torso_slot();
         for subset in &mut self.subsets {
             if valid_mask(subset.mask, torso_slot) && subset.mask & frame.mask == subset.mask {
-                accepted |= subset.observe(frame, sample, previous, params);
+                accepted |= subset.observe(frame, sample, previous, kept.is_some(), params);
             }
         }
         if !accepted {
@@ -972,14 +1060,16 @@ impl Ridge {
             self.min[i] = self.min[i].min(frame.values[i]);
             self.max[i] = self.max[i].max(frame.values[i]);
         }
-        self.check_prior(frame, sample, params);
+        self.height.learn(sample.position.y);
+        if !watching && kept.is_none() {
+            self.check_prior(frame, sample, params);
+        }
         let mut due: Vec<_> = self
             .subsets
             .iter()
             .enumerate()
             .filter(|(_, s)| {
-                let mixed = self.prior_state == PriorState::Accepted
-                    && self.prior_models.contains_key(&s.mask);
+                let mixed = self.mixes(s.mask, params);
                 (s.samples > 0 || mixed)
                     && ((mixed && !s.mixed)
                         || s.solve_us.is_none_or(|t| {
@@ -987,71 +1077,138 @@ impl Ridge {
                         }))
             })
             .map(|(i, s)| {
-                let mixed_due = self.prior_state == PriorState::Accepted
-                    && !s.mixed
-                    && self.prior_models.contains_key(&s.mask);
+                let mixed_due = !s.mixed && self.mixes(s.mask, params);
                 (!mixed_due, s.solve_us, i)
             })
             .collect();
         due.sort_unstable();
         for (_, _, i) in due.into_iter().take(2) {
-            self.last_solves += 1;
-            let prior = (self.prior_state == PriorState::Accepted)
-                .then(|| self.prior_models.get(&self.subsets[i].mask))
-                .flatten();
-            if self.subsets[i].solve(sample.at_us, params, prior) {
-                self.solves = self.solves.saturating_add(1);
-            }
+            self.solve_subset(i, sample.at_us, params);
         }
         // Checking a prior cannot move ordinary refits: rejected priors must
         // produce exactly the same outgoing values as an absent prior.
-        if self.prior_state == PriorState::Checking {
-            for prior in self.prior_models.values_mut().filter(|p| !p.attempted) {
-                if self.last_solves == 2 {
-                    break;
-                }
-                self.last_solves += 1;
-                if prior.solve(params) {
-                    self.solves = self.solves.saturating_add(1);
+        self.solve_priors(params);
+        kept.unwrap_or(Observation::Accepted)
+    }
+    /// Judged by the subset of every available reference, before learning.
+    fn is_outlier(&self, frame: &Frame, sample: &TrackerSample, params: &Params) -> bool {
+        self.subsets
+            .iter()
+            .find(|subset| subset.mask == frame.mask && subset.ready(params))
+            .and_then(|full| Some((full, full.frozen()?.predict(frame)?)))
+            .is_some_and(|(full, prediction)| {
+                (sample.position - prediction).norm()
+                    > params.outlier_m.max(params.outlier_sigma * full.sigma())
+            })
+    }
+    /// Start again after a long run of outliers.
+    fn reset_outlying(&mut self, params: &Params) {
+        let old = std::mem::take(self);
+        self.outliers = old.outliers;
+        self.torso = old.torso;
+        self.set_parts(old.part, old.part_ids, old.source_prior, false);
+        // The judgement of a prior in use does not depend on the models which
+        // were just discarded, so a wrong one cannot come back with them.
+        if params.prior_early == 1.0 && old.prior_state != PriorState::Accepted {
+            self.prior_state = old.prior_state;
+            self.prior_samples = old.prior_samples;
+            self.prior_errors = old.prior_errors;
+            self.prior_median = old.prior_median;
+            self.prior_result = old.prior_result;
+        }
+    }
+    fn solve_subset(&mut self, index: usize, at_us: u64, params: &Params) {
+        self.last_solves += 1;
+        let mask = self.subsets[index].mask;
+        let mixes = self.mixes(mask, params);
+        let prior = self.prior_models.get(&mask).filter(|_| mixes);
+        if self.subsets[index].solve(at_us, params, prior) {
+            self.solves = self.solves.saturating_add(1);
+        } else if params.prior_early == 1.0
+            && mixes
+            && let Some(prior) = self.prior_models.get_mut(&mask)
+        {
+            prior.failed = true;
+        }
+    }
+    /// Solve the priors alone with what remains of this call's two solutions.
+    fn solve_priors(&mut self, params: &Params) {
+        if self.prior_state != PriorState::Checking {
+            return;
+        }
+        for (&mask, prior) in &mut self.prior_models {
+            if prior.attempted {
+                continue;
+            }
+            if self.last_solves == 2 {
+                break;
+            }
+            self.last_solves += 1;
+            if prior.solve(params) {
+                self.solves = self.solves.saturating_add(1);
+            } else if params.prior_early == 1.0 {
+                prior.failed = true;
+                for subset in self.subsets.iter_mut().filter(|s| s.mask == mask) {
+                    subset.discard_mixed();
                 }
             }
         }
-        Observation::Accepted
+    }
+    /// At the start of a loss, refresh one of the subsets it can use with the
+    /// samples since its last solution. Nothing is learned during the loss, so
+    /// each subset is solved at most once.
+    pub(super) fn solve_for_loss(&mut self, mask: u8, turn: bool, at_us: u64, params: &Params) {
+        self.last_solves = 0;
+        let stale = self
+            .usable(mask, turn, params)
+            .into_iter()
+            .find(|&i| self.subsets[i].solve_us < self.subsets[i].fit_us);
+        if let Some(index) = stale {
+            self.solve_subset(index, at_us, params);
+        }
+    }
+    pub(super) fn lowest_height(&self) -> Option<f64> {
+        self.height.lowest()
     }
     pub(super) fn interrupt(&mut self) {
         self.outlier_since = None;
+        self.keeping = false;
     }
-    /// The subsets that can predict from this frame, from the best to the worst.
-    fn usable(&self, frame: &Frame, turn: bool, params: &Params) -> Vec<&Subset> {
-        let mut candidates: Vec<_> = self
-            .subsets
-            .iter()
-            .filter(|s| {
-                s.mask & frame.mask == s.mask
+    /// The subsets which an estimate can use with these references, best first.
+    fn usable(&self, mask: u8, turn: bool, params: &Params) -> Vec<usize> {
+        let mut usable: Vec<_> = (0..self.subsets.len())
+            .filter(|&i| {
+                let s = &self.subsets[i];
+                s.mask & mask == s.mask
                     && s.ready(params)
                     && (turn
                         || (s.model_error[1].count >= params.ready_pairs
                             && s.score().is_some_and(|score| score <= params.use_max_m)))
             })
             .collect();
-        candidates.sort_by(|a, b| preferred(a, b));
-        candidates
+        usable.sort_by(|&a, &b| preferred(&self.subsets[a], &self.subsets[b]));
+        usable
     }
     pub(super) fn usable_masks(&self, frame: &Frame, turn: bool, params: &Params) -> Vec<u8> {
-        self.usable(frame, turn, params)
+        self.usable(frame.mask, turn, params)
             .into_iter()
-            .map(|subset| subset.mask)
+            .map(|i| self.subsets[i].mask)
             .collect()
     }
+    /// The best usable subset, whether or not the pose is within its range.
+    pub(super) fn best(&self, frame: &Frame, turn: bool, params: &Params) -> Option<Frozen> {
+        let best = *self.usable(frame.mask, turn, params).first()?;
+        self.subsets[best].frozen()
+    }
+    /// Whether some references would allow an estimate.
+    pub(super) fn any_usable(&self, turn: bool, params: &Params) -> bool {
+        !self.usable(u8::MAX, turn, params).is_empty()
+    }
     pub(super) fn candidate(&self, frame: &Frame, turn: bool, params: &Params) -> Candidate {
-        let Some(mut frozen) = self
-            .usable(frame, turn, params)
-            .first()
-            .and_then(|s| s.frozen())
-        else {
+        let Some(mut frozen) = self.best(frame, turn, params) else {
             return Candidate::Unavailable;
         };
-        frozen.range = Some(Arc::new(self.range(frozen.mask)));
+        frozen.range = Some(Arc::new(self.range(frozen.mask, params)));
         if self.in_range(frame, frozen.mask, params) {
             Candidate::Available(frozen)
         } else {
@@ -1090,9 +1247,10 @@ impl Ridge {
     /// already hold its products with every other input, and it can be a target.
     pub(super) fn others_model(&self, mask: u8, params: &Params) -> Option<OthersModel> {
         let subset = self.subsets.iter().find(|subset| subset.mask == mask)?;
-        let prior = (self.prior_state == PriorState::Accepted)
-            .then(|| self.prior_models.get(&mask))
-            .flatten();
+        let prior = self
+            .prior_models
+            .get(&mask)
+            .filter(|_| self.mixes(mask, params));
         let (gram, rhs) = subset.equations(params, prior);
         let product = |i: usize, j: usize| gram[packed(i.max(j), i.min(j))];
         // Positions in the subset's sums. The own rotation keeps its features'
@@ -1118,11 +1276,11 @@ impl Ridge {
             mask,
             sigma: subset.sigma(),
             coefficients: solve(&matrix, &targets)?,
-            range: self.range(mask),
+            range: self.range(mask, params),
         })
     }
     pub(super) fn in_range(&self, frame: &Frame, mask: u8, params: &Params) -> bool {
-        let (min, max) = self.range(mask);
+        let (min, max) = self.range(mask, params);
         mask & frame.mask == mask
             && indices(mask).filter(|&i| i != 0).all(|i| {
                 frame.values[i] >= min[i] - params.ridge_range_margin

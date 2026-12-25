@@ -10,8 +10,26 @@ use super::{Offset, Params, Reference, TrackerSample};
 pub(super) enum Observation {
     Accepted,
     Outlier,
+    /// An outlier learned with `outlier_keep`, after `outlier_reset_s` of
+    /// them. `first` marks the pose at which the model would be discarded.
+    Kept {
+        first: bool,
+    },
     Reset,
     Invalid,
+}
+
+impl Observation {
+    /// The model now contains the pose.
+    pub(super) fn learned(self) -> bool {
+        matches!(self, Self::Accepted | Self::Kept { .. })
+    }
+
+    /// Outliers have just lasted `outlier_reset_s`, whether or not the model
+    /// survives that.
+    pub(super) fn reached_long_run(self) -> bool {
+        matches!(self, Self::Reset | Self::Kept { first: true })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -84,6 +102,8 @@ pub(super) struct Pair {
     last_fit_us: Option<u64>,
     last_solve_us: Option<u64>,
     outlier_since_us: Option<u64>,
+    /// The current run of outliers is being learned.
+    keeping: bool,
     residual: Mean,
     model_error: [Mean; 2],
     hold_error: [Mean; 2],
@@ -111,6 +131,7 @@ impl Pair {
             last_fit_us: None,
             last_solve_us: None,
             outlier_since_us: None,
+            keeping: false,
             residual: Mean::default(),
             model_error: [Mean::default(); 2],
             hold_error: [Mean::default(); 2],
@@ -127,6 +148,7 @@ impl Pair {
     /// not erase an otherwise useful model (temporary occlusion is expected).
     pub(super) fn interrupt(&mut self) {
         self.outlier_since_us = None;
+        self.keeping = false;
     }
 
     pub(super) fn samples(&self) -> u64 {
@@ -199,19 +221,25 @@ impl Pair {
             return Observation::Invalid;
         }
         let sigma = self.sigma();
+        let mut kept = None;
         if self.ready(params) && square.sqrt() > params.outlier_m.max(params.outlier_sigma * sigma)
         {
             self.outliers = self.outliers.saturating_add(1);
             let since = *self.outlier_since_us.get_or_insert(sample.at_us);
-            if seconds(sample.at_us.saturating_sub(since)) >= params.outlier_reset_s {
+            if !long_run(sample.at_us.saturating_sub(since), params) {
+                return Observation::Outlier;
+            }
+            if params.outlier_keep == 0.0 {
                 let outliers = self.outliers;
                 self.clear();
                 self.outliers = outliers;
                 return Observation::Reset;
             }
-            return Observation::Outlier;
+            let first = !std::mem::replace(&mut self.keeping, true);
+            kept = Some(Observation::Kept { first });
+        } else {
+            self.interrupt();
         }
-        self.outlier_since_us = None;
 
         // Compute bounded, finite candidate sums before changing the model.
         let rows = design(reference, sample.rotation);
@@ -244,7 +272,10 @@ impl Pair {
             return Observation::Invalid;
         }
 
-        if let Some(position) = previous_position.filter(|position| finite(*position)) {
+        // A kept outlier trains the model, but says nothing about its quality.
+        if kept.is_none()
+            && let Some(position) = previous_position.filter(|position| finite(*position))
+        {
             self.starts.push_back(Start {
                 at_us: sample.at_us,
                 position,
@@ -260,7 +291,8 @@ impl Pair {
         {
             self.starts.pop_front();
         }
-        for (index, horizon_s) in params.horizon_s.into_iter().enumerate() {
+        let horizons = params.horizon_s.into_iter().enumerate();
+        for (index, horizon_s) in horizons.filter(|_| kept.is_none()) {
             let Some(target_us) = sample.at_us.checked_sub(micros(horizon_s)) else {
                 continue;
             };
@@ -302,7 +334,9 @@ impl Pair {
         self.weight = weight;
         self.samples = self.samples.saturating_add(1);
         self.last_fit_us = Some(sample.at_us);
-        self.residual.add(square, sample.at_us, params.score_tau_s);
+        if kept.is_none() {
+            self.residual.add(square, sample.at_us, params.score_tau_s);
+        }
         if self
             .last_solve_us
             .is_none_or(|last| sample.at_us.saturating_sub(last) >= 1_000_000)
@@ -316,7 +350,18 @@ impl Pair {
             }
             self.last_solve_us = Some(sample.at_us);
         }
-        Observation::Accepted
+        kept.unwrap_or(Observation::Accepted)
+    }
+}
+
+/// Whether outliers have continued long enough to discard the model, or to
+/// learn them with `outlier_keep`.
+pub(super) fn long_run(elapsed_us: u64, params: &Params) -> bool {
+    let elapsed_s = seconds(elapsed_us);
+    if params.outlier_keep == 1.0 {
+        elapsed_s > params.outlier_reset_s
+    } else {
+        elapsed_s >= params.outlier_reset_s
     }
 }
 
