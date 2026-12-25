@@ -140,6 +140,7 @@ fn leverage_adds_a_mixed_record_and_needs_a_ready_model() {
             max: vec![0.0; d],
             coefficients: None,
             attempted: true,
+            failed: false,
         },
     );
     // It counts only from the moment when it is mixed into the solution.

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
 use openut_space::estimate::{
-    EstimateOutput, Estimator, EventKind, Phase, PriorSnapshot, Reason, Reference, ReferenceId,
-    TrackerSample,
+    EstimateOutput, Estimator, EventKind, LearningRuleStatistics, Phase, PriorSnapshot, Reason,
+    Reference, ReferenceId, TrackerSample,
 };
 use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 
@@ -993,6 +993,8 @@ struct ActualTracker {
     tracking: Tracking,
     runaway: Runaway,
     learning_guard: LearningGuard,
+    /// `None` while every learning rule is off, which leaves the output as is.
+    learning_rules: Option<LearningRuleStatistics>,
     pending_detections: VecDeque<(u64, f64)>,
     detection_offsets: Vec<f64>,
     last_valid: Option<(Vec3, Vec3)>,
@@ -1245,6 +1247,7 @@ impl ActualTracker {
             tracking: self.tracking.clone(),
             runaway: self.runaway.clone(),
             learning_guard: self.learning_guard,
+            learning_rules: self.learning_rules.map(Into::into),
             ..Tracker::default()
         }
     }
@@ -1308,6 +1311,7 @@ fn actual_replay(
             continue;
         };
         let before = estimator.learning_guard_statistics(value.sample.dev);
+        let rules_before = estimator.learning_rule_statistics(value.sample.dev);
         let teach = variant.is_none_or(|v| options.long_settings.teaches(v, context.hmd(pose.t)));
         let output = estimator.step_if(value.sample, &context.refs(), teach);
         if let Some(parts) = &mut parts {
@@ -1329,6 +1333,15 @@ fn actual_replay(
             .or_default()
             .learning_guard
             .add(&guarded);
+        if estimator.params().uses_learning_rules() {
+            let rules = estimator
+                .learning_rule_statistics(value.sample.dev)
+                .since(rules_before);
+            add_rules(
+                &mut trackers.entry(key).or_default().learning_rules,
+                Some(rules),
+            );
+        }
         context.remember(key, value.sample, &output);
     }
     for tracker in trackers.values_mut() {
@@ -1354,8 +1367,15 @@ pub(super) fn record_prior(
     actual_replay(path, &options, Some(&variant), None).map(|replay| replay.snapshot)
 }
 
+fn add_rules(target: &mut Option<LearningRuleStatistics>, source: Option<LearningRuleStatistics>) {
+    if let Some(source) = source {
+        *target = Some(target.unwrap_or_default().plus(source));
+    }
+}
+
 fn merge_actual(target: &mut ActualTracker, source: ActualTracker) {
     target.learning_guard.add(&source.learning_guard);
+    add_rules(&mut target.learning_rules, source.learning_rules);
     for (group, losses) in source.losses {
         target.losses.entry(group).or_default().extend(losses);
     }

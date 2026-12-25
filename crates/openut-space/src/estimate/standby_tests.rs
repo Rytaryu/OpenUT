@@ -75,9 +75,13 @@ fn step(estimator: &mut Estimator, dev: u32, at_us: u64, status: i8) -> Estimate
 }
 
 fn learned(method: Method) -> (Estimator, EstimateOutput) {
+    learned_with(method, Params::default())
+}
+
+fn learned_with(method: Method, params: Params) -> (Estimator, EstimateOutput) {
     let params = Params {
         ridge_ready_samples: 300,
-        ..Params::default()
+        ..params
     };
     let mut estimator = Estimator::new(params).unwrap();
     estimator.set_method(method);
@@ -289,6 +293,153 @@ fn a_lost_reference_leaves_the_smaller_subset_and_a_reconnected_one_stays_unused
     // A reconnected tracker may be worn elsewhere, so its relation is gone.
     estimator.forget_reference(ReferenceId::Tracker(OTHER), standby.at_us);
     assert_eq!(go(&mut standby, &mut estimator, None), 1);
+}
+
+/// The references of a body which stays as it was at standby.
+fn still(at_us: u64) -> Vec<Reference> {
+    let mut references = references(ASLEEP);
+    for reference in &mut references {
+        reference.at_us = at_us;
+    }
+    references
+}
+
+/// Every visible tracker of a scene, then the standby. `OTHER` may be lost.
+fn step_scene(
+    standby: &mut Standby,
+    estimator: &mut Estimator,
+    at_us: u64,
+    scene: &[Reference],
+) -> StandbyPose {
+    for dev in [TORSO, OTHER] {
+        let own = scene
+            .iter()
+            .find(|r| r.id == ReferenceId::Tracker(dev))
+            .unwrap();
+        let sample = TrackerSample {
+            dev,
+            at_us,
+            status: if own.valid { 2 } else { 4 },
+            position: own.position,
+            rotation: own.rotation,
+            velocity: Vec3::ZERO,
+            state: u8::from(!own.valid),
+        };
+        estimator.step(sample, scene);
+    }
+    standby.step(estimator, scene, at_us)
+}
+
+/// `resume_guard` and `torso_far` leave a tracker out here as in a loss.
+#[test]
+fn references_left_out_by_the_learning_rules_do_not_move_the_tracker() {
+    // How many trackers the model in use reads, and whether it reads the torso.
+    let used = |standby: &Standby| {
+        let mask = standby.connection.unwrap().mask;
+        ((mask & !HIP_MASK).count_ones(), mask & HIP_MASK != 0)
+    };
+    for rule in [0.0, 1.0] {
+        let params = Params {
+            // Only the rules may decide which references are used.
+            ridge_range_margin: 10.0,
+            resume_guard: rule,
+            ..Params::default()
+        };
+        let (mut estimator, last) = learned_with(Method::Ridge, params);
+        let mut standby = standby(StandbyMethod::Ridge, &last);
+        let mut at_us = ASLEEP;
+        // The other foot is lost for two seconds and returns 0.3 m away.
+        for (steps, valid, shift) in [(30, true, 0.0), (20, false, 0.0), (30, true, 0.3)] {
+            for _ in 0..steps {
+                at_us += STEP;
+                let mut scene = still(at_us);
+                let other = scene.last_mut().unwrap();
+                other.valid = valid;
+                other.position.x += shift;
+                assert!(!step_scene(&mut standby, &mut estimator, at_us, &scene).held);
+            }
+            let expected = if valid && (shift == 0.0 || rule == 0.0) {
+                2
+            } else {
+                1
+            };
+            assert_eq!(used(&standby), (expected, true), "{rule} {valid} {shift}");
+        }
+        assert_eq!(
+            estimator.learning_rule_totals().wrong_resumes,
+            u64::from(rule == 1.0)
+        );
+    }
+    for rule in [0.0, 1.0] {
+        let params = Params {
+            ridge_range_margin: 10.0,
+            torso_far: rule,
+            ..Params::default()
+        };
+        let (mut estimator, last) = learned_with(Method::Ridge, params);
+        let mut standby = standby(StandbyMethod::Ridge, &last);
+        let mut at_us = ASLEEP;
+        // The HMD is put down 0.6 m further away.
+        for (shift, expected) in [
+            (0.0, (2, true)),
+            (0.6, if rule == 1.0 { (1, false) } else { (2, true) }),
+        ] {
+            for _ in 0..10 {
+                at_us += STEP;
+                let mut scene = still(at_us);
+                scene[0].position.z += shift;
+                assert!(!step_scene(&mut standby, &mut estimator, at_us, &scene).held);
+            }
+            assert_eq!(used(&standby), expected, "{rule} {shift}");
+        }
+    }
+}
+
+/// `floor_self` limits the height by the foot's own learned poses.
+#[test]
+fn the_floor_from_learned_poses_also_limits_the_height_after_standby() {
+    let lowest = (0..LOST)
+        .step_by(STEP as usize)
+        .map(|at_us| poses(at_us)[FOOT as usize].0.y)
+        .fold(f64::INFINITY, f64::min);
+    for rule in [0.0, 1.0] {
+        let params = Params {
+            floor_self: rule,
+            ..Params::default()
+        };
+        let (mut estimator, last) = learned_with(Method::Ridge, params);
+        // It was given far too low, and a controller lies even lower.
+        let start = last.position - Vec3::new(0.0, 0.5, 0.0);
+        let mut standby = Standby::new(
+            FOOT,
+            StandbyMethod::Ridge,
+            false,
+            ASLEEP,
+            start,
+            last.rotation,
+        );
+        let mut at_us = ASLEEP;
+        let mut height = start.y;
+        for _ in 0..3 {
+            at_us += STEP;
+            let mut scene = still(at_us);
+            scene.push(Reference {
+                id: ReferenceId::Left,
+                position: start - Vec3::new(0.0, 0.5, 0.0),
+                ..scene[0]
+            });
+            let pose = step_scene(&mut standby, &mut estimator, at_us, &scene);
+            assert!(!pose.held);
+            height = pose.position.y;
+        }
+        let limit = lowest - Params::default().floor_margin_m;
+        assert!(start.y < limit - 0.2);
+        if rule == 1.0 {
+            assert!(height >= limit - 1e-9, "{height} {limit}");
+        } else {
+            assert!(height < limit - 0.05, "{height} {limit}");
+        }
+    }
 }
 
 #[test]

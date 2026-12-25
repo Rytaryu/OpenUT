@@ -59,6 +59,19 @@ pub struct Params {
     pub ref_guard_jump_m: f64,
     pub ref_guard_s: f64,
     pub learn_guard: f64,
+    /// 1 keeps the models through a long run of outliers and learns the poses
+    /// after `outlier_reset_s`. 0 discards the models at that time.
+    pub outlier_keep: f64,
+    /// 1 solves the usable subsets again at the start of a loss.
+    pub loss_solve: f64,
+    /// 1 leaves out the time which the HMD spends away from the torso.
+    pub torso_far: f64,
+    pub torso_far_m: f64,
+    /// 1 takes the floor from the learned poses of the trackers themselves.
+    pub floor_self: f64,
+    /// 1 leaves out a tracker which seems to resume at a wrong position.
+    pub resume_guard: f64,
+    pub resume_jump_m: f64,
     /// 0 discards the learning in every state 3, as before.
     pub role_restart_s: f64,
     pub part_torso_gap_m: f64,
@@ -74,6 +87,10 @@ pub struct Params {
     pub prior_weight: f64,
     pub prior_check_samples: u64,
     pub prior_check_m: f64,
+    /// 1 uses a prior before it is checked, and removes it if it does not fit.
+    pub prior_early: f64,
+    pub prior_watch_samples: u64,
+    pub prior_watch_m: f64,
     pub prior_min_samples: u64,
     pub prior_save_s: f64,
     pub prior_max_age_days: f64,
@@ -137,6 +154,13 @@ impl Default for Params {
             ref_guard_jump_m: 0.2,
             ref_guard_s: 5.0,
             learn_guard: 1.0,
+            outlier_keep: 0.0,
+            loss_solve: 0.0,
+            torso_far: 0.0,
+            torso_far_m: 0.15,
+            floor_self: 0.0,
+            resume_guard: 0.0,
+            resume_jump_m: 0.2,
             role_restart_s: 20.0,
             part_torso_gap_m: 0.25,
             part_torso_below_m: 0.10,
@@ -151,6 +175,9 @@ impl Default for Params {
             prior_weight: 600.0,
             prior_check_samples: 100,
             prior_check_m: 0.10,
+            prior_early: 0.0,
+            prior_watch_samples: 300,
+            prior_watch_m: 0.20,
             prior_min_samples: 18_000,
             prior_save_s: 600.0,
             prior_max_age_days: 30.0,
@@ -168,6 +195,19 @@ impl fmt::Display for ParameterError {
 impl std::error::Error for ParameterError {}
 
 impl Params {
+    /// Whether any learning rule of unlearned-posture §3 is on.
+    pub fn uses_learning_rules(&self) -> bool {
+        [
+            self.outlier_keep,
+            self.loss_solve,
+            self.prior_early,
+            self.torso_far,
+            self.floor_self,
+            self.resume_guard,
+        ]
+        .contains(&1.0)
+    }
+
     pub fn validate(&self) -> Result<(), ParameterError> {
         let positive = [
             self.sample_hz,
@@ -192,6 +232,7 @@ impl Params {
             self.ref_guard_s,
             self.prior_weight,
             self.prior_check_m,
+            self.prior_watch_m,
             self.prior_save_s,
             self.prior_max_age_days,
         ];
@@ -237,6 +278,12 @@ impl Params {
                 self.turn_select,
                 self.resume_fix,
                 self.learn_guard,
+                self.outlier_keep,
+                self.loss_solve,
+                self.prior_early,
+                self.torso_far,
+                self.floor_self,
+                self.resume_guard,
                 self.guard_start,
                 self.runaway_return,
                 self.ridge_refs,
@@ -248,7 +295,10 @@ impl Params {
             || ![0.0, 1.0, 2.0].contains(&self.turn_ood)
             || ![1.0, 2.0, 3.0].contains(&self.runaway_rule)
             || self.part_votes == 0
+            || !(0.0..=1.0).contains(&self.torso_far_m)
+            || !(0.0..=2.0).contains(&self.resume_jump_m)
             || self.prior_check_samples == 0
+            || self.prior_watch_samples == 0
             || self.prior_min_samples == 0
             || self.part_window == 0
             || !self.part_agree.is_finite()
@@ -297,6 +347,7 @@ impl Params {
                 | "ridge_ready_samples"
                 | "part_votes"
                 | "prior_check_samples"
+                | "prior_watch_samples"
                 | "prior_min_samples"
         ) {
             let v = value.parse().map_err(|_| error())?;
@@ -305,6 +356,7 @@ impl Params {
                 "ready_pairs" => next.ready_pairs = v,
                 "ridge_ready_samples" => next.ridge_ready_samples = v,
                 "prior_check_samples" => next.prior_check_samples = v,
+                "prior_watch_samples" => next.prior_watch_samples = v,
                 "prior_min_samples" => next.prior_min_samples = v,
                 _ => next.part_votes = v,
             }
@@ -366,6 +418,13 @@ impl Params {
                 "ref_guard_jump_m" => next.ref_guard_jump_m = v,
                 "ref_guard_s" => next.ref_guard_s = v,
                 "learn_guard" => next.learn_guard = v,
+                "outlier_keep" => next.outlier_keep = v,
+                "loss_solve" => next.loss_solve = v,
+                "torso_far" => next.torso_far = v,
+                "torso_far_m" => next.torso_far_m = v,
+                "floor_self" => next.floor_self = v,
+                "resume_guard" => next.resume_guard = v,
+                "resume_jump_m" => next.resume_jump_m = v,
                 "role_restart_s" => next.role_restart_s = v,
                 "part_torso_gap_m" => next.part_torso_gap_m = v,
                 "part_torso_below_m" => next.part_torso_below_m = v,
@@ -377,6 +436,8 @@ impl Params {
                 "prior" => next.prior = v,
                 "prior_weight" => next.prior_weight = v,
                 "prior_check_m" => next.prior_check_m = v,
+                "prior_early" => next.prior_early = v,
+                "prior_watch_m" => next.prior_watch_m = v,
                 "prior_save_s" => next.prior_save_s = v,
                 "prior_max_age_days" => next.prior_max_age_days = v,
                 _ => return Err(error()),
@@ -518,6 +579,88 @@ mod tests {
                 assert!(direct.validate().is_err(), "{name}={invalid}");
             }
         }
+    }
+
+    #[test]
+    fn learning_rules_default_to_the_earlier_behaviour_and_reject_other_values() {
+        let defaults = Params::default();
+        let switches = |p: &Params| {
+            [
+                p.outlier_keep,
+                p.loss_solve,
+                p.prior_early,
+                p.torso_far,
+                p.floor_self,
+                p.resume_guard,
+            ]
+        };
+        assert_eq!(switches(&defaults), [0.0; 6]);
+        assert_eq!(
+            (
+                defaults.prior_watch_samples,
+                defaults.prior_watch_m,
+                defaults.torso_far_m,
+                defaults.resume_jump_m
+            ),
+            (300, 0.20, 0.15, 0.20)
+        );
+        let mut p = defaults.clone();
+        for name in [
+            "outlier_keep",
+            "loss_solve",
+            "prior_early",
+            "torso_far",
+            "floor_self",
+            "resume_guard",
+        ] {
+            for value in ["0", "1"] {
+                p.set(name, value).unwrap();
+            }
+            for value in ["2", "0.5", "-1", "NaN", "inf", "on"] {
+                let before = p.clone();
+                assert!(p.set(name, value).is_err(), "{name}={value}");
+                assert_eq!(p, before);
+            }
+        }
+        assert_eq!(switches(&p), [1.0; 6]);
+        assert!(!defaults.uses_learning_rules());
+        for name in ["outlier_keep", "resume_guard"] {
+            let mut p = defaults.clone();
+            p.set(name, "1").unwrap();
+            assert!(p.uses_learning_rules());
+        }
+        for (name, accepted, rejected) in [
+            (
+                "prior_watch_samples",
+                ["1", "300"],
+                ["0", "-1", "0.5", "NaN"],
+            ),
+            (
+                "prior_watch_m",
+                ["0.001", "0.35"],
+                ["0", "-0.1", "NaN", "inf"],
+            ),
+            ("torso_far_m", ["0", "1"], ["-0.01", "1.01", "NaN", "inf"]),
+            ("resume_jump_m", ["0", "2"], ["-0.01", "2.01", "NaN", "inf"]),
+        ] {
+            for value in accepted {
+                p.set(name, value).unwrap();
+            }
+            for value in rejected {
+                let before = p.clone();
+                assert!(p.set(name, value).is_err(), "{name}={value}");
+                assert_eq!(p, before);
+            }
+        }
+        assert_eq!(
+            (
+                p.prior_watch_samples,
+                p.prior_watch_m,
+                p.torso_far_m,
+                p.resume_jump_m
+            ),
+            (300, 0.35, 1.0, 2.0)
+        );
     }
 
     #[test]

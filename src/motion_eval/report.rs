@@ -137,9 +137,32 @@ impl LearningGuard {
     }
 }
 
+/// How often the learning rules of unlearned-posture §3 applied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct LearningRules {
+    pub long_outliers: u64,
+    pub removed_priors: u64,
+    pub torso_far_s: f64,
+    pub wrong_resumes: u64,
+}
+
+impl From<openut_space::estimate::LearningRuleStatistics> for LearningRules {
+    fn from(counts: openut_space::estimate::LearningRuleStatistics) -> Self {
+        Self {
+            long_outliers: counts.long_outliers,
+            removed_priors: counts.removed_priors,
+            torso_far_s: counts.torso_far_us as f64 / 1_000_000.0,
+            wrong_resumes: counts.wrong_resumes,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Tracker {
     pub learning_guard: LearningGuard,
+    /// Only when at least one of these rules is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub learning_rules: Option<LearningRules>,
     pub artificial: BTreeMap<String, Horizon>,
     pub real_losses: BTreeMap<String, RealLoss>,
     pub tracking: Tracking,
@@ -240,6 +263,13 @@ pub fn write_text(report: &Report, out: &mut impl Write) -> io::Result<()> {
     {
         writeln!(out, "\n{name}")?;
         learning_guard_text(out, &tracker.learning_guard)?;
+        if let Some(rules) = &tracker.learning_rules {
+            writeln!(
+                out,
+                "学習の決まり: 外れの継続={} 回 使い始めてから外した過去の記録={} 件 HMDが胴から離れていた時間={:.1} 秒 誤った位置への復帰の疑い={} 回",
+                rules.long_outliers, rules.removed_priors, rules.torso_far_s, rules.wrong_resumes
+            )?;
+        }
         let mut horizons: Vec<_> = tracker.artificial.values().collect();
         horizons.sort_by(|a, b| a.length_s.total_cmp(&b.length_s));
         for h in horizons {

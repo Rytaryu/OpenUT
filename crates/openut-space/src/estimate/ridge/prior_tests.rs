@@ -162,3 +162,184 @@ fn reassignment_clears_all_saved_sums_and_only_discards_mixed_coefficients() {
     assert_eq!(ridge.subsets[1].sigma(), discarded.sigma());
     assert_eq!(ridge.subsets[1].score(), discarded.score());
 }
+
+fn early() -> Params {
+    Params {
+        prior_early: 1.0,
+        ..Params::default()
+    }
+}
+
+#[test]
+fn an_early_prior_is_judged_by_the_median_of_three_hundred_errors() {
+    let params = early();
+    let above = f64::from_bits(0.20_f64.to_bits() + 1);
+    // The error of one half decides, whatever the other half is.
+    for (errors, accepted, median) in [
+        ([0.20, 0.20], true, 0.20),
+        ([above, above], false, above),
+        ([0.125, 0.25], true, 0.1875),
+        ([0.0, 0.5], false, 0.25),
+    ] {
+        let mut ridge = Ridge::new();
+        ridge.prior_state = PriorState::Checking;
+        ridge.subsets[1].mixed = true;
+        ridge.subsets[1].coefficients = Some(Arc::new(vec![[0.0; 3]; dimension(1)]));
+        for sample in 0..300 {
+            assert_eq!(ridge.prior_state, PriorState::Checking);
+            assert_eq!(ridge.prior_status().error_m, None);
+            assert_eq!(ridge.prior_samples, sample);
+            ridge.watch_prior_error(errors[sample as usize % 2], &params);
+        }
+        let state = if accepted {
+            PriorState::Accepted
+        } else {
+            PriorState::Rejected
+        };
+        assert_eq!(ridge.prior_state, state);
+        assert_eq!(ridge.prior_status().error_m, Some(median));
+        assert_eq!(ridge.take_prior_result(), Some((accepted, median)));
+        assert_eq!(ridge.subsets[1].mixed, accepted);
+        assert_eq!(ridge.subsets[1].coefficients.is_some(), accepted);
+    }
+    // An outlying minority does not remove a good prior.
+    let mut ridge = Ridge::new();
+    ridge.prior_state = PriorState::Checking;
+    for sample in 0..300 {
+        ridge.watch_prior_error(if sample < 149 { 5.0 } else { 0.05 }, &params);
+    }
+    assert_eq!(ridge.prior_state, PriorState::Accepted);
+}
+
+/// One tracker which moves with the HMD, and its record of an earlier session
+/// where it was worn `metres` away.
+fn rigid(at_us: u64) -> (TrackerSample, BTreeMap<ReferenceId, Reference>) {
+    let t = at_us as f64 / 1e6;
+    let hmd = Reference {
+        id: ReferenceId::Hmd,
+        at_us,
+        position: Vec3::new((t * 0.2).sin(), 1.5 + 0.1 * (t * 0.7).sin(), 0.0),
+        rotation: Quat::yaw(0.5 * (t * 0.3).sin()),
+        valid: true,
+        worn: Some(true),
+    };
+    let sample = TrackerSample {
+        dev: 1,
+        at_us,
+        status: 2,
+        position: hmd.position + hmd.rotation.rotate(Vec3::new(0.1, -0.8, 0.0)),
+        rotation: hmd.rotation,
+        velocity: Vec3::ZERO,
+        state: 0,
+    };
+    (sample, BTreeMap::from([(hmd.id, hmd)]))
+}
+
+fn record(metres: f64) -> PartPrior {
+    let params = Params {
+        prior_min_samples: 600,
+        ..Params::default()
+    };
+    let mut ridge = Ridge::new();
+    ridge.set_parts(Some(Part::Torso), BTreeMap::new(), None, false);
+    for tick in 0..900 {
+        let (mut sample, refs) = rigid(tick * 100_000);
+        sample.position = sample.position
+            + refs[&ReferenceId::Hmd]
+                .rotation
+                .rotate(Vec3::new(metres, 0.0, 0.0));
+        let frame = ridge.frame(&sample, &refs, &params).unwrap();
+        ridge.observe(&frame, &sample, None, &params);
+    }
+    ridge.prior_snapshot(&params).unwrap()
+}
+
+fn with_record(source: Option<PartPrior>) -> Ridge {
+    let mut ridge = Ridge::new();
+    ridge.set_parts(Some(Part::Torso), BTreeMap::new(), source, false);
+    ridge
+}
+
+fn feed(ridge: &mut Ridge, tick: u64, params: &Params) -> Observation {
+    let (sample, refs) = rigid(1_000_000_000 + tick * 100_000);
+    let frame = ridge.frame(&sample, &refs, params).unwrap();
+    ridge.observe(&frame, &sample, None, params)
+}
+
+#[test]
+fn an_early_prior_is_used_at_once_and_removed_like_an_unusable_one() {
+    // 0.3 m is learned as usual, and 0.8 m makes every pose an outlier.
+    for (metres, keep) in [(0.05, 0.0), (0.3, 0.0), (0.8, 0.0), (0.8, 1.0)] {
+        let params = Params {
+            outlier_keep: keep,
+            ..early()
+        };
+        let mut ridge = with_record(Some(record(metres)));
+        feed(&mut ridge, 0, &params);
+        assert!(ridge.uses_prior(0) && ridge.subsets[0].ready(&params));
+        // The first pose solves the record alone, and the next ones judge it.
+        for tick in 1..300 {
+            feed(&mut ridge, tick, &params);
+            assert_eq!(ridge.prior_state, PriorState::Checking, "{metres} {tick}");
+        }
+        let mut forgotten = ridge.clone();
+        if metres == 0.05 {
+            feed(&mut ridge, 300, &params);
+            assert_eq!(ridge.prior_state, PriorState::Accepted);
+            assert!(ridge.uses_prior(0));
+            continue;
+        }
+        let mut last = 0;
+        for tick in 300..400 {
+            if ridge.prior_state == PriorState::Checking {
+                forgotten = ridge.clone();
+                feed(&mut ridge, tick, &params);
+                last = tick;
+            }
+        }
+        assert_eq!(ridge.prior_state, PriorState::Rejected);
+        assert_eq!(ridge.prior_samples, 300);
+        let median = ridge.prior_median.unwrap();
+        assert!((median - metres).abs() < 0.01, "{median}");
+        // The same as losing the parts before this pose.
+        forgotten.set_parts(Some(Part::Torso), BTreeMap::new(), None, false);
+        feed(&mut forgotten, last, &params);
+        assert_eq!(
+            format!("{:?}", ridge.subsets),
+            format!("{:?}", forgotten.subsets)
+        );
+        assert_eq!((ridge.min, ridge.max), (forgotten.min, forgotten.max));
+        assert!(!ridge.uses_prior(0));
+        // It stays away even when a run of outliers discards the models.
+        for tick in 400..1100 {
+            feed(&mut ridge, tick, &params);
+        }
+        ridge.reset_outlying(&params);
+        for tick in 1100..1800 {
+            feed(&mut ridge, tick, &params);
+            assert!(!ridge.uses_prior(0));
+            assert_eq!(ridge.prior_state, PriorState::Rejected);
+        }
+        assert!(ridge.subsets[0].ready(&params));
+    }
+}
+
+#[test]
+fn an_early_prior_which_cannot_be_solved_leaves_the_session_alone() {
+    let mut broken = record(0.05);
+    for subset in &mut broken.subsets {
+        for (i, value) in subset.gram.iter_mut().enumerate() {
+            *value = if i == 0 { -4.0 } else { 0.0 };
+        }
+    }
+    let params = early();
+    let (mut ridge, mut none) = (with_record(Some(broken)), with_record(None));
+    for tick in 0..900 {
+        feed(&mut ridge, tick, &params);
+        feed(&mut none, tick, &params);
+        assert!(!ridge.uses_prior(0));
+    }
+    assert!(ridge.subsets[0].ready(&params));
+    assert_eq!(ridge.subsets[0].samples, none.subsets[0].samples);
+    assert_eq!(ridge.prior_state, PriorState::Checking);
+}

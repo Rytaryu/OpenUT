@@ -141,6 +141,7 @@ fn an_accepted_prior_has_the_same_share_as_in_the_ordinary_fit() {
             max: saved.saved_max.clone(),
             coefficients: None,
             attempted: true,
+            failed: false,
         },
     );
     let alone = ridge.others_model(mask, &params).unwrap();
@@ -149,8 +150,19 @@ fn an_accepted_prior_has_the_same_share_as_in_the_ordinary_fit() {
         &direct(&new, until_us, mask, &params),
         mask,
     );
+    // `prior_early` mixes before the prior is judged, here as well.
+    let early = Params {
+        prior_early: 1.0,
+        ..params.clone()
+    };
+    ridge.prior_state = PriorState::Checking;
+    let unjudged = ridge.others_model(mask, &params).unwrap();
+    assert_eq!(unjudged.coefficients, alone.coefficients);
+    let watched = ridge.others_model(mask, &early).unwrap();
     ridge.prior_state = PriorState::Accepted;
     let mixed = ridge.others_model(mask, &params).unwrap();
+    assert_eq!(watched.coefficients, mixed.coefficients);
+    assert_eq!(watched.range, mixed.range);
     // Each old sample weighs 60 / 600. Give it the age that has this weight.
     let age_us = (10.0_f64.ln() * params.ridge_tau_s * 1e6).round() as u64;
     let rows: Rows = old

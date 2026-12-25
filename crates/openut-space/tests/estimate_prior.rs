@@ -174,7 +174,7 @@ fn correct_prior_is_checked_on_one_hundred_samples_and_prepares_early() {
                 assert!(event.accepted, "{event:?}");
                 let checked = e.prior_status(event.dev);
                 assert_eq!(checked.samples, 100);
-                assert!(checked.rmse_m.unwrap() <= 0.10);
+                assert!(checked.error_m.unwrap() <= 0.10);
                 assert!(decisions.insert(event.dev, event).is_none());
             }
             if status.state == PriorState::Accepted {
@@ -235,7 +235,7 @@ fn swapped_priors_are_rejected_and_match_no_prior_bits() {
                     }
                     assert!(!event.accepted, "swap {a:?}/{b:?}: {event:?}");
                     assert_eq!(wrong.prior_status(event.dev).samples, 100);
-                    rejected.insert(event.dev, event.rmse_m);
+                    rejected.insert(event.dev, event.error_m);
                 }
             }
         }
@@ -749,7 +749,7 @@ fn one_hundredth_sample_accepts_rmse_exactly_point_ten() {
         for event in e.take_prior_events() {
             assert_eq!(event.dev, leg::WAIST);
             assert_eq!(status.samples, 100);
-            assert_eq!(event.rmse_m.to_bits(), 0.10_f64.to_bits());
+            assert_eq!(event.error_m.to_bits(), 0.10_f64.to_bits());
             assert!(event.accepted);
             decision = Some(event);
         }
@@ -830,4 +830,168 @@ fn accepted_prior_extends_range_and_recognition_reset_discards_early_readiness()
             .iter()
             .all(|s| !s.ready && s.samples < 600)
     );
+}
+
+/// The record of a session in which the part was worn `offset` away from here,
+/// in the horizontal frame of the HMD.
+fn displaced(snapshot: &PriorSnapshot, part: Part, offset: [f64; 3]) -> PriorSnapshot {
+    let mut result = snapshot.clone();
+    for record in result.parts.iter_mut().filter(|p| p.part == part) {
+        for subset in &mut record.subsets {
+            for i in 0..subset.rhs.len() {
+                let mean = subset.gram[packed(i, 0)];
+                for (value, metres) in subset.rhs[i].iter_mut().zip(offset) {
+                    *value += metres * mean;
+                }
+            }
+        }
+    }
+    result.validate().unwrap();
+    result
+}
+
+fn early() -> Params {
+    Params {
+        prior_early: 1.0,
+        ..params()
+    }
+}
+
+fn mixed(e: &Estimator, dev: u32) -> usize {
+    let status = e.ridge_status(dev).unwrap();
+    status
+        .subsets
+        .iter()
+        .filter(|s| e.ridge_uses_prior(dev, s.mask))
+        .count()
+}
+
+#[test]
+fn an_early_prior_is_mixed_from_the_first_solutions_after_the_parts_are_known() {
+    let mut e = configured(early(), Some(first_night().clone()), true);
+    let mut calls = BTreeMap::new();
+    let mut accepted = BTreeMap::new();
+    for tick in 0..600 {
+        let frame = leg::body(START_US + tick * TICK_US);
+        for sample in frame.samples {
+            let known = e.parts_status().right.is_some() && e.parts_status().left.is_some();
+            let samples = |e: &Estimator| {
+                e.ridge_status(sample.dev)
+                    .map_or(0, |s| s.subsets[0].samples)
+            };
+            let before = samples(&e);
+            step(&mut e, sample, &frame.references_for(sample.dev, &[]));
+            if !known {
+                // Deciding the parts and learning can share one call.
+                assert!(mixed(&e, sample.dev) <= 2);
+            } else if samples(&e) > before {
+                // Two solutions per call, for six subsets of a foot and four of
+                // the torso.
+                let calls = calls.entry(sample.dev).or_insert(0_usize);
+                *calls += 1;
+                let all = if sample.dev == leg::WAIST { 4 } else { 6 };
+                assert!(mixed(&e, sample.dev) >= all.min(*calls * 2), "{sample:?}");
+            }
+            for event in e.take_prior_events() {
+                assert!(event.accepted && event.error_m <= 0.2, "{event:?}");
+                assert_eq!(e.prior_status(event.dev).samples, 300);
+                assert!(accepted.insert(event.dev, event).is_none());
+            }
+        }
+    }
+    assert_eq!(accepted.len(), 3);
+    assert_eq!(e.learning_rule_totals().removed_priors, 0);
+}
+
+#[test]
+fn an_early_prior_which_does_not_fit_is_removed_after_three_hundred_samples() {
+    // 0.3 m passes for a sample, while 0.8 m makes every pose an outlier.
+    for (metres, keep) in [(0.3, 0.0), (0.8, 0.0), (0.8, 1.0)] {
+        let p = Params {
+            outlier_keep: keep,
+            ..early()
+        };
+        let prior = displaced(first_night(), Part::Left, [metres, 0.0, 0.0]);
+        let mut e = configured(p, Some(prior), true);
+        let mut removed = None;
+        let mut used = false;
+        for tick in 0..1500 {
+            let frame = leg::body(START_US + tick * TICK_US);
+            for sample in frame.samples {
+                step(&mut e, sample, &frame.references_for(sample.dev, &[]));
+                for event in e.take_prior_events() {
+                    assert_eq!(event.accepted, event.dev != leg::LEFT_ANKLE, "{event:?}");
+                    if !event.accepted {
+                        assert!(removed.replace(tick).is_none());
+                        assert!((event.error_m - metres).abs() < 0.05, "{event:?}");
+                        assert_eq!(e.prior_status(event.dev).samples, 300);
+                    }
+                }
+                if sample.dev == leg::LEFT_ANKLE {
+                    let mixed = mixed(&e, sample.dev) > 0;
+                    used |= mixed;
+                    assert!(!mixed || removed.is_none(), "{metres} {tick}");
+                }
+            }
+        }
+        assert!(used);
+        let tick = removed.expect("the record does not fit");
+        assert!(tick < 600, "{tick}");
+        assert_eq!(e.prior_status(leg::LEFT_ANKLE).state, PriorState::Rejected);
+        assert_eq!(
+            e.learning_rule_statistics(leg::LEFT_ANKLE).removed_priors,
+            1
+        );
+        assert_eq!(e.learning_rule_totals().removed_priors, 1);
+        // The session's own samples are enough again.
+        let ridge = e.ridge_status(leg::LEFT_ANKLE).unwrap();
+        assert!(ridge.subsets[0].ready && ridge.subsets[0].sigma_m < 0.3);
+    }
+}
+
+#[test]
+fn an_early_prior_without_the_full_subset_is_still_judged() {
+    let mut prior = displaced(first_night(), Part::Left, [0.4, 0.0, 0.0]);
+    for record in &mut prior.parts {
+        record.subsets.retain(|s| s.references.len() < 2);
+    }
+    let mut e = configured(early(), Some(prior), true);
+    for tick in 0..600 {
+        let frame = leg::body(START_US + tick * TICK_US);
+        for sample in frame.samples {
+            step(&mut e, sample, &frame.references_for(sample.dev, &[]));
+        }
+    }
+    assert_eq!(e.prior_status(leg::LEFT_ANKLE).state, PriorState::Rejected);
+    assert_eq!(e.prior_status(leg::RIGHT_ANKLE).state, PriorState::Accepted);
+    assert_eq!(mixed(&e, leg::LEFT_ANKLE), 0);
+}
+
+#[test]
+fn an_early_prior_which_cannot_be_solved_does_not_hold_up_the_session() {
+    let mut broken = first_night().clone();
+    for subset in broken.parts.iter_mut().flat_map(|p| &mut p.subsets) {
+        subset.gram[0] = -100.0;
+    }
+    broken.validate().unwrap();
+    let mut e = configured(early(), Some(broken), true);
+    let mut none = configured(early(), None, true);
+    for tick in 0..900 {
+        let frame = leg::body(START_US + tick * TICK_US);
+        for sample in frame.samples {
+            let refs = frame.references_for(sample.dev, &[]);
+            step(&mut e, sample, &refs);
+            step(&mut none, sample, &refs);
+        }
+    }
+    for dev in [leg::WAIST, leg::LEFT_ANKLE, leg::RIGHT_ANKLE] {
+        let ready = |e: &Estimator| {
+            let status = e.ridge_status(dev).unwrap();
+            let ready: Vec<_> = status.subsets.iter().map(|s| s.ready).collect();
+            ready
+        };
+        assert_eq!(mixed(&e, dev), 0);
+        assert!(ready(&none).contains(&true));
+        assert_eq!(ready(&e), ready(&none));
+    }
 }

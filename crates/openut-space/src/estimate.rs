@@ -4,6 +4,7 @@
 //! same sample. `step` combines both calls for offline, deterministic replay.
 
 mod engine;
+mod learning;
 mod model;
 mod params;
 mod parts;
@@ -16,6 +17,7 @@ pub use engine::{
     Diagnostics, Estimator, LearningGuardStatistics, PairStatus, ScoreObservation, Standby,
     StandbyMethod, StandbyPose, Statistics,
 };
+pub use learning::{LearningRuleStatistics, WrongResume};
 pub use params::{ParameterError, Params};
 pub use parts::{PartEvent, PartEventKind, PartStatus};
 pub use prior::{
@@ -149,7 +151,8 @@ pub struct Event {
 }
 
 /// A state 3 which kept the learning because OpenUT had just made this tracker
-/// the host or repeated its start commands. Kept apart from the events: only the app log uses it.
+/// the host or repeated its start commands. Kept apart from the events: only the
+/// app log uses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoleRestart {
     pub at_us: u64,
