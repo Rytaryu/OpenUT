@@ -1,0 +1,401 @@
+{
+  "settings": [
+    {
+      "name": "base",
+      "method": "joint",
+      "gate": "score",
+      "runaway": false,
+      "overrides": {}
+    },
+    {
+      "name": "guard",
+      "method": "joint",
+      "gate": "score",
+      "runaway": true,
+      "overrides": {
+        "runaway": "true"
+      }
+    }
+  ],
+  "recordings": 1,
+  "baseline": "base",
+  "variant_order": [
+    "base",
+    "guard"
+  ],
+  "skipped": {
+    "malformed_lines": 0,
+    "unknown_types": 0,
+    "unknown_fields": 0,
+    "order_late": 0,
+    "unjoined_segments": 0,
+    "unknown_transform_poses": 0
+  },
+  "scenarios": [
+    {
+      "together": false,
+      "groups": [],
+      "paired": [],
+      "readiness": [
+        {
+          "night": 1,
+          "tracker": "A / 1",
+          "variant": "base",
+          "reset_s": 0.0,
+          "full_min": null,
+          "empty_min": null,
+          "joint_min": null
+        },
+        {
+          "night": 1,
+          "tracker": "A / 1",
+          "variant": "guard",
+          "reset_s": 0.0,
+          "full_min": null,
+          "empty_min": null,
+          "joint_min": null
+        }
+      ],
+      "readiness_medians": [
+        {
+          "tracker": "A / 1",
+          "variant": "base",
+          "full_min": null,
+          "empty_min": null,
+          "joint_min": null
+        },
+        {
+          "tracker": "A / 1",
+          "variant": "guard",
+          "full_min": null,
+          "empty_min": null,
+          "joint_min": null
+        }
+      ],
+      "learning": [],
+      "nights": [
+        {
+          "night": 1,
+          "variant": "base",
+          "m_cm": null,
+          "hold_m_cm": null
+        },
+        {
+          "night": 1,
+          "variant": "guard",
+          "m_cm": null,
+          "hold_m_cm": null
+        }
+      ],
+      "actual": [
+        {
+          "night": 1,
+          "variant": "base",
+          "report": {
+            "recordings": 1,
+            "overrides": {},
+            "skipped": {
+              "malformed_lines": 0,
+              "unknown_types": 0,
+              "unknown_fields": 0,
+              "order_late": 0,
+              "unjoined_segments": 0,
+              "unknown_transform_poses": 0
+            },
+            "trackers": {
+              "A / 1": {
+                "learning_guard": {
+                  "hmd": 3,
+                  "jump": 10,
+                  "starts": 1,
+                  "samples": 59
+                },
+                "artificial": {},
+                "real_losses": {
+                  "<0.3m/s/1-5s": {
+                    "count": 1,
+                    "duration_s": {
+                      "count": 1,
+                      "median": 1.0,
+                      "p95": 1.0,
+                      "min": 1.0,
+                      "max": 1.0
+                    },
+                    "recovery_estimate_m": {
+                      "count": 1,
+                      "median": 0.0019063204526901245,
+                      "p95": 0.0019063204526901245,
+                      "min": 0.0019063204526901245,
+                      "max": 0.0019063204526901245
+                    },
+                    "recovery_hold_m": {
+                      "count": 1,
+                      "median": 0.0019063204526901245,
+                      "p95": 0.0019063204526901245,
+                      "min": 0.0019063204526901245,
+                      "max": 0.0019063204526901245
+                    },
+                    "estimate_above_30cm": 0,
+                    "estimate_above_1m": 0,
+                    "hold_above_30cm": 0,
+                    "hold_above_1m": 0,
+                    "fallback_reasons": {
+                      "no_model": 1
+                    },
+                    "clamped_poses": 0,
+                    "runaway_start_offset": 0
+                  }
+                },
+                "tracking": {
+                  "poses": 291,
+                  "seconds": 28.90000000000014,
+                  "differences_blending": 0,
+                  "differences_runaway": 0,
+                  "differences_other": 0,
+                  "blending_seconds": 0.0,
+                  "blending_fraction": 0.0
+                },
+                "runaway": {
+                  "detections": 0,
+                  "unconfirmed_within_10s": 0,
+                  "unconfirmed_per_tracking_hour": 0.0,
+                  "fast_losses": 0,
+                  "fast_losses_detected": 0,
+                  "detected_offset_m": {
+                    "count": 0,
+                    "median": null,
+                    "p95": null,
+                    "min": null,
+                    "max": null
+                  }
+                }
+              }
+            },
+            "combined": {
+              "learning_guard": {
+                "hmd": 3,
+                "jump": 10,
+                "starts": 1,
+                "samples": 59
+              },
+              "artificial": {},
+              "real_losses": {
+                "<0.3m/s/1-5s": {
+                  "count": 1,
+                  "duration_s": {
+                    "count": 1,
+                    "median": 1.0,
+                    "p95": 1.0,
+                    "min": 1.0,
+                    "max": 1.0
+                  },
+                  "recovery_estimate_m": {
+                    "count": 1,
+                    "median": 0.0019063204526901245,
+                    "p95": 0.0019063204526901245,
+                    "min": 0.0019063204526901245,
+                    "max": 0.0019063204526901245
+                  },
+                  "recovery_hold_m": {
+                    "count": 1,
+                    "median": 0.0019063204526901245,
+                    "p95": 0.0019063204526901245,
+                    "min": 0.0019063204526901245,
+                    "max": 0.0019063204526901245
+                  },
+                  "estimate_above_30cm": 0,
+                  "estimate_above_1m": 0,
+                  "hold_above_30cm": 0,
+                  "hold_above_1m": 0,
+                  "fallback_reasons": {
+                    "no_model": 1
+                  },
+                  "clamped_poses": 0,
+                  "runaway_start_offset": 0
+                }
+              },
+              "tracking": {
+                "poses": 291,
+                "seconds": 28.90000000000014,
+                "differences_blending": 0,
+                "differences_runaway": 0,
+                "differences_other": 0,
+                "blending_seconds": 0.0,
+                "blending_fraction": 0.0
+              },
+              "runaway": {
+                "detections": 0,
+                "unconfirmed_within_10s": 0,
+                "unconfirmed_per_tracking_hour": 0.0,
+                "fast_losses": 0,
+                "fast_losses_detected": 0,
+                "detected_offset_m": {
+                  "count": 0,
+                  "median": null,
+                  "p95": null,
+                  "min": null,
+                  "max": null
+                }
+              }
+            },
+            "selection_recordings_required": 3,
+            "validation_recordings_required": 2
+          }
+        },
+        {
+          "night": 1,
+          "variant": "guard",
+          "report": {
+            "recordings": 1,
+            "overrides": {
+              "runaway": "true"
+            },
+            "skipped": {
+              "malformed_lines": 0,
+              "unknown_types": 0,
+              "unknown_fields": 0,
+              "order_late": 0,
+              "unjoined_segments": 0,
+              "unknown_transform_poses": 0
+            },
+            "trackers": {
+              "A / 1": {
+                "learning_guard": {
+                  "hmd": 0,
+                  "jump": 6,
+                  "starts": 1,
+                  "samples": 6
+                },
+                "artificial": {},
+                "real_losses": {
+                  "<0.3m/s/1-5s": {
+                    "count": 1,
+                    "duration_s": {
+                      "count": 1,
+                      "median": 1.0,
+                      "p95": 1.0,
+                      "min": 1.0,
+                      "max": 1.0
+                    },
+                    "recovery_estimate_m": {
+                      "count": 1,
+                      "median": 2.2838672548532486,
+                      "p95": 2.2838672548532486,
+                      "min": 2.2838672548532486,
+                      "max": 2.2838672548532486
+                    },
+                    "recovery_hold_m": {
+                      "count": 1,
+                      "median": 0.0019063204526901245,
+                      "p95": 0.0019063204526901245,
+                      "min": 0.0019063204526901245,
+                      "max": 0.0019063204526901245
+                    },
+                    "estimate_above_30cm": 1,
+                    "estimate_above_1m": 1,
+                    "hold_above_30cm": 0,
+                    "hold_above_1m": 0,
+                    "fallback_reasons": {},
+                    "clamped_poses": 0,
+                    "runaway_start_offset": 0
+                  }
+                },
+                "tracking": {
+                  "poses": 291,
+                  "seconds": 28.90000000000014,
+                  "differences_blending": 10,
+                  "differences_runaway": 0,
+                  "differences_other": 93,
+                  "blending_seconds": 0.9999999999999999,
+                  "blending_fraction": 0.0346020761245673
+                },
+                "runaway": {
+                  "detections": 1,
+                  "unconfirmed_within_10s": 0,
+                  "unconfirmed_per_tracking_hour": 0.0,
+                  "fast_losses": 0,
+                  "fast_losses_detected": 0,
+                  "detected_offset_m": {
+                    "count": 0,
+                    "median": null,
+                    "p95": null,
+                    "min": null,
+                    "max": null
+                  }
+                }
+              }
+            },
+            "combined": {
+              "learning_guard": {
+                "hmd": 0,
+                "jump": 6,
+                "starts": 1,
+                "samples": 6
+              },
+              "artificial": {},
+              "real_losses": {
+                "<0.3m/s/1-5s": {
+                  "count": 1,
+                  "duration_s": {
+                    "count": 1,
+                    "median": 1.0,
+                    "p95": 1.0,
+                    "min": 1.0,
+                    "max": 1.0
+                  },
+                  "recovery_estimate_m": {
+                    "count": 1,
+                    "median": 2.2838672548532486,
+                    "p95": 2.2838672548532486,
+                    "min": 2.2838672548532486,
+                    "max": 2.2838672548532486
+                  },
+                  "recovery_hold_m": {
+                    "count": 1,
+                    "median": 0.0019063204526901245,
+                    "p95": 0.0019063204526901245,
+                    "min": 0.0019063204526901245,
+                    "max": 0.0019063204526901245
+                  },
+                  "estimate_above_30cm": 1,
+                  "estimate_above_1m": 1,
+                  "hold_above_30cm": 0,
+                  "hold_above_1m": 0,
+                  "fallback_reasons": {},
+                  "clamped_poses": 0,
+                  "runaway_start_offset": 0
+                }
+              },
+              "tracking": {
+                "poses": 291,
+                "seconds": 28.90000000000014,
+                "differences_blending": 10,
+                "differences_runaway": 0,
+                "differences_other": 93,
+                "blending_seconds": 0.9999999999999999,
+                "blending_fraction": 0.0346020761245673
+              },
+              "runaway": {
+                "detections": 1,
+                "unconfirmed_within_10s": 0,
+                "unconfirmed_per_tracking_hour": 0.0,
+                "fast_losses": 0,
+                "fast_losses_detected": 0,
+                "detected_offset_m": {
+                  "count": 0,
+                  "median": null,
+                  "p95": null,
+                  "min": null,
+                  "max": null
+                }
+              }
+            },
+            "selection_recordings_required": 3,
+            "validation_recordings_required": 2
+          }
+        }
+      ],
+      "cv": null
+    }
+  ]
+}

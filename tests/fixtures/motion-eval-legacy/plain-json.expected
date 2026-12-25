@@ -1,0 +1,1352 @@
+{
+  "recordings": 1,
+  "overrides": {},
+  "skipped": {
+    "malformed_lines": 0,
+    "unknown_types": 0,
+    "unknown_fields": 0,
+    "order_late": 0,
+    "unjoined_segments": 0,
+    "unknown_transform_poses": 0
+  },
+  "trackers": {
+    "A / 1": {
+      "learning_guard": {
+        "hmd": 3,
+        "jump": 10,
+        "starts": 1,
+        "samples": 59
+      },
+      "artificial": {
+        "0.6": {
+          "length_s": 0.6,
+          "grid_spacing_s": 30.0,
+          "accepted": 0,
+          "rejected": {
+            "state": 0,
+            "gap": 0,
+            "unknown_transform": 0,
+            "position_jump": 0,
+            "speed": 0,
+            "hmd_distance": 0,
+            "coverage": 2,
+            "invalid_pose": 0
+          },
+          "estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_intervals": 0,
+          "fallback_reasons": {},
+          "selected_references": {},
+          "clamped_intervals": 0,
+          "switched_or_held_intervals": 0,
+          "offset_fixing_intervals": 0,
+          "score_bins_5cm": {},
+          "worse_max_by_30cm": 0,
+          "hold_max_below_50cm_estimate_above_1m": 0
+        },
+        "10.0": {
+          "length_s": 10.0,
+          "grid_spacing_s": 30.0,
+          "accepted": 0,
+          "rejected": {
+            "state": 0,
+            "gap": 0,
+            "unknown_transform": 0,
+            "position_jump": 0,
+            "speed": 0,
+            "hmd_distance": 0,
+            "coverage": 2,
+            "invalid_pose": 0
+          },
+          "estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_intervals": 0,
+          "fallback_reasons": {},
+          "selected_references": {},
+          "clamped_intervals": 0,
+          "switched_or_held_intervals": 0,
+          "offset_fixing_intervals": 0,
+          "score_bins_5cm": {},
+          "worse_max_by_30cm": 0,
+          "hold_max_below_50cm_estimate_above_1m": 0
+        },
+        "3.0": {
+          "length_s": 3.0,
+          "grid_spacing_s": 30.0,
+          "accepted": 0,
+          "rejected": {
+            "state": 0,
+            "gap": 0,
+            "unknown_transform": 0,
+            "position_jump": 0,
+            "speed": 0,
+            "hmd_distance": 0,
+            "coverage": 2,
+            "invalid_pose": 0
+          },
+          "estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_intervals": 0,
+          "fallback_reasons": {},
+          "selected_references": {},
+          "clamped_intervals": 0,
+          "switched_or_held_intervals": 0,
+          "offset_fixing_intervals": 0,
+          "score_bins_5cm": {},
+          "worse_max_by_30cm": 0,
+          "hold_max_below_50cm_estimate_above_1m": 0
+        },
+        "30.0": {
+          "length_s": 30.0,
+          "grid_spacing_s": 50.0,
+          "accepted": 0,
+          "rejected": {
+            "state": 1,
+            "gap": 0,
+            "unknown_transform": 0,
+            "position_jump": 1,
+            "speed": 0,
+            "hmd_distance": 1,
+            "coverage": 1,
+            "invalid_pose": 0
+          },
+          "estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_intervals": 0,
+          "fallback_reasons": {},
+          "selected_references": {},
+          "clamped_intervals": 0,
+          "switched_or_held_intervals": 0,
+          "offset_fixing_intervals": 0,
+          "score_bins_5cm": {},
+          "worse_max_by_30cm": 0,
+          "hold_max_below_50cm_estimate_above_1m": 0
+        },
+        "90.0": {
+          "length_s": 90.0,
+          "grid_spacing_s": 110.0,
+          "accepted": 0,
+          "rejected": {
+            "state": 1,
+            "gap": 0,
+            "unknown_transform": 0,
+            "position_jump": 1,
+            "speed": 0,
+            "hmd_distance": 1,
+            "coverage": 1,
+            "invalid_pose": 0
+          },
+          "estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_estimate": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_hold": {
+            "mean_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "end_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "max_m": {
+              "count": 0,
+              "median": null,
+              "p95": null,
+              "min": null,
+              "max": null
+            },
+            "drift_m": {}
+          },
+          "model_intervals": 0,
+          "fallback_reasons": {},
+          "selected_references": {},
+          "clamped_intervals": 0,
+          "switched_or_held_intervals": 0,
+          "offset_fixing_intervals": 0,
+          "score_bins_5cm": {},
+          "worse_max_by_30cm": 0,
+          "hold_max_below_50cm_estimate_above_1m": 0
+        }
+      },
+      "real_losses": {
+        "<0.3m/s/1-5s": {
+          "count": 1,
+          "duration_s": {
+            "count": 1,
+            "median": 1.0,
+            "p95": 1.0,
+            "min": 1.0,
+            "max": 1.0
+          },
+          "recovery_estimate_m": {
+            "count": 1,
+            "median": 0.0019063204526901245,
+            "p95": 0.0019063204526901245,
+            "min": 0.0019063204526901245,
+            "max": 0.0019063204526901245
+          },
+          "recovery_hold_m": {
+            "count": 1,
+            "median": 0.0019063204526901245,
+            "p95": 0.0019063204526901245,
+            "min": 0.0019063204526901245,
+            "max": 0.0019063204526901245
+          },
+          "estimate_above_30cm": 0,
+          "estimate_above_1m": 0,
+          "hold_above_30cm": 0,
+          "hold_above_1m": 0,
+          "fallback_reasons": {
+            "no_model": 1
+          },
+          "clamped_poses": 0,
+          "runaway_start_offset": 0
+        }
+      },
+      "tracking": {
+        "poses": 291,
+        "seconds": 28.90000000000014,
+        "differences_blending": 0,
+        "differences_runaway": 0,
+        "differences_other": 0,
+        "blending_seconds": 0.0,
+        "blending_fraction": 0.0
+      },
+      "runaway": {
+        "detections": 0,
+        "unconfirmed_within_10s": 0,
+        "unconfirmed_per_tracking_hour": 0.0,
+        "fast_losses": 0,
+        "fast_losses_detected": 0,
+        "detected_offset_m": {
+          "count": 0,
+          "median": null,
+          "p95": null,
+          "min": null,
+          "max": null
+        }
+      }
+    }
+  },
+  "combined": {
+    "learning_guard": {
+      "hmd": 3,
+      "jump": 10,
+      "starts": 1,
+      "samples": 59
+    },
+    "artificial": {
+      "0.6": {
+        "length_s": 0.6,
+        "grid_spacing_s": 30.0,
+        "accepted": 0,
+        "rejected": {
+          "state": 0,
+          "gap": 0,
+          "unknown_transform": 0,
+          "position_jump": 0,
+          "speed": 0,
+          "hmd_distance": 0,
+          "coverage": 2,
+          "invalid_pose": 0
+        },
+        "estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_intervals": 0,
+        "fallback_reasons": {},
+        "selected_references": {},
+        "clamped_intervals": 0,
+        "switched_or_held_intervals": 0,
+        "offset_fixing_intervals": 0,
+        "score_bins_5cm": {},
+        "worse_max_by_30cm": 0,
+        "hold_max_below_50cm_estimate_above_1m": 0
+      },
+      "10.0": {
+        "length_s": 10.0,
+        "grid_spacing_s": 30.0,
+        "accepted": 0,
+        "rejected": {
+          "state": 0,
+          "gap": 0,
+          "unknown_transform": 0,
+          "position_jump": 0,
+          "speed": 0,
+          "hmd_distance": 0,
+          "coverage": 2,
+          "invalid_pose": 0
+        },
+        "estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_intervals": 0,
+        "fallback_reasons": {},
+        "selected_references": {},
+        "clamped_intervals": 0,
+        "switched_or_held_intervals": 0,
+        "offset_fixing_intervals": 0,
+        "score_bins_5cm": {},
+        "worse_max_by_30cm": 0,
+        "hold_max_below_50cm_estimate_above_1m": 0
+      },
+      "3.0": {
+        "length_s": 3.0,
+        "grid_spacing_s": 30.0,
+        "accepted": 0,
+        "rejected": {
+          "state": 0,
+          "gap": 0,
+          "unknown_transform": 0,
+          "position_jump": 0,
+          "speed": 0,
+          "hmd_distance": 0,
+          "coverage": 2,
+          "invalid_pose": 0
+        },
+        "estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_intervals": 0,
+        "fallback_reasons": {},
+        "selected_references": {},
+        "clamped_intervals": 0,
+        "switched_or_held_intervals": 0,
+        "offset_fixing_intervals": 0,
+        "score_bins_5cm": {},
+        "worse_max_by_30cm": 0,
+        "hold_max_below_50cm_estimate_above_1m": 0
+      },
+      "30.0": {
+        "length_s": 30.0,
+        "grid_spacing_s": 50.0,
+        "accepted": 0,
+        "rejected": {
+          "state": 1,
+          "gap": 0,
+          "unknown_transform": 0,
+          "position_jump": 1,
+          "speed": 0,
+          "hmd_distance": 1,
+          "coverage": 1,
+          "invalid_pose": 0
+        },
+        "estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_intervals": 0,
+        "fallback_reasons": {},
+        "selected_references": {},
+        "clamped_intervals": 0,
+        "switched_or_held_intervals": 0,
+        "offset_fixing_intervals": 0,
+        "score_bins_5cm": {},
+        "worse_max_by_30cm": 0,
+        "hold_max_below_50cm_estimate_above_1m": 0
+      },
+      "90.0": {
+        "length_s": 90.0,
+        "grid_spacing_s": 110.0,
+        "accepted": 0,
+        "rejected": {
+          "state": 1,
+          "gap": 0,
+          "unknown_transform": 0,
+          "position_jump": 1,
+          "speed": 0,
+          "hmd_distance": 1,
+          "coverage": 1,
+          "invalid_pose": 0
+        },
+        "estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_estimate": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_hold": {
+          "mean_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "end_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "max_m": {
+            "count": 0,
+            "median": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "drift_m": {}
+        },
+        "model_intervals": 0,
+        "fallback_reasons": {},
+        "selected_references": {},
+        "clamped_intervals": 0,
+        "switched_or_held_intervals": 0,
+        "offset_fixing_intervals": 0,
+        "score_bins_5cm": {},
+        "worse_max_by_30cm": 0,
+        "hold_max_below_50cm_estimate_above_1m": 0
+      }
+    },
+    "real_losses": {
+      "<0.3m/s/1-5s": {
+        "count": 1,
+        "duration_s": {
+          "count": 1,
+          "median": 1.0,
+          "p95": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        "recovery_estimate_m": {
+          "count": 1,
+          "median": 0.0019063204526901245,
+          "p95": 0.0019063204526901245,
+          "min": 0.0019063204526901245,
+          "max": 0.0019063204526901245
+        },
+        "recovery_hold_m": {
+          "count": 1,
+          "median": 0.0019063204526901245,
+          "p95": 0.0019063204526901245,
+          "min": 0.0019063204526901245,
+          "max": 0.0019063204526901245
+        },
+        "estimate_above_30cm": 0,
+        "estimate_above_1m": 0,
+        "hold_above_30cm": 0,
+        "hold_above_1m": 0,
+        "fallback_reasons": {
+          "no_model": 1
+        },
+        "clamped_poses": 0,
+        "runaway_start_offset": 0
+      }
+    },
+    "tracking": {
+      "poses": 291,
+      "seconds": 28.90000000000014,
+      "differences_blending": 0,
+      "differences_runaway": 0,
+      "differences_other": 0,
+      "blending_seconds": 0.0,
+      "blending_fraction": 0.0
+    },
+    "runaway": {
+      "detections": 0,
+      "unconfirmed_within_10s": 0,
+      "unconfirmed_per_tracking_hour": 0.0,
+      "fast_losses": 0,
+      "fast_losses_detected": 0,
+      "detected_offset_m": {
+        "count": 0,
+        "median": null,
+        "p95": null,
+        "min": null,
+        "max": null
+      }
+    }
+  },
+  "selection_recordings_required": 3,
+  "validation_recordings_required": 2
+}

@@ -5,6 +5,7 @@ mod prior;
 mod prior_diagnostics;
 mod replay;
 mod report;
+mod runaways;
 mod select;
 
 use std::collections::BTreeMap;
@@ -17,7 +18,8 @@ use openut_space::estimate::{Gate, Method, Params};
 pub use report::Report;
 pub use select::{GridWindow, Rejected, select_windows};
 
-pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap]";
+pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap] [--runaways]";
+pub const RUNAWAYS_HELP: &str = "--runaways で走り出しと止めへの入りの一覧、方式ごとの検知と取り違えの見込みを出力します（--intervals、--together、--cv とは併用できません）。\n正解の距離は --set runaway_label_far_m=3.0 で指定でき、--variant 内では指定できません。";
 pub const HELP: &str = "動きの記録を再生し、喪失中の位置推定と位置の固定を比較します。座標は出力せず、入力を書き換えません。PATHにはJSONL、gzipで圧縮した記録、またはセッションのフォルダーを指定します。複数のPATHは別々の記録として再生します。\n--json で集計結果をJSONで出力します。\n--set NAME=VALUE ですべての方式に共通の仮の値を指定します。\n--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]... で比較する方式を指定します。繰り返して指定できます。先頭の NAME には英数字と _ を使い、方式ごとに別の名前を付けます。METHOD は joint または ridge、gate は score または turn です。--variant 内の値を --set より優先します。\n--intervals で集計表の代わりに区間ごとの JSON Lines を出力します。\n--together で他の OpenUT トラッカーも同時に隠した評価を追加します。\n--cv で夜ごとの交差検証を行います。1つの PATH を1夜として扱います。PATH が3つ以上、--variant が2つ以上必要です。\nリッジ回帰の評価では、--prior chain で各 PATH を1夜として渡した順に並べ、部位ごとに保存条件を満たす過去の夜から最新の学習記録を使います。最初の夜は記録なしです。\n--prior cyclic は過去に条件を満たす夜がない部位で、最後の夜から逆順に記録を選びます。未来の夜の記録を使うため、実際のランタイムより良い結果になる場合があります。夜が3つ以上あるときは chain を使ってください。\n--prior-swap は --prior と一緒に指定し、学習記録の左足と右足を入れ替えます。\n--variant ridge_np=ridge,gate=turn,prior=0 で、学習記録を使わない方式を比較に追加できます。\n--prior を指定した場合だけ、夜・方式ごとの部位が決まるまでの秒数、未決の理由、変更回数と、トラッカーごとの記録の使用状況を表示します。確認で拒否した記録は誤差 r_p（cm）も表示します。--intervals も指定すると、part（区間の始まりの部位）、prior（used の組で学習記録を使用）、hip（同じ組で腰の座標の特徴を使用）を追加します。prior と hip は区間で最初に推定に使った組の値です。used が ridge でない区間では途中でリッジ回帰を使っても両方 false です。座標は出力しません。\n--variant を付けない評価の既定は joint,gate=score です。ランタイムの既定 ridge,gate=turn とは異なります。";
 const READ_ERROR: &str = "動きの記録を読めませんでした。";
 const WRITE_ERROR: &str = "評価結果を表示できませんでした。";
@@ -46,6 +48,8 @@ pub struct Options {
     pub cv: bool,
     pub prior: Option<PriorMode>,
     pub prior_swap: bool,
+    pub runaways: bool,
+    pub runaway_label_far_m: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +103,7 @@ fn parse_variant(value: &str, options: &Options) -> Result<Variant, String> {
             return Err(error());
         }
         match name {
+            "runaway_label_far_m" => return Err(error()),
             "gate" => {
                 variant.gate = match value {
                     "score" => Gate::Score,
@@ -133,6 +138,8 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
         cv: false,
         prior: None,
         prior_swap: false,
+        runaways: false,
+        runaway_label_far_m: 3.0,
     };
     let args: Vec<_> = args.collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -151,6 +158,8 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
             operands = true;
         } else if arg == "--json" && !options.json {
             options.json = true;
+        } else if arg == "--runaways" && !options.runaways {
+            options.runaways = true;
         } else if arg == "--intervals" && !options.intervals {
             options.intervals = true;
         } else if arg == "--together" && !options.together {
@@ -177,7 +186,13 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
             if options.overrides.contains_key(name) {
                 return Err("同じ設定を複数回指定できません。".to_owned());
             }
-            if name == "runaway" {
+            if name == "runaway_label_far_m" {
+                options.runaway_label_far_m = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .ok_or_else(|| "推定の設定名または設定値を確認できませんでした。".to_owned())?;
+            } else if name == "runaway" {
                 options.runaway = match value {
                     "true" => true,
                     "false" => false,
@@ -200,6 +215,9 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
         return Err(USAGE.to_owned());
     }
     if options.prior_swap && options.prior.is_none() {
+        return Err(USAGE.to_owned());
+    }
+    if options.runaways && (options.intervals || options.together || options.cv) {
         return Err(USAGE.to_owned());
     }
     for value in variants {
@@ -229,8 +247,26 @@ pub fn run_with_diagnostics(
     diagnostics: &mut impl Write,
 ) -> Result<(), String> {
     let Some(options) = parse_args(args)? else {
-        return writeln!(out, "{USAGE}\n{HELP}").map_err(|_| WRITE_ERROR.to_owned());
+        return writeln!(out, "{USAGE}\n{HELP}\n{RUNAWAYS_HELP}")
+            .map_err(|_| WRITE_ERROR.to_owned());
     };
+    if options.runaways {
+        let report = runaways::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
+        if report.skipped.unjoined_segments != 0 {
+            writeln!(
+                diagnostics,
+                "{}",
+                crate::motion_record::ReadError::HeaderMismatch
+            )
+            .map_err(|_| WRITE_ERROR.to_owned())?;
+        }
+        return if options.json {
+            runaways::report::write_json(&report, out)
+        } else {
+            runaways::report::write_text(&report, out)
+        }
+        .map_err(|_| WRITE_ERROR.to_owned());
+    }
     if options.comparison() {
         let report = comparison::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
         if report.skipped.unjoined_segments != 0 {
@@ -269,3 +305,6 @@ pub fn run_with_diagnostics(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod runaway_arguments;
