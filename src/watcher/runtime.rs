@@ -340,6 +340,13 @@ impl VrNotices {
                 &format!("VR 内に通知を表示できません（{}）。", error.kind()),
             );
         }
+        if let Some(line) = self
+            .sink
+            .as_mut()
+            .and_then(SteamVrNotice::take_layer_warning)
+        {
+            log.write(now, &line);
+        }
     }
 
     fn next_service_in(&self) -> Option<Duration> {

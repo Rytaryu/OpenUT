@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::event::{Battery, Event, MapCreationKind, Timed};
 use crate::notice::battery::BatteryNotices;
+use crate::notice::standby::StandbyNotices;
 use crate::notice::{Notice, NoticeConfig, NoticeScheduler, is_sync_rule};
 use crate::rules::{Detection, Rules, RulesConfig};
 use crate::state::{DEFAULT_DUP_MS, Snapshot, State};
@@ -17,6 +18,8 @@ mod battery_outlet_tests;
 mod battery_tests;
 #[cfg(test)]
 mod notices_tests;
+#[cfg(test)]
+mod standby_tests;
 #[cfg(test)]
 mod tests;
 
@@ -128,9 +131,10 @@ pub struct Engine {
     detections: Vec<Detection>,
     detection_offsets: Vec<UtcOffset>,
     notices: NoticeScheduler,
-    /// The schedule for B1 with `NoticeConfig::battery_only_outlets`.
+    /// The schedule for B1 and N2 with `NoticeConfig::battery_only_outlets`.
     battery_schedule: Option<NoticeScheduler>,
     battery_notices: BatteryNotices,
+    standby_notices: StandbyNotices,
     summaries: Summaries,
     closed_days: Vec<Summary>,
     stats: EngineStats,
@@ -156,6 +160,7 @@ impl Engine {
                 .battery_only_outlets
                 .then(|| NoticeScheduler::new(cfg.notice.clone())),
             battery_notices: BatteryNotices::new(cfg.notice.battery_low_percent),
+            standby_notices: StandbyNotices::default(),
             cfg,
             rules: Rules::default(),
             now: None,
@@ -269,6 +274,13 @@ impl Engine {
             }
         );
         self.record_detections(first, setup_dismissal);
+        self.standby_notices.observe(
+            &timed.event,
+            &before,
+            &after,
+            self.battery_schedule.as_mut().unwrap_or(&mut self.notices),
+            &mut self.rules,
+        );
         self.observe_batteries(&after);
     }
 
@@ -420,6 +432,15 @@ impl Engine {
             .set_sync_suppressed(on, self.now.map_or(at, |now| now.max(at)));
     }
 
+    /// Whether a tracker that switches itself off after a long loss is announced
+    /// now (N2). Off by default. Turning it off also withdraws waiting notices.
+    pub fn set_standby_notices(&mut self, on: bool) {
+        self.standby_notices.set_allowed(
+            on,
+            self.battery_schedule.as_mut().unwrap_or(&mut self.notices),
+        );
+    }
+
     /// Selects the current destination for notices intended for VR.
     pub fn set_steamvr_running(&mut self, on: bool) {
         self.battery_schedule
@@ -442,6 +463,7 @@ impl Engine {
             schedule.rebuild();
         }
         self.battery_notices.rebuild();
+        self.standby_notices.rebuild();
         self.stats = EngineStats {
             pushes: self.stats.pushes,
             ..EngineStats::default()
@@ -452,9 +474,10 @@ impl Engine {
         self.detection_offsets.clear();
         let mut notices = Vec::new();
         for schedule in std::iter::once(&mut self.notices).chain(&mut self.battery_schedule) {
-            notices.extend(
-                schedule.drain_with(|episode| self.battery_notices.mark_delivered(episode)),
-            );
+            notices.extend(schedule.drain_with(|episode| {
+                self.battery_notices.mark_delivered(episode);
+                self.standby_notices.mark_delivered(episode);
+            }));
         }
         let pushes = notices.iter().filter(|notice| notice.push).count() as u64;
         self.stats.pushes = self.stats.pushes.saturating_add(pushes);

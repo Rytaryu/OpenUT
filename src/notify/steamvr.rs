@@ -54,19 +54,20 @@ impl SteamVrNotice {
     pub fn update(&mut self, client: &Client, now: Instant) -> io::Result<()> {
         let font = &self.font;
         self.overlay.update(client, now, |image| {
-            let (headline, action) = image
-                .battery
-                .as_ref()
-                .expect("queued battery notice")
-                .phrases();
-            pixels::render_battery(
+            let (headline, action) = image.text.phrases();
+            pixels::render_notice(
                 Some(font),
                 &headline,
                 &action,
-                image.battery.as_ref().and_then(|text| text.percent),
+                image.text.mark(),
                 image.half_size,
             )
         })
+    }
+
+    /// A line for the app log if SteamVR may draw notices behind other screens.
+    pub fn take_layer_warning(&mut self) -> Option<String> {
+        self.overlay.take_layer_warning()
     }
 
     pub fn next_service_in(&self, now: Instant) -> Option<Duration> {
@@ -125,10 +126,13 @@ struct NoticeOverlay {
     response: Option<Receiver<OverlayResult>>,
     unqueued: Option<OverlayCommand>,
     image_failed: bool,
+    layer_error: Option<String>,
+    /// Every connection creates the overlay again. One warning covers them all.
+    layer_warned: bool,
 }
 
 struct QueuedNotice {
-    text: BatteryText,
+    text: VrText,
     wait_for_previous: bool,
 }
 
@@ -157,9 +161,10 @@ impl NoticeOverlay {
     }
 
     fn push(&mut self, notice: &Notice) {
-        if let Some(text) = BatteryText::from_notice(notice) {
+        if let Some(text) = VrText::from_notice(notice) {
             // Pushes that arrive before their predecessor is visible keep its
-            // display time. A later push can still replace a visible notice.
+            // display time. A later push can still replace a visible notice
+            // of its own kind.
             let wait_for_previous = !self.queued.is_empty()
                 || matches!(self.action, Action::Upload(_) | Action::Show(_));
             self.queued.push_back(QueuedNotice {
@@ -185,12 +190,32 @@ impl NoticeOverlay {
         })
     }
 
+    /// A tracker that went off is more urgent than a low battery.
+    fn next_index(&self) -> usize {
+        self.queued
+            .iter()
+            .position(|next| next.text.rule == RuleId::N2)
+            .unwrap_or(0)
+    }
+
     fn ready_for_next(&self, now: Instant) -> bool {
-        self.queued.front().is_some_and(|next| {
-            !next.wait_for_previous
+        self.queued.get(self.next_index()).is_some_and(|next| {
+            let replaces = !next.wait_for_previous
+                && self
+                    .visible
+                    .as_ref()
+                    .is_none_or(|visible| visible.image.text.rule == next.text.rule);
+            replaces
                 || self
                     .remaining_display_time(now)
                     .is_none_or(|remaining| remaining.is_zero())
+        })
+    }
+
+    fn take_layer_warning(&mut self) -> Option<String> {
+        let error = self.layer_error.take()?;
+        (!std::mem::replace(&mut self.layer_warned, true)).then(|| {
+            format!("VR 内の通知をほかの画面より手前に表示する設定ができませんでした（{error}）。")
         })
     }
 
@@ -211,6 +236,7 @@ impl NoticeOverlay {
             *self = Self {
                 epoch,
                 queued,
+                layer_warned: self.layer_warned,
                 ..Self::new(self.show_for)
             };
         }
@@ -260,9 +286,9 @@ impl NoticeOverlay {
         if self.ready_for_next(now) {
             if self.handle.is_none() {
                 self.action = Action::Create;
-            } else if let Some(next) = self.queued.pop_front() {
+            } else if let Some(next) = self.queued.remove(self.next_index()) {
                 let image = NoticeImage {
-                    battery: Some(next.text),
+                    text: next.text,
                     half_size: false,
                 };
                 self.action = Action::Upload(image);
@@ -287,6 +313,9 @@ impl NoticeOverlay {
                 name: "OpenUT".into(),
                 width_m: WIDTH_M,
                 transform: HMD_TRANSFORM,
+                // Notices stay readable while a desktop screen is open in VR.
+                sort_order: u32::MAX,
+                visible_in_dashboard: true,
             },
             (Action::Upload(image), Some(handle)) => {
                 let pixels::Image {
@@ -313,9 +342,15 @@ impl NoticeOverlay {
         let image_failed = std::mem::take(&mut self.image_failed);
         match std::mem::take(&mut self.action) {
             Action::Create => match result {
-                Ok(Some(CreatedOverlay::Notice(handle))) => self.handle = Some(handle),
+                Ok(Some(CreatedOverlay::Notice {
+                    handle,
+                    layer_error,
+                })) => {
+                    self.handle = Some(handle);
+                    self.layer_error = layer_error;
+                }
                 _ => {
-                    self.queued.pop_front();
+                    self.queued.remove(self.next_index());
                     return Err(overlay_error(
                         "VR 通知のオーバーレイを作成できませんでした。",
                         result,
@@ -401,23 +436,27 @@ fn overlay_error(message: &'static str, result: OverlayResult) -> io::Error {
     })
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct NoticeImage {
-    battery: Option<BatteryText>,
+    text: VrText,
     half_size: bool,
 }
 
 #[derive(Clone)]
-struct BatteryText {
+struct VrText {
+    rule: RuleId,
     headline: String,
     action: String,
     grouped: String,
     percent: Option<u8>,
 }
 
-impl BatteryText {
+impl VrText {
     fn from_notice(notice: &Notice) -> Option<Self> {
-        if !notice.push || notice.channel != Some(Channel::Vr) || notice.rule != RuleId::B1 {
+        if !notice.push
+            || notice.channel != Some(Channel::Vr)
+            || !matches!(notice.rule, RuleId::B1 | RuleId::N2)
+        {
             return None;
         }
         let NoticeText { headline, action } = notice_text(notice, 0)?;
@@ -427,6 +466,7 @@ impl BatteryText {
             String::new()
         };
         Some(Self {
+            rule: notice.rule,
             headline,
             action: action.unwrap_or_default(),
             grouped,
@@ -434,13 +474,24 @@ impl BatteryText {
         })
     }
 
-    fn phrases(&self) -> (Vec<&str>, [&str; 1]) {
+    fn mark(&self) -> pixels::Mark {
+        match self.rule {
+            RuleId::N2 => pixels::Mark::Power,
+            _ => pixels::Mark::Battery(self.percent),
+        }
+    }
+
+    fn phrases(&self) -> (Vec<&str>, Vec<&str>) {
         // Keep the tracker name, battery percentage and grouped count together
         // whenever they fit on a line.
         let mut headline = Vec::with_capacity(5);
+        let subject = match self.rule {
+            RuleId::N2 => "の接続が",
+            _ => "の電池が",
+        };
         let (target, detail) = self
             .headline
-            .split_once("の電池が")
+            .split_once(subject)
             .unwrap_or((&self.headline, ""));
         if let Some(index) = target.find('（') {
             headline.push(&target[..index]);
@@ -449,7 +500,7 @@ impl BatteryText {
             headline.push(target);
         }
         if !detail.is_empty() {
-            headline.push("の電池が");
+            headline.push(subject);
             if let Some(index) = detail.find('（') {
                 let (remaining, percent) = detail.split_at(index);
                 headline.push(remaining);
@@ -461,7 +512,7 @@ impl BatteryText {
         if !self.grouped.is_empty() {
             headline.push(&self.grouped);
         }
-        (headline, [&self.action])
+        (headline, self.action.split_inclusive('、').collect())
     }
 }
 

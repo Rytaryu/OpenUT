@@ -12,7 +12,7 @@ use openut_core::time::{LogTime, UtcOffset};
 use openut_core::tracker::{Serial, TrackerKey, TrackerLabel, serial_tail_length_for_serials};
 use openut_runtime::pairing::PairingView;
 use openut_runtime::setup::Setup;
-use openut_runtime::{Output, Slot};
+use openut_runtime::{LogKind, Output, RuntimeLog, Slot};
 
 use crate::calib_flow::devices::TrackerRow;
 use crate::language::Language;
@@ -46,7 +46,10 @@ pub(super) struct TrackingDisplay {
     connection: connection::ConnectionGuidance,
     advice: Vec<String>,
     batteries: [Option<Battery>; Slot::COUNT],
-    battery_notices: Vec<Notice>,
+    outlet_notices: Vec<Notice>,
+    /// The app log's name for the tracker that last went to standby in each slot.
+    /// Its notice may come out when the slot is already empty.
+    standby_labels: [Option<openut_dongle::record::TrackerLabel>; Slot::COUNT],
     client_wifi_failures: BTreeSet<TrackerKey>,
     pending_client_wifi_failures: Vec<TrackerKey>,
     inherited_host: Option<Slot>,
@@ -65,14 +68,20 @@ pub(super) struct TrackingDisplay {
 
 impl TrackingDisplay {
     pub(super) fn new() -> Self {
-        Self::with_battery_low_percent(NoticeConfig::default().battery_low_percent)
+        let NoticeConfig {
+            battery_low_percent,
+            vr_show_s,
+            ..
+        } = NoticeConfig::default();
+        Self::with_notices(battery_low_percent, vr_show_s)
     }
 
-    pub(super) fn with_battery_low_percent(battery_low_percent: u8) -> Self {
+    pub(super) fn with_notices(battery_low_percent: u8, vr_show_s: u64) -> Self {
         Self {
             engine: Engine::new(EngineConfig {
                 notice: NoticeConfig {
                     battery_low_percent,
+                    vr_show_s,
                     // R1 to R3 stay on the console and in the main window.
                     battery_only_outlets: true,
                     ..NoticeConfig::default()
@@ -84,7 +93,8 @@ impl TrackingDisplay {
             connection: connection::ConnectionGuidance::new(30_000, false),
             advice: Vec::new(),
             batteries: [None; Slot::COUNT],
-            battery_notices: Vec::new(),
+            outlet_notices: Vec::new(),
+            standby_labels: [None; Slot::COUNT],
             client_wifi_failures: BTreeSet::new(),
             pending_client_wifi_failures: Vec::new(),
             inherited_host: None,
@@ -131,7 +141,7 @@ impl TrackingDisplay {
         }
     }
 
-    /// Copy the battery values shown in the device rows. `take_battery_notices`
+    /// Copy the battery values shown in the device rows. `take_outlet_notices`
     /// gives the same values to the engine, once it has the connection events.
     pub(super) fn update_batteries(&mut self, tracking: &input::TrackerEvents) {
         self.batteries = tracking.batteries();
@@ -143,15 +153,35 @@ impl TrackingDisplay {
         self.engine.set_steamvr_running(on);
     }
 
-    /// Judge the values of the last `update_batteries` and take the notices that
+    /// Whether a tracker that switches itself off after a long loss is announced.
+    /// Set it before applying events; a tracker that goes off meanwhile stays silent.
+    pub(super) fn set_standby_notices(&mut self, on: bool) {
+        self.engine.set_standby_notices(on);
+    }
+
+    /// The app log's name for the tracker a notice from `take_outlet_notices` is about.
+    pub(super) fn notice_label(
+        &self,
+        notice: &Notice,
+        tracking: &input::TrackerEvents,
+    ) -> Option<openut_dongle::record::TrackerLabel> {
+        let slot = Slot::new(u8::try_from(notice.tracker?.0).ok()?)?;
+        if notice.rule == RuleId::N2 {
+            self.standby_labels[slot.index()]
+        } else {
+            tracking.log_label(slot)
+        }
+    }
+
+    /// Judge the values of the last `update_batteries` and take all notices that
     /// are due. Call it after applying the events that came with those values, so
     /// that a value never reaches the previous or the next connection of its slot.
-    pub(super) fn take_battery_notices(&mut self) -> Vec<Notice> {
+    pub(super) fn take_outlet_notices(&mut self) -> Vec<Notice> {
         for (slot, battery) in (0..).zip(self.batteries) {
             self.engine.observe_battery(TrackerKey(slot), battery);
         }
         self.drain_engine();
-        std::mem::take(&mut self.battery_notices)
+        std::mem::take(&mut self.outlet_notices)
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -220,6 +250,14 @@ impl TrackingDisplay {
         self.now_ms = self.now_ms.max(at_ms);
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         for output in outputs {
+            if let Output::Log(RuntimeLog {
+                target: Some(target),
+                kind: LogKind::Standby,
+                ..
+            }) = &output
+            {
+                self.standby_labels[target.slot.index()] = Some(target.label);
+            }
             if let Output::Event(event) = output {
                 // Preparation guidance belongs to this live projection only.
                 // In particular, it must not create an M1 notice or episode.
@@ -304,17 +342,17 @@ impl TrackingDisplay {
             });
     }
 
-    /// Separate the battery notices for the outlets from the console advice.
+    /// Separate the notices for the outlets from the console advice.
     fn drain_engine(&mut self) {
         for output in self.engine.drain() {
             let EngineOutput::Notice(mut notice) = output else {
                 continue;
             };
-            if notice.rule == RuleId::B1 {
+            if matches!(notice.rule, RuleId::B1 | RuleId::N2) {
                 if notice.push {
                     let snapshot = self.engine.snapshot();
                     sanitize_label(&mut notice.target, &snapshot, notice.serial.as_ref());
-                    self.battery_notices.push(notice);
+                    self.outlet_notices.push(notice);
                 }
             } else {
                 let line = self.advice(notice);

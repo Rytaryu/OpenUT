@@ -2,11 +2,16 @@
 
 use openut_core::display::Overall;
 use openut_core::engine::{Engine, EngineConfig};
+use openut_core::notice::Notice;
 use openut_core::rules::RuleId;
 use openut_core::state::Connection;
 use openut_runtime::{SendKind, SlotPhase};
 
 use super::*;
+use crate::config::NotifyConfig;
+use crate::notify::{NoticeSink, notice_line};
+use crate::run::battery_notice::{deliver, standby_notices_allowed};
+use crate::steamvr::client::ClientState;
 
 struct Replay {
     adapter: TrackerEvents,
@@ -22,15 +27,19 @@ impl Replay {
     }
 
     fn tracking_with_pairing(r5_enabled: bool, pairing: bool) -> Self {
-        let mut adapter = TrackerEvents::new();
-        if pairing {
-            adapter.enable_pairing();
-        }
         let mut display = TrackingDisplay::new();
         let mut config = EngineConfig::default();
         config.rules.r5.enabled = r5_enabled;
         config.rules.r5.wait_s = 1;
         display.engine = Engine::new(config);
+        Self::tracking_with_display(display, pairing)
+    }
+
+    fn tracking_with_display(mut display: TrackingDisplay, pairing: bool) -> Self {
+        let mut adapter = TrackerEvents::new();
+        if pairing {
+            adapter.enable_pairing();
+        }
         let trace = adapter.start(0);
         display.apply(0, trace.iter().cloned());
         let mut replay = Self {
@@ -91,6 +100,15 @@ impl Replay {
     fn advance(&mut self, at_ms: u64) {
         let output = self.adapter.advance_to(at_ms);
         self.apply(at_ms, output);
+    }
+
+    fn step(&mut self, at_ms: u64, report: Option<RawReport>) {
+        match report {
+            Some(report) => {
+                self.report(report);
+            }
+            None => self.advance(at_ms),
+        }
     }
 
     fn standby(&self, slot: u8) -> bool {
@@ -218,36 +236,42 @@ fn published_disconnected_standby_rows_do_not_need_an_identity_or_an_unpair_acti
     }
 }
 
+const FAST_POWER_OFF: &str =
+    include_str!("../../../../../tests/fixtures/dongle/standby-fast-power-off.csv");
+const SAVED: &str = include_str!("../../../../../tests/fixtures/dongle/nh4-standby.csv");
+
+/// The rows of a fixture. A row without a report only moves the clock.
+fn rows(fixture: &str) -> impl Iterator<Item = (u64, Option<RawReport>)> {
+    fixture
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .map(|line| {
+            let fields: Vec<_> = line.splitn(5, ',').collect();
+            let at_ms = fields[0].parse().unwrap();
+            let slot = fields[2].parse().unwrap();
+            let identity = fields[3].parse().unwrap();
+            let report = match fields[1] {
+                "text" => Some(text(at_ms, slot, identity, fields[4].as_bytes())),
+                "pair" => Some(pair(at_ms, slot, identity, fields[4] == "1")),
+                "pose" => Some(pose(at_ms, slot, identity, 2, fields[4].parse().unwrap())),
+                "tick" => None,
+                _ => panic!("unsupported synthetic fixture row"),
+            };
+            (at_ms, report)
+        })
+}
+
 fn observed_replay(step_ms: Option<u64>, pairing: bool) -> (Vec<Output>, Vec<String>) {
     let mut replay = Replay::tracking_with_pairing(false, pairing);
     let mut advanced = 1_300;
-    for line in include_str!("../../../../../tests/fixtures/dongle/standby-fast-power-off.csv")
-        .lines()
-        .filter(|line| !line.starts_with('#') && !line.is_empty())
-    {
-        let fields: Vec<_> = line.splitn(5, ',').collect();
-        let at_ms: u64 = fields[0].parse().unwrap();
+    for (at_ms, report) in rows(FAST_POWER_OFF) {
         if let Some(step) = step_ms {
             while advanced + step < at_ms {
                 advanced += step;
                 replay.advance(advanced);
             }
         }
-        let slot = fields[2].parse().unwrap();
-        let identity = fields[3].parse().unwrap();
-        match fields[1] {
-            "text" => {
-                replay.report(text(at_ms, slot, identity, fields[4].as_bytes()));
-            }
-            "pair" => {
-                replay.report(pair(at_ms, slot, identity, fields[4] == "1"));
-            }
-            "pose" => {
-                replay.report(pose(at_ms, slot, identity, 2, fields[4].parse().unwrap()));
-            }
-            "tick" => replay.advance(at_ms),
-            _ => panic!("unsupported synthetic fixture row"),
-        }
+        replay.step(at_ms, report);
         advanced = at_ms;
         if [1_059_444, 1_059_476, 1_059_484, 1_060_000, 1_119_603].contains(&at_ms) {
             let model = matching_published(&replay.display, replay.adapter.pairing_view());
@@ -497,33 +521,14 @@ fn saved_replay(fine_clock: bool) -> (Vec<Output>, Vec<String>) {
     let mut replay = Replay::tracking(true);
     let mut next_tick = 1_400;
     let mut standby_before_reconnect = false;
-    for line in include_str!("../../../../../tests/fixtures/dongle/nh4-standby.csv")
-        .lines()
-        .filter(|line| !line.starts_with('#') && !line.is_empty())
-    {
-        let fields: Vec<_> = line.splitn(5, ',').collect();
-        let at_ms: u64 = fields[0].parse().unwrap();
+    for (at_ms, report) in rows(SAVED) {
         if fine_clock {
             while next_tick < at_ms {
                 replay.advance(next_tick);
                 next_tick += 100;
             }
         }
-        let slot = fields[2].parse().unwrap();
-        let identity = fields[3].parse().unwrap();
-        match fields[1] {
-            "text" => {
-                replay.report(text(at_ms, slot, identity, fields[4].as_bytes()));
-            }
-            "pair" => {
-                replay.report(pair(at_ms, slot, identity, fields[4] == "1"));
-            }
-            "pose" => {
-                replay.report(pose(at_ms, slot, identity, 2, fields[4].parse().unwrap()));
-            }
-            "tick" => replay.advance(at_ms),
-            _ => panic!("unsupported synthetic fixture row"),
-        }
+        replay.step(at_ms, report);
         if at_ms == 4_000 {
             standby_before_reconnect = replay.standby(1);
             assert!(replay.advice.is_empty());
@@ -547,4 +552,197 @@ fn saved_replay(fine_clock: bool) -> (Vec<Output>, Vec<String>) {
 #[test]
 fn saved_status_apf_disconnect_and_reconnect_replay_is_independent_of_clock_cadence() {
     assert_eq!(saved_replay(false), saved_replay(true));
+}
+
+/// Follows the order of the runtime loop from a report to the two outlets.
+struct NoticeRun {
+    replay: Replay,
+    now_ms: u64,
+    switches: NotifyConfig,
+    vr: ClientState,
+    creating_map: bool,
+    shown: Vec<(u64, String)>,
+    log: Vec<String>,
+}
+
+struct Outlet<'a>(&'a mut Vec<String>);
+
+impl NoticeSink for Outlet<'_> {
+    fn push(&mut self, notice: &Notice) -> std::io::Result<()> {
+        self.0.extend(notice_line(notice, 90));
+        Ok(())
+    }
+}
+
+impl NoticeRun {
+    fn new() -> Self {
+        Self {
+            // The synthetic poses report an empty battery, which is not the subject here.
+            replay: Replay::tracking_with_display(TrackingDisplay::with_notices(0, 10), false),
+            now_ms: 1_300,
+            switches: NotifyConfig {
+                steamvr: true,
+                desktop: true,
+            },
+            vr: ClientState {
+                connected: true,
+                hmd_worn: Some(true),
+                ..ClientState::default()
+            },
+            creating_map: false,
+            shown: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+
+    fn step(&mut self, at_ms: u64, report: Option<RawReport>) {
+        self.now_ms = at_ms;
+        let display = &mut self.replay.display;
+        display.set_steamvr_running(self.vr.connected);
+        display.set_standby_notices(standby_notices_allowed(
+            self.switches,
+            Some(self.vr),
+            self.creating_map,
+        ));
+        self.replay.step(at_ms, report);
+        let Replay {
+            adapter, display, ..
+        } = &mut self.replay;
+        for notice in display.take_outlet_notices() {
+            let label = display.notice_label(&notice, adapter);
+            let (mut vr, mut desktop) = (Vec::new(), Vec::new());
+            let (line, result) = deliver(
+                &notice,
+                label,
+                self.switches,
+                Some(&mut Outlet(&mut vr)),
+                &mut Outlet(&mut desktop),
+            );
+            result.unwrap();
+            assert!(desktop.is_empty(), "no toast");
+            self.shown.extend(vr.into_iter().map(|line| (at_ms, line)));
+            self.log.push(line);
+        }
+    }
+
+    fn until(&mut self, at_ms: u64) {
+        while self.now_ms + 1_000 < at_ms {
+            self.step(self.now_ms + 1_000, None);
+        }
+        self.step(at_ms, None);
+    }
+
+    fn text(&mut self, slot: u8, body: &[u8]) {
+        let at_ms = self.now_ms + 1;
+        self.step(at_ms, Some(text(at_ms, slot, slot + 1, body)));
+    }
+
+    fn cut(&mut self, slot: u8) {
+        self.text(slot, b"APF");
+        let at_ms = self.now_ms + 1;
+        self.step(at_ms, Some(pair(at_ms, slot, slot + 1, true)));
+    }
+}
+
+fn standby_notice(tail: &str) -> String {
+    format!("トラッカー（…{tail}）の接続が切れました。電源ボタンを押して、電源を入れてください。")
+}
+
+#[test]
+fn a_recorded_long_loss_is_announced_once_when_the_tracker_goes_off() {
+    let mut run = NoticeRun::new();
+    for (at_ms, report) in rows(FAST_POWER_OFF) {
+        // These steps pass 720 s and 899 s of the loss without a notice.
+        while run.now_ms + 1_000 < at_ms {
+            run.step(run.now_ms + 1_000, None);
+            assert_eq!(run.shown.is_empty(), run.now_ms < 1_059_444);
+        }
+        run.step(at_ms, report);
+    }
+    let first = (1_059_444, standby_notice("1001"));
+    assert_eq!(run.shown, std::slice::from_ref(&first));
+    assert_eq!(run.log, ["スタンバイの通知: トラッカー B　出し先 VR"]);
+
+    // The tracker was switched on again, and goes off once more.
+    run.until(2_100_000);
+    run.text(1, b"p83:0:11");
+    run.text(1, b"p83:0:11");
+    run.cut(1);
+    run.until(2_200_000);
+    assert_eq!(run.shown, [first, (2_100_001, standby_notice("1001"))]);
+    assert_eq!(run.log.len(), 2);
+}
+
+#[test]
+fn a_power_off_and_the_status_of_another_tracker_are_not_announced() {
+    let mut run = NoticeRun::new();
+    for body in [
+        b"p83:987:11".as_slice(),
+        b"p83:987:0",
+        b"p83:0:0",
+        b"p83:0:8",
+        b"p83:0:555",
+    ] {
+        run.text(0, body);
+        run.text(1, body);
+    }
+    run.cut(1);
+    run.until(60_000);
+    assert!(run.shown.is_empty());
+    assert!(run.log.is_empty());
+}
+
+#[test]
+fn a_standby_outside_vr_is_neither_announced_then_nor_later() {
+    let blocked: [fn(&mut NoticeRun); 5] = [
+        |run| run.vr.hmd_worn = Some(false),
+        |run| run.vr.hmd_worn = None,
+        |run| run.vr.connected = false,
+        |run| run.creating_map = true,
+        |run| run.switches.steamvr = false,
+    ];
+    for block in blocked {
+        let mut run = NoticeRun::new();
+        let ready = (run.vr, run.creating_map, run.switches);
+        block(&mut run);
+        run.text(1, b"p83:0:11");
+        run.cut(1);
+        run.until(3_000);
+        (run.vr, run.creating_map, run.switches) = ready;
+        run.until(60_000);
+        assert!(run.shown.is_empty());
+        assert!(run.log.is_empty());
+        // The main window still shows it.
+        assert!(run.replay.standby(1));
+        run.text(2, b"p83:0:11");
+        assert_eq!(run.shown, [(60_001, standby_notice("1002"))]);
+    }
+}
+
+#[test]
+fn a_waiting_notice_keeps_the_name_of_the_tracker_that_went_off() {
+    let mut run = NoticeRun::new();
+    run.text(1, b"p83:0:11");
+    run.cut(1);
+    run.until(4_000);
+    run.text(2, b"p83:0:11");
+    run.cut(2);
+    // The slot is empty while the notice waits for the first one.
+    let slot = Slot::new(2).unwrap();
+    assert!(run.replay.adapter.log_label(slot).is_none());
+    run.until(12_000);
+    assert_eq!(
+        run.shown,
+        [
+            (1_301, standby_notice("1001")),
+            (12_000, standby_notice("1002"))
+        ]
+    );
+    assert_eq!(
+        run.log,
+        [
+            "スタンバイの通知: トラッカー B　出し先 VR",
+            "スタンバイの通知: トラッカー C　出し先 VR"
+        ]
+    );
 }

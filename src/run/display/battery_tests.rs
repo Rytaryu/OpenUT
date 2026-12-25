@@ -73,7 +73,7 @@ impl Run {
             return Vec::new();
         }
         self.display
-            .take_battery_notices()
+            .take_outlet_notices()
             .into_iter()
             .map(|notice| Shown {
                 at_ms: notice.at.0,
@@ -159,8 +159,7 @@ fn the_configured_threshold_applies_to_the_integrated_runtime() {
     std::fs::write(&path, "[notice]\nbattery_low_percent = 17\n").unwrap();
     let (config, warning) = WatchConfig::read(Some(&path));
     assert!(warning.is_none());
-    let display =
-        TrackingDisplay::with_battery_low_percent(config.engine.notice.battery_low_percent);
+    let display = TrackingDisplay::with_notices(config.engine.notice.battery_low_percent, 0);
     let (notices, _) = Run::new(display).replay(u64::MAX, true);
     assert_eq!(
         notices,
@@ -198,7 +197,7 @@ fn outlet_names_never_contain_a_complete_serial_or_a_hub_number() {
         percent: 18,
         charging: None,
     });
-    let notices = display.take_battery_notices();
+    let notices = display.take_outlet_notices();
     let [notice] = notices.as_slice() else {
         panic!("expected one battery notice");
     };

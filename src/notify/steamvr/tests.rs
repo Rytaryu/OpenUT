@@ -24,6 +24,7 @@ struct FakeClient {
     commands: RefCell<Vec<OverlayCommand>>,
     refuse_next: Cell<bool>,
     reject_full_image: Cell<bool>,
+    reject_layer: Cell<bool>,
 }
 
 impl FakeClient {
@@ -56,7 +57,10 @@ impl OverlayClient for FakeClient {
             return Err(command);
         }
         let reply = match &command {
-            OverlayCommand::CreateNotice { .. } => Ok(Some(CreatedOverlay::Notice(HANDLE))),
+            OverlayCommand::CreateNotice { .. } => Ok(Some(CreatedOverlay::Notice {
+                handle: HANDLE,
+                layer_error: self.reject_layer.get().then(|| "order rejected".into()),
+            })),
             OverlayCommand::SetImage { width: 2, .. } if self.reject_full_image.get() => {
                 Err("full image rejected".into())
             }
@@ -77,9 +81,22 @@ fn battery(percent: u8) -> Notice {
     }
 }
 
+fn standby() -> Notice {
+    Notice {
+        channel: Some(Channel::Vr),
+        ..notice(RuleId::N2)
+    }
+}
+
+/// Stands for the battery percentage in the drawn image of a standby notice.
+const STANDBY: u8 = 200;
+
 fn draw(image: &NoticeImage) -> io::Result<pixels::Image> {
     let width = if image.half_size { 1 } else { 2 };
-    let percent = image.battery.as_ref().unwrap().percent.unwrap();
+    let percent = match image.text.mark() {
+        pixels::Mark::Battery(percent) => percent.unwrap(),
+        pixels::Mark::Power => STANDBY,
+    };
     Ok(pixels::Image {
         width,
         height: 1,
@@ -123,6 +140,8 @@ fn replaces_a_notice_and_hides_ten_seconds_after_the_replacement() {
                 name: "OpenUT".into(),
                 width_m: 0.56,
                 transform: HMD_TRANSFORM,
+                sort_order: u32::MAX,
+                visible_in_dashboard: true,
             },
             image(2, 19),
             OverlayCommand::Show { handle: HANDLE },
@@ -253,7 +272,7 @@ fn displays_both_battery_notices_from_one_log_poll_in_order() {
 }
 
 #[test]
-fn only_vr_battery_pushes_are_drawn_and_old_connection_work_is_cleared() {
+fn only_vr_pushes_are_drawn_and_old_connection_work_is_cleared() {
     let mut overlay = NoticeOverlay::new(SHOW_FOR);
     let client = FakeClient::default();
     let now = Instant::now();
@@ -282,6 +301,11 @@ fn only_vr_battery_pushes_are_drawn_and_old_connection_work_is_cleared() {
         Notice {
             rule: RuleId::R5,
             ..battery(19)
+        },
+        notice(RuleId::N2),
+        Notice {
+            push: false,
+            ..standby()
         },
     ] {
         overlay.push(&unrelated);
@@ -390,7 +414,7 @@ fn a_full_worker_queue_does_not_force_another_render() {
 fn overlay_copy_keeps_battery_percentage_and_grouped_count_intact() {
     let mut notice = battery(19);
     notice.other_count = 4;
-    let text = BatteryText::from_notice(&notice).unwrap();
+    let text = VrText::from_notice(&notice).unwrap();
     let (headline, action) = text.phrases();
     assert_eq!(
         headline,
@@ -404,4 +428,127 @@ fn overlay_copy_keeps_battery_percentage_and_grouped_count_intact() {
         ]
     );
     assert_eq!(action, ["充電してください"]);
+}
+
+#[test]
+fn standby_copy_keeps_its_phrases_and_has_every_glyph() {
+    let mut notice = standby();
+    notice.other_count = 2;
+    let text = VrText::from_notice(&notice).unwrap();
+    let (headline, action) = text.phrases();
+    assert_eq!(
+        headline,
+        [
+            "トラッカー2",
+            "（…0001）",
+            "の接続が",
+            "切れました",
+            "（ほか2件）"
+        ]
+    );
+    assert_eq!(action, ["電源ボタンを押して、", "電源を入れてください"]);
+    assert_eq!(text.mark(), pixels::Mark::Power);
+    notice.target.serial_tail = None;
+    for host in [false, true] {
+        notice.target.host = host;
+        for notice in [&notice, &battery(100)] {
+            let text = VrText::from_notice(notice).unwrap();
+            let (headline, action) = text.phrases();
+            for character in headline.iter().chain(&action).flat_map(|line| line.chars()) {
+                assert!(pixels::REQUIRED.contains(character), "{character}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_notice_of_another_kind_waits_until_the_visible_one_expires() {
+    let kinds = [(battery(19), 19), (standby(), STANDBY)];
+    for ((first, first_image), (second, second_image)) in [
+        (kinds[0].clone(), kinds[1].clone()),
+        (kinds[1].clone(), kinds[0].clone()),
+    ] {
+        let mut overlay = NoticeOverlay::new(SHOW_FOR);
+        let client = FakeClient::default();
+        client.connect(1);
+        let now = Instant::now();
+        overlay.push(&first);
+        show(&mut overlay, &client, now);
+        assert_eq!(client.take_commands()[1], image(2, first_image));
+
+        overlay.push(&second);
+        let deadline = now + SHOW_FOR;
+        for at in [now, now + SHOW_FOR / 2, deadline - Duration::from_millis(1)] {
+            show(&mut overlay, &client, at);
+            assert!(client.take_commands().is_empty());
+        }
+        show(&mut overlay, &client, deadline);
+        assert_eq!(
+            client.take_commands(),
+            [
+                image(2, second_image),
+                OverlayCommand::Show { handle: HANDLE }
+            ]
+        );
+        tick(
+            &mut overlay,
+            &client,
+            deadline + SHOW_FOR - Duration::from_millis(1),
+        );
+        assert!(client.take_commands().is_empty());
+        tick(&mut overlay, &client, deadline + SHOW_FOR);
+        assert_eq!(
+            client.take_commands(),
+            [OverlayCommand::Hide { handle: HANDLE }]
+        );
+    }
+}
+
+#[test]
+fn a_waiting_standby_is_shown_before_a_waiting_battery_notice() {
+    let mut overlay = NoticeOverlay::new(SHOW_FOR);
+    let client = FakeClient::default();
+    client.connect(1);
+    let now = Instant::now();
+    overlay.push(&battery(19));
+    overlay.push(&standby());
+    overlay.push(&battery(18));
+    let mut shown = Vec::new();
+    for step in 0..3 {
+        show(&mut overlay, &client, now + SHOW_FOR * step);
+        shown.extend(
+            client
+                .take_commands()
+                .into_iter()
+                .filter(|command| matches!(command, OverlayCommand::SetImage { .. })),
+        );
+        assert_eq!(shown.len(), step as usize + 1);
+    }
+    assert_eq!(shown, [image(2, STANDBY), image(2, 19), image(2, 18)]);
+}
+
+#[test]
+fn a_rejected_layer_setting_is_reported_once_and_the_notice_still_shows() {
+    let mut overlay = NoticeOverlay::new(SHOW_FOR);
+    let client = FakeClient::default();
+    client.reject_layer.set(true);
+    let now = Instant::now();
+    let mut warnings = Vec::new();
+    for epoch in [1, 2] {
+        client.connect(epoch);
+        tick(&mut overlay, &client, now);
+        overlay.push(&standby());
+        for _ in 0..4 {
+            tick(&mut overlay, &client, now);
+            warnings.extend(overlay.take_layer_warning());
+        }
+        assert_eq!(
+            client.take_commands()[1..],
+            [image(2, STANDBY), OverlayCommand::Show { handle: HANDLE }]
+        );
+    }
+    assert_eq!(
+        warnings,
+        ["VR 内の通知をほかの画面より手前に表示する設定ができませんでした（order rejected）。"]
+    );
 }

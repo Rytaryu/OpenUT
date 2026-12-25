@@ -25,6 +25,16 @@ impl NoticeSink for Sink {
     }
 }
 
+fn standby(other_count: usize) -> Notice {
+    Notice {
+        rule: RuleId::N2,
+        channel: route(RuleId::N2, true),
+        battery_percent: None,
+        other_count,
+        ..notice(true, 0)
+    }
+}
+
 fn notice(steamvr_running: bool, percent: u8) -> Notice {
     Notice {
         rule: RuleId::B1,
@@ -148,5 +158,67 @@ fn the_log_line_keeps_the_group_and_hides_the_serial_even_when_an_outlet_fails()
         );
         assert!(!line.contains("0001"));
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+}
+
+#[test]
+fn a_standby_is_announced_only_to_a_user_in_the_headset() {
+    let worn = |connected, hmd_worn| {
+        Some(ClientState {
+            connected,
+            hmd_worn,
+            ..ClientState::default()
+        })
+    };
+    let on = |steamvr| NotifyConfig {
+        steamvr,
+        desktop: true,
+    };
+    let ready = worn(true, Some(true));
+    assert!(standby_notices_allowed(on(true), ready, false));
+    for (switches, vr, creating_map) in [
+        (on(false), ready, false),
+        (on(true), ready, true),
+        (on(true), None, false),
+        (on(true), worn(false, Some(true)), false),
+        (on(true), worn(true, Some(false)), false),
+        (on(true), worn(true, None), false),
+    ] {
+        assert!(!standby_notices_allowed(switches, vr, creating_map));
+    }
+}
+
+#[test]
+fn a_standby_notice_only_reaches_vr_and_leaves_one_anonymous_line() {
+    for (steamvr, others, expected) in [
+        (true, 0, "スタンバイの通知: トラッカー A　出し先 VR"),
+        (
+            true,
+            2,
+            "スタンバイの通知: トラッカー A　ほか 2 件　出し先 VR",
+        ),
+        // The switch can change between the check and the delivery.
+        (
+            false,
+            0,
+            "スタンバイの通知: トラッカー A　出し先 なし（設定でオフ）",
+        ),
+    ] {
+        let mut vr = Sink::default();
+        let mut desktop = Sink::default();
+        let (line, result) = deliver(
+            &standby(others),
+            Some(TrackerLabel('A')),
+            NotifyConfig {
+                steamvr,
+                desktop: true,
+            },
+            Some(&mut vr),
+            &mut desktop,
+        );
+        result.unwrap();
+        assert_eq!(line, expected);
+        assert_eq!(vr.percents.len(), usize::from(steamvr));
+        assert!(desktop.percents.is_empty());
     }
 }

@@ -82,6 +82,10 @@ fn rule_text(
             }
             (headline, Some("充電してください".into()))
         }
+        (RuleId::N2, Step::Raised) => (
+            format!("{target}の接続が切れました"),
+            Some("電源ボタンを押して、電源を入れてください".into()),
+        ),
         _ => return None,
     };
     Some(NoticeText { headline, action })
@@ -186,6 +190,12 @@ pub(super) mod tests {
                 "トラッカー2（…0001）の電池が少なくなっています（残り19%）",
                 Some("充電してください"),
             ),
+            (
+                N2,
+                Raised,
+                "トラッカー2（…0001）の接続が切れました",
+                Some("電源ボタンを押して、電源を入れてください"),
+            ),
         ];
         let forbidden = [
             "地図",
@@ -206,6 +216,8 @@ pub(super) mod tests {
             "R4",
             "R5",
             "B1",
+            "N2",
+            "スタンバイ",
         ];
         for (rule, step, headline, action) in cases {
             let mut notice = notice(rule);

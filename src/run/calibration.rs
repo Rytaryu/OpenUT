@@ -164,14 +164,17 @@ impl CalibrationRuntime {
 
     /// Notice delivery is best effort and must not stop tracker output.
     pub(super) fn service_notice(&mut self, log: &mut AppLog) {
-        if let Some(client) = &self.client
-            && let Some(notice) = &mut self.vr_notice
-            && let Err(error) = notice.update(client, Instant::now())
-        {
+        let Some((client, notice)) = self.client.as_ref().zip(self.vr_notice.as_mut()) else {
+            return;
+        };
+        if let Err(error) = notice.update(client, Instant::now()) {
             log.write(format_args!(
                 "VR 内に通知を表示できません（{}）。",
                 error.kind()
             ));
+        }
+        if let Some(line) = notice.take_layer_warning() {
+            log.write(format_args!("{line}"));
         }
     }
 

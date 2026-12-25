@@ -111,7 +111,7 @@ impl BatteryNotices {
         self.readings.retain(|conn, reading| {
             let active = connected().any(|tracker| tracker.conn == *conn);
             if !active && let Some(episode) = reading.pending {
-                notices.cancel_battery(episode);
+                notices.cancel(episode);
             }
             active
         });
@@ -131,7 +131,7 @@ impl BatteryNotices {
                 if reading.battery.take().is_some()
                     && let Some(episode) = reading.pending.take()
                 {
-                    notices.cancel_battery(episode);
+                    notices.cancel(episode);
                 }
                 continue;
             };
@@ -149,7 +149,7 @@ impl BatteryNotices {
             }
             if charging || battery.percent >= self.threshold {
                 if let Some(episode) = reading.pending.take() {
-                    notices.cancel_battery(episode);
+                    notices.cancel(episode);
                 }
                 continue;
             }

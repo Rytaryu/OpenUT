@@ -677,7 +677,7 @@ mod windows {
 
         // Prepare the output consumer before the reader can fill its bounded
         // queue. SteamVR and dashboard startup can take longer than that queue.
-        let mut progress = Progress::new(battery_low_percent);
+        let mut progress = Progress::new(battery_low_percent, notice_duration);
         progress.display.configure_connection_advice(
             config.k4.reconnect_hint_s.saturating_mul(1_000),
             operation_scope.pairing,
@@ -864,8 +864,16 @@ mod windows {
                     }
 
                     if let Some(notify) = &notify_ui {
+                        let switches = notify.snapshot();
                         progress.display.set_steamvr_running(
-                            calibration.steamvr_shows_notices(notify.snapshot().steamvr),
+                            calibration.steamvr_shows_notices(switches.steamvr),
+                        );
+                        progress.display.set_standby_notices(
+                            super::battery_notice::standby_notices_allowed(
+                                switches,
+                                calibration.client_state(),
+                                setup.as_ref().is_some_and(SetupRuntime::blocks_calibration),
+                            ),
                         );
                     }
 
@@ -1510,7 +1518,7 @@ mod windows {
                         writeln!(console, "{notice}").map_err(console_error)?;
                     }
                     if let Some(notify) = &notify_ui {
-                        deliver_battery_notices(
+                        deliver_notices(
                             notify,
                             &mut progress.display,
                             &tracking,
@@ -2053,7 +2061,7 @@ mod windows {
         }
     }
 
-    fn deliver_battery_notices(
+    fn deliver_notices(
         notify: &NotifyControl,
         display: &mut TrackingDisplay,
         tracking: &TrackerEvents,
@@ -2061,12 +2069,8 @@ mod windows {
         toast: &mut LazyToast,
         log: &mut AppLog,
     ) {
-        for notice in display.take_battery_notices() {
-            let tracker = notice
-                .tracker
-                .and_then(|key| u8::try_from(key.0).ok())
-                .and_then(openut_runtime::Slot::new)
-                .and_then(|slot| tracking.log_label(slot));
+        for notice in display.take_outlet_notices() {
+            let tracker = display.notice_label(&notice, tracking);
             let (line, result) = super::battery_notice::deliver(
                 &notice,
                 tracker,
@@ -2423,9 +2427,12 @@ mod windows {
     }
 
     impl Progress {
-        fn new(battery_low_percent: u8) -> Self {
+        fn new(battery_low_percent: u8, notice_duration: Option<Duration>) -> Self {
             Self {
-                display: TrackingDisplay::with_battery_low_percent(battery_low_percent),
+                display: TrackingDisplay::with_notices(
+                    battery_low_percent,
+                    notice_duration.map_or(0, |duration| duration.as_secs()),
+                ),
                 devices: 0,
                 console_at: 0,
                 log_at: 0,
