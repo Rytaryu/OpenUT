@@ -45,6 +45,9 @@ pub struct NoticeConfig {
     pub cooldown_s: u64,
     pub min_gap_s: u64,
     pub battery_low_percent: u8,
+    /// Only B1 reaches an outlet, so it gets a minimum gap and grouping of its own.
+    /// The other notices keep theirs, and SteamVR's state does not affect them.
+    pub battery_only_outlets: bool,
 }
 
 impl Default for NoticeConfig {
@@ -53,6 +56,7 @@ impl Default for NoticeConfig {
             cooldown_s: 300,
             min_gap_s: 10,
             battery_low_percent: 20,
+            battery_only_outlets: false,
         }
     }
 }

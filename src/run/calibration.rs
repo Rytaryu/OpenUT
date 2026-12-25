@@ -13,6 +13,7 @@ use crate::calib_flow::{
 };
 use crate::calib_history::AttemptStore;
 use crate::config::RunConfig;
+use crate::notify::{NoticeSink, SteamVrNotice};
 use crate::steamvr::{
     self,
     board::{BoardAction, Dashboard},
@@ -50,7 +51,7 @@ pub(super) struct CalibrationRuntime {
     setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
     last_notice: Option<&'static str>,
-    vr_notice: Option<crate::notify::SteamVrNotice>,
+    vr_notice: Option<SteamVrNotice>,
 }
 
 impl CalibrationRuntime {
@@ -109,6 +110,15 @@ impl CalibrationRuntime {
             .and_then(|path| calib_file::setup_invalidated(path).ok())
             .filter(|&invalidated| invalidated)
             .map(|_| calib_history::timestamp(unix_now_ms()));
+        let vr_notice = notice_duration.and_then(|show_for| {
+            let notice = SteamVrNotice::from_system_fonts(show_for);
+            if notice.is_none() {
+                log.write(format_args!(
+                    "VR 内の通知に使う日本語フォントが見つかりません。"
+                ));
+            }
+            notice
+        });
         Self {
             origin,
             path: path.clone(),
@@ -132,7 +142,36 @@ impl CalibrationRuntime {
             setup_invalidation: None,
             next_poll: Duration::ZERO,
             last_notice: None,
-            vr_notice: notice_duration.and_then(crate::notify::SteamVrNotice::from_system_fonts),
+            vr_notice,
+        }
+    }
+
+    /// Notices go to VR while SteamVR is connected. Like the log watcher, use the
+    /// desktop instead if the notice's font is missing.
+    pub(super) fn steamvr_shows_notices(&self, enabled: bool) -> bool {
+        (!enabled || self.vr_notice.is_some())
+            && self
+                .client
+                .as_ref()
+                .is_some_and(|client| client.state().connected)
+    }
+
+    pub(super) fn notice_sink(&mut self) -> Option<&mut dyn NoticeSink> {
+        self.vr_notice
+            .as_mut()
+            .map(|notice| notice as &mut dyn NoticeSink)
+    }
+
+    /// Notice delivery is best effort and must not stop tracker output.
+    pub(super) fn service_notice(&mut self, log: &mut AppLog) {
+        if let Some(client) = &self.client
+            && let Some(notice) = &mut self.vr_notice
+            && let Err(error) = notice.update(client, Instant::now())
+        {
+            log.write(format_args!(
+                "VR 内に通知を表示できません（{}）。",
+                error.kind()
+            ));
         }
     }
 
@@ -600,12 +639,7 @@ impl CalibrationRuntime {
             log.write(format_args!("{notice}"));
         }
         self.last_notice = notice;
-        if let Some(client) = &self.client
-            && let Some(notice) = &mut self.vr_notice
-        {
-            // Notice delivery is best effort and must not stop tracker output.
-            let _ = notice.update(client, self.origin + now);
-        }
+        self.service_notice(log);
         Ok(())
     }
 
@@ -1181,9 +1215,7 @@ mod notice_tests {
             setup_invalidation: None,
             next_poll: Duration::ZERO,
             last_notice: None,
-            vr_notice: Some(crate::notify::SteamVrNotice::for_test(Duration::from_secs(
-                10,
-            ))),
+            vr_notice: Some(SteamVrNotice::for_test(Duration::from_secs(10))),
         };
         let mut pipeline = Pipeline::from_config(NonZeroU32::MIN, 0, config);
         let mut console = Vec::new();

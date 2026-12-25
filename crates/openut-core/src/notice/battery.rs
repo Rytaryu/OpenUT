@@ -126,6 +126,13 @@ impl BatteryNotices {
                 reading.announced_without_serial = false;
             }
             let Some(battery) = tracker.battery else {
+                // Log records never clear a known value. A direct update can take
+                // it back, and the next value then starts over.
+                if reading.battery.take().is_some()
+                    && let Some(episode) = reading.pending.take()
+                {
+                    notices.cancel_battery(episode);
+                }
                 continue;
             };
             let previous = reading.battery.replace(battery);

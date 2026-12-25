@@ -59,7 +59,7 @@ fn run_watch(
 ) -> Result<(), String> {
     let root = discover::log_dir(log_dir.as_deref(), config.log_dir.as_deref());
     let toast_icons = (cfg!(windows) && (config.notify.desktop || desktop.is_some()))
-        .then(|| toast_icon_dir(&paths))
+        .then(|| paths.toast_icon_dir())
         .flatten();
     if let Some(input) = root
         .as_deref()
@@ -232,14 +232,6 @@ fn stop_vr_notices(vr: &mut Option<VrNotices>) {
             sink.shutdown(&vr.client);
         }
     }
-}
-
-fn toast_icon_dir(paths: &AppPaths) -> Option<PathBuf> {
-    paths
-        .app_log_dir
-        .as_deref()
-        .and_then(Path::parent)
-        .map(|root| root.join("icons"))
 }
 
 struct NoticeOutlets<'a> {

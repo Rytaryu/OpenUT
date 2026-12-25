@@ -18,6 +18,15 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
+    /// Where the images of desktop notifications are written.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn toast_icon_dir(&self) -> Option<PathBuf> {
+        self.app_log_dir
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|root| root.join("icons"))
+    }
+
     pub fn pose_compare_dir(&self) -> Option<PathBuf> {
         self.app_log_dir
             .as_ref()
