@@ -263,6 +263,7 @@ impl Context {
                 estimator.reset_all(Reason::SpaceChange, t);
                 reset = true;
             }
+            Row::Host(host) => estimator.host_changed(u32::from(host.dev), t),
             _ => {}
         }
         discarded.sort_unstable();

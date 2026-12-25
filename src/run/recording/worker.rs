@@ -922,6 +922,7 @@ impl Session<'_> {
             MotionRow::Gap(_) => "gap",
             MotionRow::Est(_) => "est",
             MotionRow::Setting(_) => "setting",
+            MotionRow::Host(_) => "host",
             MotionRow::Clock(_) => "clock",
             MotionRow::Footer(_) => "footer",
         };
