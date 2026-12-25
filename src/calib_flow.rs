@@ -30,6 +30,8 @@ pub use origin::{CalibrationComparisonDiagnostic, OriginChangeAction, SpaceObser
 #[cfg(test)]
 mod cs3_tests;
 #[cfg(test)]
+mod cs4_tests;
+#[cfg(test)]
 mod history_adaptive_tests;
 
 const SAVE_RETRY_INTERVAL: Duration = Duration::from_millis(500);
@@ -1056,7 +1058,14 @@ impl CalibrationFlow {
             }
         }
         if judge {
-            self.handle_origin_change(fingerprint, was_calibrating, previous_diagnostic, now);
+            // Read after invalidation, so a trial still active here has survived
+            // the same evidence that is about to be judged.
+            let trial = match (was_calibrating, &self.state) {
+                (false, _) => origin::TrialOutcome::NoTrial,
+                (true, State::Collecting(_) | State::Saving(_)) => origin::TrialOutcome::Continued,
+                (true, _) => origin::TrialOutcome::Ended,
+            };
+            self.handle_origin_change(fingerprint, trial, previous_diagnostic, now);
         }
         self.refresh_button_context(now);
     }
