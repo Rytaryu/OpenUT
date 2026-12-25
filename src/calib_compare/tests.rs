@@ -58,7 +58,8 @@ fn selected_methods_keep_order_and_reject_unknown_empty_or_repeated_names() {
             "accel-none",
             "hist-2",
             "hist-3",
-            "hist-5"
+            "hist-5",
+            "hist"
         ]
     );
 }
@@ -98,15 +99,109 @@ fn definitions_set_ranges_and_priors_without_changing_common_overrides() {
         let expected = match method {
             Method::Scale1 => prior,
             Method::Joint3 | Method::Static3 | Method::Accel3 => 0.03,
-            Method::Static5 | Method::Accel5 | Method::Hist2 | Method::Hist3 | Method::Hist5 => {
-                0.05
-            }
+            Method::Static5
+            | Method::Accel5
+            | Method::Hist2
+            | Method::Hist3
+            | Method::Hist5
+            | Method::Hist => 0.05,
             Method::Static10 | Method::Accel10 => 0.10,
             Method::StaticNone | Method::AccelNone => 1000.0,
             Method::Saved => unreachable!(),
         };
         assert_eq!(config.fit.scale_prior_sd, expected);
     }
+}
+
+#[test]
+fn adaptive_updates_reuse_ca16_precision_rules_and_legacy_keeps_eight_entry_rules() {
+    use openut_space::calib::{ScaleHistoryEntry, ScaleMode};
+    let mut trace = stage1_trace();
+    let mut config = trace.config.clone();
+    config.fit.scale_method = ScaleMethod::Staged;
+    config.fit.fix_scale = false;
+    config.fit.scale_prior_sd = 0.05;
+    let mut actual = ScaleHistory::default();
+    let mut expected = ScaleHistory::default();
+    let mut legacy = ScaleHistory::default();
+    let mut legacy_expected = ScaleHistory::default();
+    for i in 0..20 {
+        let scale = 1.01 + i as f64 * 0.001;
+        let se = 0.01 + (i % 5) as f64 * 0.002;
+        trace.started_at_unix_ms = i;
+        assert_eq!(
+            actual.prior(true, &config.fit),
+            expected.prior(true, &config.fit)
+        );
+        assert_eq!(
+            legacy.legacy_prior(true, &config.fit),
+            legacy_expected.legacy_prior(true, &config.fit)
+        );
+        let diagnostics = FigureEightDiagnostics {
+            scale_mode: Some(ScaleMode::Shrunk),
+            scale_estimator_used: Some(openut_space::calib::ScaleEstimator::Accel),
+            accel_scale: Some(scale),
+            scale_se_used: Some(se),
+            ..Default::default()
+        };
+        let name = format!("synthetic-{i}.json");
+        let entry = ScaleHistoryEntry {
+            completed_at: i.to_string(),
+            attempt: name.clone(),
+            scale,
+            se,
+            deviation: 0,
+        };
+        let (update, failure) =
+            history::update_adaptive(&mut actual, &trace, &name, &config, Some(&diagnostics));
+        assert!(failure.is_none());
+        assert_eq!(update, Some(expected.add(entry.clone())));
+        let (update, failure) =
+            history::update(&mut legacy, &trace, &name, &config, Some(&diagnostics));
+        assert!(failure.is_none());
+        assert_eq!(update, Some(legacy_expected.add_legacy(entry)));
+    }
+    assert_eq!(actual.entries.len(), 16);
+    assert_eq!(legacy.entries.len(), 8);
+    let adaptive_prior = actual.prior(true, &config.fit);
+    let legacy_prior = legacy.legacy_prior(true, &config.fit);
+    assert!((adaptive_prior.center - legacy_prior.center).abs() > 1e-4);
+    assert_eq!(adaptive_prior.sd, 0.01);
+    assert_eq!(legacy_prior.sd, 0.03);
+    for i in 0..2 {
+        trace.started_at_unix_ms = 20 + i;
+        let diagnostics = FigureEightDiagnostics {
+            scale_mode: Some(ScaleMode::Shrunk),
+            scale_estimator_used: Some(openut_space::calib::ScaleEstimator::Accel),
+            accel_scale: Some(1.15),
+            scale_se_used: Some(0.01),
+            ..Default::default()
+        };
+        let expected_legacy_z = (1.15 - legacy.median().unwrap()) / 0.01_f64.hypot(0.03);
+        let (old_update, _) = history::update(
+            &mut legacy,
+            &trace,
+            "outlier.json",
+            &config,
+            Some(&diagnostics),
+        );
+        let (new_update, _) = history::update_adaptive(
+            &mut actual,
+            &trace,
+            "outlier.json",
+            &config,
+            Some(&diagnostics),
+        );
+        assert!((old_update.unwrap().z.unwrap() - expected_legacy_z).abs() < 1e-12);
+        assert_eq!(old_update.unwrap().deviation, 1);
+        assert_eq!(new_update.unwrap().deviation, 1);
+        assert_eq!(old_update.unwrap().reset, i == 1);
+        assert_eq!(new_update.unwrap().reset, i == 1);
+        assert_eq!(legacy.suspended, i == 0);
+        assert_eq!(actual.suspended, i == 0);
+    }
+    assert_eq!(legacy.entries.len(), 2);
+    assert_eq!(actual.entries.len(), 2);
 }
 
 #[test]

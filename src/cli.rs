@@ -45,9 +45,11 @@ const CALIB_COMPARE_OPTIONS: &str = "\
 フォルダーのJSON記録を試行の開始時刻の順に比べます。同じ時刻ならファイル名の順に並べます。入力は書き換えません。
   --methods a,b,...（指定した順に出力）
   saved, scale1, joint-3, static-3, static-5, static-10, static-none,
-  accel-3, accel-5, accel-10, accel-none, hist-2, hist-3, hist-5
+  accel-3, accel-5, accel-10, accel-none, hist-2, hist-3, hist-5, hist
   --history-clear-before FILE（その記録の前で履歴を消去。複数指定可）
 履歴はフォルダー内の完了した試行の八の字の推定から作ります。
+hist は標準誤差から履歴の中心と幅を求め、地図が替わった印のある記録の前で履歴を消去します。
+hist-2・hist-3・hist-5 は12/15の規則で計算します。消去の指定はすべての履歴に適用します。
 完了後の倍率は評価用の参考値で、履歴には使いません。
 再生の引数はすべての方式に当てます。使える引数は calib-replay --help を参照してください。
 次の引数は使えません。
@@ -230,6 +232,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             println!("{}", openut::pose_quality::USAGE);
             println!("{}", openut::motion_record::command::USAGE);
             println!("{}", openut::motion_eval::USAGE);
+            println!("{}", openut::motion_eval::RUNAWAYS_HELP);
             println!("openut --version");
             Ok(())
         }
@@ -1233,6 +1236,75 @@ mod command_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn calib_compare_hist_matches_the_actual_calib_replay_prior_arguments() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let directory = env::temp_dir().join(format!(
+            "openut-ca17-cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&directory).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-synthetic/scale-107-accel.json");
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(fixture).unwrap()).unwrap();
+        for i in 0..4 {
+            let mut value = raw.clone();
+            value["started_at_unix_ms"] = i.into();
+            value["config"]["fit"]["scale_se_max"] = 0.2.into();
+            value.as_object_mut().unwrap().remove("after");
+            fs::write(
+                directory.join(format!("{i}.json")),
+                serde_json::to_vec(&value).unwrap(),
+            )
+            .unwrap();
+        }
+        let parsed = parse_calib_compare(
+            [
+                directory.clone().into_os_string(),
+                "--methods".into(),
+                "accel-5,hist-3,hist".into(),
+            ]
+            .into_iter(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            parsed.methods,
+            [Method::Accel5, Method::Hist3, Method::Hist]
+        );
+        let report = calib_compare::compare_directory(&directory, &parsed.methods, |_| {}).unwrap();
+        let record = &report.records[3];
+        let prior = record.history.as_ref().unwrap().adaptive.prior;
+        assert_eq!(prior.source, openut_space::calib::ScalePriorSource::History);
+        let flags = [
+            ("--scale-method", "staged".to_owned()),
+            ("--scale-estimator", "accel".to_owned()),
+            ("--scale-prior-center", prior.center.to_string()),
+            ("--scale-prior-sd", prior.sd.to_string()),
+            ("--min-scale", "0.85".to_owned()),
+            ("--max-scale", "1.15".to_owned()),
+        ];
+        let args = std::iter::once(directory.join(&record.file_name).into_os_string()).chain(
+            flags
+                .into_iter()
+                .flat_map(|(flag, value)| [flag.into(), OsString::from(value)]),
+        );
+        let options = parse_calib_replay(args).unwrap().unwrap();
+        let mut diagnostic = Vec::new();
+        let (_, direct, _) =
+            replay_file(&options.path, &options.overrides, &mut diagnostic).unwrap();
+        let fit = direct.trace.diagnostics.unwrap().fit.unwrap().fit.unwrap();
+        let actual = record.methods[2].transform.unwrap();
+        assert_eq!(actual.axis_map, fit.axis_map);
+        assert_eq!(actual.position_offset_ms, fit.offset_ms);
+        assert!((actual.calibration.scale - fit.calibration.scale).abs() < 1e-9);
+        assert!((actual.calibration.yaw_rad - fit.calibration.yaw_rad).abs() < 1e-9);
+        assert!((actual.calibration.translation - fit.calibration.translation).norm() < 1e-9);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

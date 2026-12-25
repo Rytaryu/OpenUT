@@ -133,7 +133,7 @@ fn readme_lists_each_start_outcome_and_after_presence_and_omission_count() {
     assert!(text.contains("の終了状態: 失敗: キャリブレーション結果の保存に失敗\n"));
     assert!(text.contains("の完了後の記録: あり\n"));
     assert!(text.contains("の完了後の記録: なし\n"));
-    assert!(text.contains("試行の記録: 2件を除外（読めない）\n"));
+    assert!(text.contains("calibration-attempts/ のファイルを2件除きました（読めない）\n"));
 }
 
 #[test]

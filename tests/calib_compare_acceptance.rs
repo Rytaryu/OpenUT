@@ -385,6 +385,12 @@ fn every_replay_method_matches_an_independent_replay_on_the_same_fixed_samples()
                             0.05
                         };
                 }
+                Method::Hist => {
+                    config.fit.scale_estimator = ScaleEstimator::Accel;
+                    let prior = record.history.as_ref().unwrap().adaptive.prior;
+                    config.fit.scale_prior_center = prior.center;
+                    config.fit.scale_prior_sd = prior.sd;
+                }
                 Method::Saved => unreachable!(),
             }
             let replayed = replay_attempt(&trace, config).unwrap();
@@ -423,7 +429,8 @@ fn every_replay_method_matches_an_independent_replay_on_the_same_fixed_samples()
             checked += 1;
         }
     }
-    assert_eq!(checked, 26);
+    // The original 26 cases plus hist on both published synthetic records.
+    assert_eq!(checked, 28);
     assert!(compared.cells.iter().all(|cell| cell.source == cell.target));
 }
 

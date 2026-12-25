@@ -126,7 +126,7 @@ impl UpdateFailure {
         let (tone, text) = match self {
             F::NotInstalled => (
                 Tone::Waiting,
-                "このOpenUTでは更新できません。\nダウンロードページから入れてください".to_owned(),
+                "ダウンロードページからインストールしてください".to_owned(),
             ),
             F::SteamVr => (
                 Tone::Waiting,
@@ -150,8 +150,7 @@ impl UpdateFailure {
             ),
             F::Location => (
                 Tone::Fault,
-                "インストーラーを保存できませんでした。\nダウンロードページから入れてください"
-                    .to_owned(),
+                "更新できませんでした。ダウンロードページからインストールしてください".to_owned(),
             ),
             F::Download => (Tone::Fault, "ダウンロードできませんでした".to_owned()),
             F::InvalidFile => (
@@ -175,7 +174,7 @@ impl ReportState {
             return false;
         }
         self.working = true;
-        self.notices = vec![Inline::new(Tone::Working, "ファイルを作っています")];
+        self.notices = vec![Inline::new(Tone::Working, "ファイルを作成しています")];
         true
     }
 
@@ -185,7 +184,7 @@ impl ReportState {
         self.notices.clear();
         let Ok(explorer_opened) = result else {
             self.notices
-                .push(Inline::new(Tone::Fault, "ファイルを作れませんでした"));
+                .push(Inline::new(Tone::Fault, "ファイルを作成できませんでした"));
             return;
         };
         self.notices.push(Inline::new(
@@ -800,7 +799,7 @@ mod tests {
                 assert!(!state.begin_install(Busy::default()));
                 assert_eq!(
                     state.update_notice.as_ref().unwrap().text,
-                    "このOpenUTでは更新できません。\nダウンロードページから入れてください"
+                    "ダウンロードページからインストールしてください"
                 );
                 state.installed = true;
                 assert_eq!(state.can_offer_install(), integrated);
@@ -877,8 +876,13 @@ mod tests {
     fn install_failure_copy_keeps_recoverable_conditions_separate_from_failed_operations() {
         for (reason, expected, tone) in [
             (
+                UpdateFailure::NotInstalled,
+                "ダウンロードページからインストールしてください",
+                Tone::Waiting,
+            ),
+            (
                 UpdateFailure::Location,
-                "ダウンロードページから入れてください",
+                "更新できませんでした。ダウンロードページからインストールしてください",
                 Tone::Fault,
             ),
             (
@@ -894,7 +898,8 @@ mod tests {
         ] {
             let notice = reason.inline("0.1.0-beta.2");
             assert_eq!(notice.tone, tone);
-            assert!(notice.text.contains(expected));
+            assert_eq!(notice.text, expected);
+            assert_eq!(notice.text.lines().count(), 1);
             assert!(!notice.text.contains("https://"));
         }
         let mut missing = Cards {
@@ -917,6 +922,10 @@ mod tests {
     fn report_success_is_one_line_and_keeps_folder_opening_errors() {
         let mut state = ReportState::default();
         assert!(state.begin());
+        assert_eq!(
+            state.notices,
+            vec![Inline::new(Tone::Working, "ファイルを作成しています")]
+        );
         assert!(!state.begin());
         state.finished(Ok(false));
         assert!(!state.working);
@@ -935,7 +944,7 @@ mod tests {
         state.finished(Err(()));
         assert_eq!(
             state.notices,
-            vec![Inline::new(Tone::Fault, "ファイルを作れませんでした")]
+            vec![Inline::new(Tone::Fault, "ファイルを作成できませんでした")]
         );
     }
 
