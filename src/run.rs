@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+pub mod battery_notice;
 #[cfg(windows)]
 mod calibration;
 #[cfg(any(windows, test))]
@@ -236,6 +237,8 @@ mod windows {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use openut_bridge::{DeviceEntry, MAX_DEVICES, Payload};
+    use openut_core::notice::Notice;
+    use openut_core::rules::R5Config;
     use openut_core::time::{LogTime, UtcOffset};
     use openut_dongle::guard::ServerGuard;
     use openut_dongle::process_windows::ProcessList;
@@ -251,6 +254,7 @@ mod windows {
 
     use openut_runtime::setup::Failure;
 
+    use super::battery_notice::NotifyControl;
     use super::calibration::CalibrationRuntime;
     use super::capture::{CaptureItem, capture_prepared, drain_after_stop};
     use super::display::{TrackingDisplay, input::TrackerEvents};
@@ -278,6 +282,7 @@ mod windows {
     use super::stop_windows::ConsoleStop;
     use crate::bridge_out::BridgeOut;
     use crate::config::{K4Settings, RunConfig};
+    use crate::notify::{DesktopToast, NoticeSink};
     use crate::paths::{AppPaths, RestartHandoffFile, TrackerNamesFile, TrackerNamesLoadNotice};
 
     use openut_runtime::power::{PowerAction, PowerConfig, PowerInput, PowerOutput};
@@ -297,12 +302,15 @@ mod windows {
         pub(super) known_values: Option<Arc<std::sync::Mutex<crate::report::KnownValues>>>,
         pub(super) steamvr: Option<Arc<std::sync::Mutex<super::trial_io::SteamVrConnection>>>,
         pub(super) estimate: Option<super::estimate_io::EstimateControl>,
+        pub(super) notify: Option<NotifyControl>,
     }
 
     struct RunSettings {
         config: RunConfig,
         frequency: FrequencySettings,
         notice_duration: Option<Duration>,
+        battery_low_percent: u8,
+        toast_icons: Option<PathBuf>,
         prior_path: Option<PathBuf>,
     }
 
@@ -339,9 +347,10 @@ mod windows {
         log.write(format_args!("OpenUT を起動します。"));
         let (config, warning) = RunConfig::read(paths.config.as_deref());
         let (watch_config, _) = crate::config::WatchConfig::read(paths.config.as_deref());
-        let notice_duration = watch_config
+        // The switches can be turned on later, so prepare the VR outlet either way.
+        let notice_duration = ui
             .notify
-            .steamvr
+            .is_some()
             .then(|| Duration::from_secs(watch_config.steamvr_show_s));
         if let Some(warning) = warning {
             if matches!(
@@ -368,6 +377,8 @@ mod windows {
                 config,
                 frequency,
                 notice_duration,
+                battery_low_percent: watch_config.engine.notice.battery_low_percent,
+                toast_icons: paths.toast_icon_dir(),
                 prior_path: paths.estimate_prior,
             },
             features,
@@ -399,13 +410,20 @@ mod windows {
             known_values: report_known_values,
             steamvr: steamvr_ui,
             estimate: estimate_ui,
+            notify: notify_ui,
         } = ui;
         let RunSettings {
             config,
             frequency,
             notice_duration,
+            battery_low_percent,
+            toast_icons,
             prior_path,
         } = settings;
+        let mut toast = LazyToast {
+            icons: toast_icons,
+            toast: None,
+        };
         let mut firmware_notices = crate::verified::FirmwareNotices::new(
             crate::verified::Verified::embedded()
                 .map_err(|_| "確かめたファームウェアの一覧を読み取れませんでした。".to_owned())?,
@@ -619,7 +637,7 @@ mod windows {
 
         // Prepare the output consumer before the reader can fill its bounded
         // queue. SteamVR and dashboard startup can take longer than that queue.
-        let mut progress = Progress::new();
+        let mut progress = Progress::new(battery_low_percent);
         progress.display.configure_connection_advice(
             config.k4.reconnect_hint_s.saturating_mul(1_000),
             operation_scope.pairing,
@@ -787,6 +805,8 @@ mod windows {
                                 log,
                             )
                             .map_err(console_error)?;
+                    } else {
+                        calibration.service_notice(log);
                     }
                     let timeout =
                         if transport.active() || transport.needs_tick() || !events.is_empty() {
@@ -801,6 +821,12 @@ mod windows {
                     };
                     if interrupted() {
                         break Ok(());
+                    }
+
+                    if let Some(notify) = &notify_ui {
+                        progress.display.set_steamvr_running(
+                            calibration.steamvr_shows_notices(notify.snapshot().steamvr),
+                        );
                     }
 
                     let mut setup_observation = None;
@@ -1432,6 +1458,16 @@ mod windows {
                     ) {
                         writeln!(console, "{notice}").map_err(console_error)?;
                     }
+                    if let Some(notify) = &notify_ui {
+                        deliver_battery_notices(
+                            notify,
+                            &mut progress.display,
+                            &tracking,
+                            &mut calibration,
+                            &mut toast,
+                            log,
+                        );
+                    }
 
                     let setup_flow = setup.as_ref().map(SetupRuntime::flow);
                     progress.display.update_map_and_calibration(
@@ -1944,6 +1980,50 @@ mod windows {
         }
     }
 
+    /// Notification images are written when the first notice needs them.
+    struct LazyToast {
+        icons: Option<PathBuf>,
+        toast: Option<DesktopToast>,
+    }
+
+    impl NoticeSink for LazyToast {
+        fn push(&mut self, notice: &Notice) -> io::Result<()> {
+            self.toast
+                .get_or_insert_with(|| {
+                    DesktopToast::new(R5Config::default().wait_s, self.icons.as_deref())
+                })
+                .push(notice)
+        }
+    }
+
+    fn deliver_battery_notices(
+        notify: &NotifyControl,
+        display: &mut TrackingDisplay,
+        tracking: &TrackerEvents,
+        calibration: &mut CalibrationRuntime,
+        toast: &mut LazyToast,
+        log: &mut AppLog,
+    ) {
+        for notice in display.take_battery_notices() {
+            let tracker = notice
+                .tracker
+                .and_then(|key| u8::try_from(key.0).ok())
+                .and_then(openut_runtime::Slot::new)
+                .and_then(|slot| tracking.log_label(slot));
+            let (line, result) = super::battery_notice::deliver(
+                &notice,
+                tracker,
+                notify.snapshot(),
+                calibration.notice_sink(),
+                toast,
+            );
+            log.write(format_args!("{line}"));
+            if let Err(error) = result {
+                log.write(format_args!("通知を出力できません（{}）。", error.kind()));
+            }
+        }
+    }
+
     fn log_firmware_notices(
         notices: &mut crate::verified::FirmwareNotices,
         events: &[openut_runtime::Output],
@@ -2286,9 +2366,9 @@ mod windows {
     }
 
     impl Progress {
-        fn new() -> Self {
+        fn new(battery_low_percent: u8) -> Self {
             Self {
-                display: TrackingDisplay::new(),
+                display: TrackingDisplay::with_battery_low_percent(battery_low_percent),
                 devices: 0,
                 console_at: 0,
                 log_at: 0,

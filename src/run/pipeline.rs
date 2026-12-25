@@ -1894,7 +1894,7 @@ fn raw_pose(sample: &PoseSample) -> Option<Pose> {
     Some(Pose { position, rotation })
 }
 
-fn safe_label(label: TrackerLabel) -> char {
+pub(super) fn safe_label(label: TrackerLabel) -> char {
     if label.0.is_ascii_uppercase() {
         label.0
     } else {

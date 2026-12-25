@@ -5,7 +5,7 @@ use openut_core::display::{
 };
 use openut_core::engine::{Engine, EngineConfig, Output as EngineOutput};
 use openut_core::event::{Battery, Event, PoseStatus, Timed};
-use openut_core::notice::Notice;
+use openut_core::notice::{Notice, NoticeConfig};
 use openut_core::rules::{R5Config, RuleId, Step};
 use openut_core::state::{Connection, Snapshot};
 use openut_core::time::{LogTime, UtcOffset};
@@ -22,6 +22,8 @@ mod connection;
 pub(super) mod input;
 mod rf_status;
 
+#[cfg(test)]
+mod battery_tests;
 #[cfg(test)]
 mod estimate_tests;
 #[cfg(test)]
@@ -40,7 +42,9 @@ pub(super) struct TrackingDisplay {
     map: MapView,
     calibration: CalibrationView,
     connection: connection::ConnectionGuidance,
+    advice: Vec<String>,
     batteries: [Option<Battery>; Slot::COUNT],
+    battery_notices: Vec<Notice>,
     client_wifi_failures: BTreeSet<TrackerKey>,
     pending_client_wifi_failures: Vec<TrackerKey>,
     inherited_host: Option<Slot>,
@@ -57,12 +61,26 @@ pub(super) struct TrackingDisplay {
 
 impl TrackingDisplay {
     pub(super) fn new() -> Self {
+        Self::with_battery_low_percent(NoticeConfig::default().battery_low_percent)
+    }
+
+    pub(super) fn with_battery_low_percent(battery_low_percent: u8) -> Self {
         Self {
-            engine: Engine::new(EngineConfig::default()),
+            engine: Engine::new(EngineConfig {
+                notice: NoticeConfig {
+                    battery_low_percent,
+                    // R1 to R3 stay on the console and in the main window.
+                    battery_only_outlets: true,
+                    ..NoticeConfig::default()
+                },
+                ..EngineConfig::default()
+            }),
             map: MapView::Unknown,
             calibration: CalibrationView::Unknown,
             connection: connection::ConnectionGuidance::new(30_000, false),
+            advice: Vec::new(),
             batteries: [None; Slot::COUNT],
+            battery_notices: Vec::new(),
             client_wifi_failures: BTreeSet::new(),
             pending_client_wifi_failures: Vec::new(),
             inherited_host: None,
@@ -108,10 +126,27 @@ impl TrackingDisplay {
         }
     }
 
-    /// Keep passive battery observations out of the notice engine.
+    /// Copy the battery values shown in the device rows. `take_battery_notices`
+    /// gives the same values to the engine, once it has the connection events.
     pub(super) fn update_batteries(&mut self, tracking: &input::TrackerEvents) {
         self.batteries = tracking.batteries();
         self.inherited_host = tracking.inherited_host();
+    }
+
+    /// Choose where the battery notices that come out from now on are shown.
+    pub(super) fn set_steamvr_running(&mut self, on: bool) {
+        self.engine.set_steamvr_running(on);
+    }
+
+    /// Judge the values of the last `update_batteries` and take the notices that
+    /// are due. Call it after applying the events that came with those values, so
+    /// that a value never reaches the previous or the next connection of its slot.
+    pub(super) fn take_battery_notices(&mut self) -> Vec<Notice> {
+        for (slot, battery) in (0..).zip(self.batteries) {
+            self.engine.observe_battery(TrackerKey(slot), battery);
+        }
+        self.drain_engine();
+        std::mem::take(&mut self.battery_notices)
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -261,16 +296,28 @@ impl TrackingDisplay {
             });
     }
 
+    /// Separate the battery notices for the outlets from the console advice.
+    fn drain_engine(&mut self) {
+        for output in self.engine.drain() {
+            let EngineOutput::Notice(mut notice) = output else {
+                continue;
+            };
+            if notice.rule == RuleId::B1 {
+                if notice.push {
+                    let snapshot = self.engine.snapshot();
+                    sanitize_label(&mut notice.target, &snapshot, notice.serial.as_ref());
+                    self.battery_notices.push(notice);
+                }
+            } else {
+                let line = self.advice(notice);
+                self.advice.extend(line);
+            }
+        }
+    }
+
     fn drain_advice(&mut self) -> Vec<String> {
-        let mut advice: Vec<_> = self
-            .engine
-            .drain()
-            .into_iter()
-            .filter_map(|output| match output {
-                EngineOutput::Notice(notice) => self.advice(notice),
-                _ => None,
-            })
-            .collect();
+        self.drain_engine();
+        let mut advice = std::mem::take(&mut self.advice);
         let snapshot = self.snapshot();
         advice.extend(
             std::mem::take(&mut self.pending_client_wifi_failures)

@@ -2,14 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use crate::event::{Event, MapCreationKind, Timed};
+use crate::event::{Battery, Event, MapCreationKind, Timed};
 use crate::notice::battery::BatteryNotices;
 use crate::notice::{Notice, NoticeConfig, NoticeScheduler, is_sync_rule};
 use crate::rules::{Detection, Rules, RulesConfig};
 use crate::state::{DEFAULT_DUP_MS, Snapshot, State};
 use crate::summary::{Summaries, Summary, SummaryConfig, SummarySource};
 use crate::time::{LogDate, LogTime, UtcOffset};
+use crate::tracker::TrackerKey;
 
+#[cfg(test)]
+mod battery_outlet_tests;
 #[cfg(test)]
 mod battery_tests;
 #[cfg(test)]
@@ -125,6 +128,8 @@ pub struct Engine {
     detections: Vec<Detection>,
     detection_offsets: Vec<UtcOffset>,
     notices: NoticeScheduler,
+    /// The schedule for B1 with `NoticeConfig::battery_only_outlets`.
+    battery_schedule: Option<NoticeScheduler>,
     battery_notices: BatteryNotices,
     summaries: Summaries,
     closed_days: Vec<Summary>,
@@ -146,6 +151,10 @@ impl Engine {
         Self {
             state: State::new(cfg.state.dup_ms),
             notices: NoticeScheduler::new(cfg.notice.clone()),
+            battery_schedule: cfg
+                .notice
+                .battery_only_outlets
+                .then(|| NoticeScheduler::new(cfg.notice.clone())),
             battery_notices: BatteryNotices::new(cfg.notice.battery_low_percent),
             cfg,
             rules: Rules::default(),
@@ -202,7 +211,9 @@ impl Engine {
             );
         }
         self.record_detections(first, false);
-        self.notices.advance_to(at);
+        for schedule in self.schedules() {
+            schedule.advance_to(at);
+        }
         let long_losses = self
             .summaries
             .advance_to(at, self.offset, self.cfg.rules.r5.wait_s);
@@ -258,8 +269,28 @@ impl Engine {
             }
         );
         self.record_detections(first, setup_dismissal);
-        self.battery_notices
-            .observe(&after, &mut self.notices, &mut self.rules);
+        self.observe_batteries(&after);
+    }
+
+    /// Updates a connected tracker's battery without a log record. Only B1 notices
+    /// use it: phases, rules, summaries and other notices stay as they are.
+    /// `None` takes the value back, which discards a B1 that is still waiting.
+    pub fn observe_battery(&mut self, tracker: TrackerKey, battery: Option<Battery>) {
+        if self.state.set_battery(tracker, battery) {
+            self.observe_batteries(&self.snapshot());
+        }
+    }
+
+    fn observe_batteries(&mut self, snapshot: &Snapshot) {
+        self.battery_notices.observe(
+            snapshot,
+            self.battery_schedule.as_mut().unwrap_or(&mut self.notices),
+            &mut self.rules,
+        );
+    }
+
+    fn schedules(&mut self) -> impl Iterator<Item = &mut NoticeScheduler> {
+        std::iter::once(&mut self.notices).chain(&mut self.battery_schedule)
     }
 
     pub fn note_line(&mut self, file: FileKind, at: Option<LogTime>, quality: LineQuality) {
@@ -344,21 +375,34 @@ impl Engine {
             .next_deadline()
             .into_iter()
             .chain(self.notices.next_deadline())
+            .chain(
+                self.battery_schedule
+                    .as_ref()
+                    .and_then(NoticeScheduler::next_deadline),
+            )
             .chain(summary_tick)
             .min()
     }
 
     pub fn set_catching_up(&mut self, on: bool) {
         let snapshot = self.snapshot();
-        self.battery_notices
-            .set_catching_up(on, &snapshot, &mut self.notices, &mut self.rules);
-        self.notices.set_catching_up(on, snapshot.at);
+        self.battery_notices.set_catching_up(
+            on,
+            &snapshot,
+            self.battery_schedule.as_mut().unwrap_or(&mut self.notices),
+            &mut self.rules,
+        );
+        for schedule in self.schedules() {
+            schedule.set_catching_up(on, snapshot.at);
+        }
     }
 
     /// Suppresses delivery while the app considers Hub stopped or starting.
     pub fn set_hub_down(&mut self, on: bool) {
         self.battery_notices.set_hub_down(on);
-        self.notices.set_hub_down(on);
+        for schedule in self.schedules() {
+            schedule.set_hub_down(on);
+        }
     }
 
     /// Holds map synchronization and initial alignment advice during setup.
@@ -378,7 +422,9 @@ impl Engine {
 
     /// Selects the current destination for notices intended for VR.
     pub fn set_steamvr_running(&mut self, on: bool) {
-        self.notices
+        self.battery_schedule
+            .as_mut()
+            .unwrap_or(&mut self.notices)
             .set_steamvr_running(on, self.now.unwrap_or(LogTime(0)));
     }
 
@@ -392,7 +438,9 @@ impl Engine {
         self.offset = UtcOffset(0);
         self.detections.clear();
         self.detection_offsets.clear();
-        self.notices.rebuild();
+        for schedule in self.schedules() {
+            schedule.rebuild();
+        }
         self.battery_notices.rebuild();
         self.stats = EngineStats {
             pushes: self.stats.pushes,
@@ -402,9 +450,12 @@ impl Engine {
 
     pub fn drain(&mut self) -> Vec<Output> {
         self.detection_offsets.clear();
-        let notices = self
-            .notices
-            .drain_with(|episode| self.battery_notices.mark_delivered(episode));
+        let mut notices = Vec::new();
+        for schedule in std::iter::once(&mut self.notices).chain(&mut self.battery_schedule) {
+            notices.extend(
+                schedule.drain_with(|episode| self.battery_notices.mark_delivered(episode)),
+            );
+        }
         let pushes = notices.iter().filter(|notice| notice.push).count() as u64;
         self.stats.pushes = self.stats.pushes.saturating_add(pushes);
         let run_pushes = self.stats.pushes;

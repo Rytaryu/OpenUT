@@ -297,6 +297,13 @@ impl TrackerEvents {
         })
     }
 
+    /// The anonymous name of a slot's current occupant, as used in the app log.
+    pub(in crate::run) fn log_label(&self, slot: Slot) -> Option<TrackerLabel> {
+        self.slots[slot.index()]
+            .as_ref()
+            .map(|observation| observation.label)
+    }
+
     pub(crate) fn outcome(&mut self, at_ms: u64, send: &Send, outcome: SendOutcome) -> Vec<Output> {
         if let openut_runtime::SendKind::Pairing(intent) = send.kind {
             return self.pairing_input(

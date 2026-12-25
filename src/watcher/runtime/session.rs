@@ -11,7 +11,7 @@ use crate::config::{NotifyConfig, WatchConfig};
 use crate::discover;
 use crate::paths::AppPaths;
 
-use super::{check_output_paths, run_watch, toast_icon_dir};
+use super::{check_output_paths, run_watch};
 
 #[derive(Clone)]
 pub(super) struct Selections {
@@ -148,7 +148,7 @@ impl WatchSession {
             .as_deref()
             .ok_or("設定の保存先を確認できませんでした")?;
         let discovered = discover::log_dir(None, selections.log_dir.as_deref());
-        let icons = toast_icon_dir(&self.paths);
+        let icons = self.paths.toast_icon_dir();
         for input in selections.log_dir.iter().chain(discovered.iter()) {
             check_output_paths(&self.paths, icons.as_deref(), input, true)?;
         }

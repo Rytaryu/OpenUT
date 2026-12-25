@@ -56,6 +56,7 @@ fn run_inner(
         settings_path.as_deref(),
         session.frequency(),
         session.estimate(),
+        session.notify(),
         desktop_launch,
         features,
     );
