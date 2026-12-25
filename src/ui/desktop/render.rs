@@ -4,6 +4,8 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Margin, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke,
     StrokeKind, Vec2, pos2, vec2,
 };
+use openut::language::Language;
+use openut::text::main_window;
 use openut_core::state::Connection;
 
 use openut_runtime::pairing::PairingAction;
@@ -139,7 +141,9 @@ pub(super) fn draw(
                 .unwrap_or_default();
             release::cards(ui, &release_cards);
             ui.add_space(12.0);
-            if let Some(clicked) = operations(ui, pairing_mode, open_available, setup_mode) {
+            if let Some(clicked) =
+                operations(ui, view.language, pairing_mode, open_available, setup_mode)
+            {
                 action = Some(clicked);
             }
             let count_height = if view.count.is_some() || power_visible {
@@ -226,7 +230,7 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
     label(
         p,
         pos2(rect.left() + 52.0, center),
-        overall_name(view.overall),
+        overall_name(view.language, view.overall),
         22.0,
         true,
         overall_color,
@@ -250,9 +254,9 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
     };
     draw_dongle(p, pos2(dongle_start + 20.0, center - 18.0), body);
     for (index, (name, value)) in [
-        ("ドングル", view.dongle),
-        ("トラッカーマップ", view.map),
-        ("キャリブレーション", view.calibration),
+        (main_window::dongle(view.language), view.dongle),
+        (main_window::tracker_map(view.language), view.map),
+        (main_window::calibration(view.language), view.calibration),
     ]
     .into_iter()
     .enumerate()
@@ -270,7 +274,13 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
     if view.pick_folder {
         let button =
             Rect::from_min_size(pos2(dongle_start - 148.0, center - 17.0), vec2(128.0, 34.0));
-        pill(ui, button, "フォルダーを選ぶ", true, true)
+        pill(
+            ui,
+            button,
+            main_window::choose_folder(view.language),
+            true,
+            true,
+        )
     } else {
         false
     }
@@ -326,6 +336,7 @@ fn notice_row(ui: &mut egui::Ui, notice: &ActionText, greyed: bool) {
 
 fn operations(
     ui: &mut egui::Ui,
+    language: Language,
     pairing_mode: bool,
     open_available: bool,
     setup_mode: bool,
@@ -336,8 +347,14 @@ fn operations(
     let mut clicked = None;
     let mut visible_column = 0;
     for (i, (description, button)) in [
-        ("トラッカーのペアリング", "新規ペアリング"),
-        ("トラッカーのセットアップ", "設定の開始"),
+        (
+            main_window::pairing(language),
+            main_window::new_pairing(language),
+        ),
+        (
+            main_window::setup(language),
+            main_window::start_setup(language),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -380,11 +397,12 @@ fn operations(
         });
     }
     let settings = Rect::from_min_size(row.right_top() - vec2(52.0, 0.0), vec2(52.0, 52.0));
+    let name = main_window::settings(language);
     let response = hover_text(
         ui.interact(settings, ui.scope_id().with("settings"), Sense::click()),
-        "設定",
+        name,
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "設定"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let color = if response.hovered() { INK } else { INK_2 };
     ui.painter().rect_filled(
         settings,
@@ -477,10 +495,16 @@ fn table(
             let name_width = width - 416.0 - if has_actions { 96.0 } else { 0.0 };
             let (heading, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
             for (x, text) in [
-                (0.0, "PCトラッカー"),
-                (name_width, "状態"),
-                (name_width + 128.0, "バッテリー"),
-                (name_width + 248.0, "ファームウェア"),
+                (0.0, main_window::column_tracker(view.language)),
+                (name_width, main_window::column_state(view.language)),
+                (
+                    name_width + 128.0,
+                    main_window::column_battery(view.language),
+                ),
+                (
+                    name_width + 248.0,
+                    main_window::column_firmware(view.language),
+                ),
             ] {
                 label(
                     ui.painter(),
@@ -495,7 +519,7 @@ fn table(
                 label(
                     ui.painter(),
                     heading.left_center() + vec2(name_width + 416.0, 0.0),
-                    "アクション",
+                    main_window::column_action(view.language),
                     13.0,
                     false,
                     INK_2,

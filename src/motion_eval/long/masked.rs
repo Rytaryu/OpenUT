@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
 use openut_space::estimate::{
-    EstimateOutput, Estimator, Phase, PriorSnapshot, Reason, Reference, TrackerSample,
+    EstimateOutput, Estimator, Phase, PriorSnapshot, Reason, Reference, Standby, StandbyMethod,
 };
 use openut_space::{Quat, Vec3};
 
@@ -14,7 +14,7 @@ use super::super::replay::{Context, Converted, Key, Learning, exceeds, new_estim
 use super::super::select::pose_flags;
 use super::super::{Options, Variant};
 use super::plan::{NightPlan, RunPlan};
-use super::{CELL, CELLS_PER_S, Posture, SECOND, Truth, micros};
+use super::{BodyPart, CELL, CELLS_PER_S, Posture, SECOND, Truth, micros};
 
 /// Still time: at least five seconds, split every thirty.
 const STILL_MIN: usize = 5 * CELLS_PER_S as usize;
@@ -62,15 +62,35 @@ impl Source {
     }
 }
 
+/// What gave a pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Origin {
+    /// The estimator, which still received the tracker's orientation.
+    Estimator(Source),
+    /// Nothing arrived from the tracker any more. Only the angle to its true
+    /// rotation is kept.
+    Standby { turned_deg: f32, held: bool },
+}
+
 /// One error sample, standing for a tenth of a second. Errors are distances in
 /// metres, so nothing here can reproduce a coordinate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sample {
     pub cell: u32,
     pub posture: Posture,
-    pub source: Source,
+    pub origin: Origin,
     pub estimate: f32,
     pub hold: f32,
+}
+
+impl Sample {
+    /// How the estimator found the position; `None` once it is in standby.
+    pub fn source(&self) -> Option<Source> {
+        match self.origin {
+            Origin::Estimator(source) => Some(source),
+            Origin::Standby { .. } => None,
+        }
+    }
 }
 
 /// How far each output moved while the tracker itself was still.
@@ -182,8 +202,10 @@ impl StillTime {
 
 struct Tracker {
     key: Key,
+    torso: bool,
     /// Degrees per minute that the reported orientation turns.
     drift: f64,
+    standby: Option<Standby>,
     samples: Vec<Sample>,
     stills: StillTime,
     end: Option<EndError>,
@@ -196,8 +218,19 @@ struct Active<'a> {
     run: &'a RunPlan,
     estimator: Estimator,
     context: Context,
+    /// How long after the start the hidden trackers go to standby, and what
+    /// gives their poses from then on.
+    standby: Option<(u64, StandbyMethod)>,
     end_posture: Posture,
     trackers: Vec<Tracker>,
+}
+
+/// The pose that one variant gives a hidden tracker.
+#[derive(Clone, Copy)]
+struct Given {
+    position: Vec3,
+    rotation: Quat,
+    origin: Origin,
 }
 
 /// A pose as the unmasked recording has it.
@@ -220,6 +253,8 @@ impl Active<'_> {
             run,
             estimator: estimator.clone(),
             context: context.fork_hiding(|dev| run.hides(dev)),
+            standby: (variant.standby_s > 0.0)
+                .then(|| (micros(variant.standby_s), variant.standby)),
             end_posture: Posture::Unknown,
             trackers: run
                 .hidden
@@ -227,6 +262,7 @@ impl Active<'_> {
                 .enumerate()
                 .map(|(order, tracker)| Tracker {
                     key: tracker.key,
+                    torso: tracker.part == BodyPart::Torso,
                     // Alternate the side, so that one side's result does not
                     // stand for both.
                     drift: if (run.slot + order as u64).is_multiple_of(2) {
@@ -234,6 +270,7 @@ impl Active<'_> {
                     } else {
                         -variant.yaw_drift
                     },
+                    standby: None,
                     samples: Vec::new(),
                     stills: StillTime::default(),
                     end: None,
@@ -277,22 +314,57 @@ impl Active<'_> {
             sample.rotation = quantize_q(turned);
         }
         let references = self.context.refs();
-        let output = self.estimator.step_if(sample, &references, recorded.teach);
+        let given = if let Some(tracker) = &mut hidden
+            && let Some((after, method)) = self.standby
+            && elapsed > after
+        {
+            // The estimator receives nothing more from this tracker.
+            let Some(last) = self.context.given(key) else {
+                return;
+            };
+            let standby = tracker.standby.get_or_insert_with(|| {
+                Standby::new(
+                    dev.into(),
+                    method,
+                    tracker.torso,
+                    last.at_us,
+                    last.position,
+                    last.rotation,
+                )
+            });
+            let pose = standby.step(&mut self.estimator, &references, pose.t);
+            Given {
+                position: pose.position,
+                rotation: pose.rotation,
+                origin: Origin::Standby {
+                    // `value` still has the recorded rotation.
+                    turned_deg: angle_deg(pose.rotation, value.sample.rotation),
+                    held: pose.held,
+                },
+            }
+        } else {
+            let output = self.estimator.step_if(sample, &references, recorded.teach);
+            self.context.remember(key, sample, &output);
+            Given {
+                position: output.position,
+                rotation: output.rotation,
+                origin: Origin::Estimator(Source::of(&self.estimator, sample.dev, &output)),
+            }
+        };
         if let Some(tracker) = hidden {
             observe(Seen::Hidden {
                 run: self.run,
                 key,
-                sample: &sample,
+                at_us: pose.t,
                 references: &references,
-                output: &output,
+                position: given.position,
+                rotation: given.rotation,
                 usable: recorded.usable,
             });
             if recorded.usable {
-                let source = Source::of(&self.estimator, sample.dev, &output);
-                tracker.add(self.run, elapsed, recorded.posture, source, &value, &output);
+                tracker.add(self.run, elapsed, recorded.posture, &value, &given);
             }
         }
-        self.context.remember(key, sample, &output);
     }
 
     fn finish(self) -> RunResult {
@@ -322,11 +394,10 @@ impl Tracker {
         run: &RunPlan,
         elapsed: u64,
         posture: Posture,
-        source: Source,
         value: &Converted,
-        output: &EstimateOutput,
+        given: &Given,
     ) {
-        let estimate = (output.position - value.truth).norm() as f32;
+        let estimate = (given.position - value.truth).norm() as f32;
         let hold = (value.hold - value.truth).norm() as f32;
         // Later poses replace the end error. Older ones never stand in for it.
         if elapsed + CELL >= run.length_us() {
@@ -340,7 +411,7 @@ impl Tracker {
         self.samples.push(Sample {
             cell,
             posture,
-            source,
+            origin: given.origin,
             estimate,
             hold,
         });
@@ -350,10 +421,17 @@ impl Tracker {
             truth: value.truth,
             // `value` still has the recorded orientation, without the drift.
             rotation: value.sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
-            estimate: output.position,
+            estimate: given.position,
             hold: value.hold,
         });
     }
+}
+
+/// The angle between two rotations.
+fn angle_deg(a: Quat, b: Quat) -> f32 {
+    let turn = a.conjugate() * b;
+    let sine = Vec3::new(turn.x, turn.y, turn.z).norm();
+    (2.0 * sine.atan2(turn.w.abs())).to_degrees() as f32
 }
 
 /// What the replay did with one pose. Only tests look at it.
@@ -364,9 +442,10 @@ pub(super) enum Seen<'a> {
     Hidden {
         run: &'a RunPlan,
         key: Key,
-        sample: &'a TrackerSample,
+        at_us: u64,
         references: &'a [Reference],
-        output: &'a EstimateOutput,
+        position: Vec3,
+        rotation: Quat,
         usable: bool,
     },
 }

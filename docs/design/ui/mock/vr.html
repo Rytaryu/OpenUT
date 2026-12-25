@@ -8,6 +8,7 @@
 <script src="wrap.js"></script>
 <script src="icons.js"></script>
 <script src="text.js"></script>
+<script src="l10n.js"></script>
 <script src="scenarios.js"></script>
 <style>
   /* Values: docs/design/ui/notify.md, chapter 2. The notices that go into VR (1.1): the low battery (D-62) and
@@ -92,6 +93,9 @@
   // Two kinds at once (2.7): one panel, calibration first. The second is the tallest case (tail of 32, 99 merged).
   document.getElementById("vr-both").innerHTML = panel(cal(), bat(T3, 18)) + panel(cal(), bat(L(1, SA), 5, 99));
   document.getElementById("vr-recalib-view").innerHTML = v("room", cal()) + v("day", cal(), bat(T1, 18));
+  // ?shot=<id>: which part shot.js captures when the page is opened with a query (?lang=en&shot=vr-notice; #1179).
+  const part = document.getElementById(new URLSearchParams(location.search).get("shot") || "");
+  if (part) part.setAttribute("data-shot", "");
 })();
 </script>
 </body>

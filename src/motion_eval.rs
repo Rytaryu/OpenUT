@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 
-use openut_space::estimate::{Gate, Method, Params};
+use openut_space::estimate::{Gate, Method, Params, StandbyMethod};
 
 pub use long::{LongSettings, Unseen};
 pub use report::Report;
@@ -23,7 +23,7 @@ pub use select::{GridWindow, Rejected, select_windows};
 
 pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap] [--runaways] [--long] [--losses]";
 pub const RUNAWAYS_HELP: &str = "--runaways で走り出しと止めへの入りの一覧、方式ごとの検知と取り違えの見込みを出力します（--intervals、--together、--cv とは併用できません）。\n正解の距離は --set runaway_label_far_m=3.0 で指定でき、--variant 内では指定できません。";
-pub const LONG_HELP: &str = "--long で、最長 15 分隠した場合の評価を出力します（--together、--cv、--runaways、--losses とは併用できません）。10 分ごとに区間を始め、1 台だけ（one）、足首の 2 台（feet）、すべてのトラッカー（all）を別々に隠します。\n部位と姿勢ごとに、誤差が 10 cm 以下だった時間の割合、30 cm を超えた時間の割合、1 m を超えた秒数、隠してからの時間ごとの誤差、区間の終わりの誤差、トラッカーがじっとしているあいだに推定の位置が動いた量を集計します。姿勢は HMD の高さで low、sit、stand に分け、HMD を使えない時間は unknown に入れます。\n--intervals も指定すると、集計表の代わりに、区間で隠したトラッカーごとに 1 行の JSON を出力します（JSON Lines）。\n--set で long_step_s（区間を始める間隔、既定 600 秒）、long_max_s（区間の最長、既定 900 秒）、long_learn_s（区間を始めるまでの学習の時間、既定 300 秒）、long_truth_guard_s（正しい位置が分からない姿勢のあと、誤差を数えない時間、既定 5 秒）、posture_low_m（low と sit の境、既定 0.8 m）、posture_stand_m（sit と stand の境、既定 1.4 m）を指定できます。--variant 内では指定できません。\n--variant 内では unseen=low（姿勢が low の時刻を学習に使わない）と yaw_drift=度/分（隠したトラッカーの向きを、鉛直の軸まわりに一定の速さで回す。0〜60）を指定できます。";
+pub const LONG_HELP: &str = "--long で、最長 15 分隠した場合の評価を出力します（--together、--cv、--runaways、--losses とは併用できません）。10 分ごとに区間を始め、1 台だけ（one）、足首の 2 台（feet）、すべてのトラッカー（all）を別々に隠します。\n部位と姿勢ごとに、誤差が 10 cm 以下だった時間の割合、30 cm を超えた時間の割合、1 m を超えた秒数、隠してからの時間ごとの誤差、区間の終わりの誤差、トラッカーがじっとしているあいだに推定の位置が動いた量を集計します。姿勢は HMD の高さで low、sit、stand に分け、HMD を使えない時間は unknown に入れます。\n--intervals も指定すると、集計表の代わりに、区間で隠したトラッカーごとに 1 行の JSON を出力します（JSON Lines）。\n--set で long_step_s（区間を始める間隔、既定 600 秒）、long_max_s（区間の最長、既定 900 秒）、long_learn_s（区間を始めるまでの学習の時間、既定 300 秒）、long_truth_guard_s（正しい位置が分からない姿勢のあと、誤差を数えない時間、既定 5 秒）、posture_low_m（low と sit の境、既定 0.8 m）、posture_stand_m（sit と stand の境、既定 1.4 m）を指定できます。--variant 内では指定できません。\n--variant 内では unseen=low（姿勢が low の時刻を学習に使わない）と yaw_drift=度/分（隠したトラッカーの向きを、鉛直の軸まわりに一定の速さで回す。0〜60）を指定できます。\n--variant 内では standby_s=秒（60〜840）も指定できます。隠してからこの秒数がたつとトラッカーがスタンバイに入って切れ、位置だけでなく向きも届かなくなる場合を評価します。既定の 0 では切れません。\nスタンバイのあとの位置と向きの求め方は、standby=hold（直前の値で止める、既定）、standby=follow（HMD の水平の位置と向きに合わせて動かし、高さは胴だけ HMD の高さの変化に合わせる）、standby=ridge（HMD とほかのトラッカーからリッジ回帰で求める）の 3 つです。standby=ridge は METHOD が ridge の方式で指定してください。HMD を使えないとき、使える学習結果がないとき、入力が学習した範囲の外にあるときは、直前の値で止めます。\nstandby_s を指定した方式では、スタンバイのあとの時間だけの誤差と、正しい向きとの差（度）も集計します。スタンバイのあとの時間は位置の求め方の内訳に含めません。";
 pub const HELP: &str = "動きの記録を再生し、喪失中の位置推定と位置の固定を比較します。座標は出力せず、入力を書き換えません。PATHにはJSONL、gzipで圧縮した記録、またはセッションのフォルダーを指定します。複数のPATHは別々の記録として再生します。\n--json で集計結果をJSONで出力します。\n--set NAME=VALUE ですべての方式に共通の仮の値を指定します。\n--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]... で比較する方式を指定します。繰り返して指定できます。先頭の NAME には英数字と _ を使い、方式ごとに別の名前を付けます。METHOD は joint または ridge、gate は score または turn です。--variant 内の値を --set より優先します。\n角度は turn_torso_deg（胴、既定 5°）、turn_foot_deg（足首、既定 10°）、turn_undecided_deg（部位未決、既定 10°）で指定します。--set と --variant 内で 0〜180° の値を指定でき、小数も使えます。\nturn_deg は 3 つを同じ角度にする別名です。書いた順に適用し、同じ名前の重複はエラーです。以前の ridge,gate=turn と比較するときは turn_deg=10 を指定してください。\n--intervals で集計表の代わりに区間ごとの JSON Lines を出力します。各方式の turn_deg はその区間で使った角度、turn_s はその角度に届くまでの秒数です。\nswitches は推定に使う組を切り替えた回数です。model_swaps は、推定に使うモデルがリッジ回帰と参照ごとの関節モデルのあいだで切り替わった回数です。swap_cm は、model_swaps で数えた切り替わりの時点で、直前に出力した位置と新しいモデルの予測位置がどれだけ離れていたかの最大値（cm）です。model_swaps が 0 の区間では swap_cm は null です。比較表の「行き来」は model_swaps の回数です。\n--together で他の OpenUT トラッカーも同時に隠した評価を追加します。\n--cv で夜ごとの交差検証を行います。1つの PATH を1夜として扱います。PATH が3つ以上、--variant が2つ以上必要です。\nリッジ回帰の評価では、--prior chain で各 PATH を1夜として渡した順に並べ、部位ごとに保存条件を満たす過去の夜から最新の学習記録を使います。最初の夜は記録なしです。\n--prior cyclic は過去に条件を満たす夜がない部位で、最後の夜から逆順に記録を選びます。未来の夜の記録を使うため、実際のランタイムより良い結果になる場合があります。夜が3つ以上あるときは chain を使ってください。\n--prior-swap は --prior と一緒に指定し、学習記録の左足と右足を入れ替えます。\n--variant ridge_np=ridge,gate=turn,prior=0 で、学習記録を使わない方式を比較に追加できます。\n--prior を指定した場合だけ、夜・方式ごとの部位が決まるまでの秒数、未決の理由、変更回数と、トラッカーごとの記録の使用状況を表示します。確認で拒否した記録は誤差 r_p（cm）も表示します。--intervals も指定すると、part（区間の始まりの部位）、prior（used の組で学習記録を使用）、hip（同じ組で腰の座標の特徴を使用）を追加します。prior と hip は区間で最初に推定に使った組の値です。used が ridge でない区間では途中でリッジ回帰を使っても両方 false です。座標は出力しません。\n--variant を付けない評価の既定は joint,gate=score です。ランタイムの既定 ridge,gate=turn とは異なります。";
 pub const LOSSES_HELP: &str = "--losses で、記録にある実際の喪失を 1 回ずつ一覧にします（--long、--intervals、--together、--cv、--runaways とは併用できません）。対象は追跡中に始まった 10 秒以上の喪失で、追跡に戻らずに終わったものも含みます。\n一覧には、喪失の長さ、終わり方（recovered は追跡への復帰、state3 は状態 3、gap は姿勢の 1 秒以上の途切れか再接続、end は記録の終わり）、ほかのトラッカーも喪失していた時間、姿勢ごとの時間、復帰したときの向きの差（yaw_deg は鉛直の軸まわり、tilt_deg は残りの傾き）、復帰したときの位置の差（hold_cm は位置の固定、recover_cm は各方式の推定）、位置の求め方ごとの時間などを出力します。値が分からない欄は、表では -、JSON では null です。\n復帰したときの向きの差は、喪失の長さごとに中央値と最大を集計します。HMD から 2.5 m を超えた位置に復帰した回と、60 秒未満の喪失で向きが 8° を超えて変わった回は、誤った位置に復帰した見込みとして別に数え、中央値と最大に入れません。\n5 分以上の喪失からは、喪失が 15 分続いた場合の鉛直の軸まわりの向きのずれを、多めと少なめの 2 通りに見積もります。多めの値は、復帰したときの差のすべてが時間に比例して増えると仮定します。少なめの値は、10〜60 秒の喪失の中央値 b を長さによらない差とし、b を超えた分だけが時間に比例して増えると仮定します。\n--set で loss_list_min_s（一覧に出す喪失の最短の長さ、既定 10 秒、0〜900）と、姿勢の境 posture_low_m、posture_stand_m（--long と同じ）を指定できます。loss_list_min_s を変えても、長さごとの集計と見積もりは変わりません。--variant 内では指定できません。";
 const READ_ERROR: &str = "動きの記録を読めませんでした。";
@@ -42,6 +42,11 @@ pub struct Variant {
     /// Offline evaluation only: degrees per minute that a hidden tracker's
     /// reported orientation turns around the vertical axis.
     pub yaw_drift: f64,
+    /// Offline evaluation only: seconds until a hidden tracker goes to standby
+    /// and its orientation stops arriving too. 0 leaves it connected.
+    pub standby_s: f64,
+    /// How a tracker in standby gets its position and rotation.
+    pub standby: StandbyMethod,
     pub overrides: BTreeMap<String, String>,
 }
 
@@ -90,6 +95,8 @@ impl Options {
             runaway: self.runaway,
             unseen: Unseen::None,
             yaw_drift: 0.0,
+            standby_s: 0.0,
+            standby: StandbyMethod::Hold,
             overrides: self.overrides.clone(),
         }
     }
@@ -144,6 +151,21 @@ fn parse_variant(value: &str, options: &Options) -> Result<Variant, String> {
                     .ok()
                     .filter(|value| (0.0..=60.0).contains(value))
                     .ok_or_else(error)?;
+            }
+            "standby_s" if options.long => {
+                variant.standby_s = value
+                    .parse()
+                    .ok()
+                    .filter(|value| *value == 0.0 || (60.0..=840.0).contains(value))
+                    .ok_or_else(error)?;
+            }
+            "standby" if options.long => {
+                variant.standby = match value {
+                    "hold" => StandbyMethod::Hold,
+                    "follow" => StandbyMethod::Follow,
+                    "ridge" => StandbyMethod::Ridge,
+                    _ => return Err(error()),
+                };
             }
             "gate" => {
                 variant.gate = match value {

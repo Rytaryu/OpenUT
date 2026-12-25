@@ -99,6 +99,8 @@ fn losses_reject_other_modes_and_misplaced_or_invalid_values() {
         "posture_low_m=0.7",
         "unseen=low",
         "yaw_drift=1",
+        "standby_s=60",
+        "standby=hold",
         "long_max_s=60",
     ] {
         assert!(variant(field).is_err(), "{field}");

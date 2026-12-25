@@ -16,7 +16,6 @@ use serde::Serialize;
 use crate::motion_record::ReadError;
 
 use super::replay::exceeds;
-use super::runaways::settings;
 use super::{Options, Variant, prior};
 use report::LongReport;
 
@@ -262,7 +261,7 @@ pub(super) fn evaluate(options: &Options) -> Result<LongReport, ReadError> {
             .collect::<Result<Vec<_>, _>>()?;
         nights.push((plan, results));
     }
-    report::assemble(options, variants.iter().map(settings).collect(), &nights)
+    report::assemble(options, &variants, &nights)
 }
 
 #[cfg(test)]

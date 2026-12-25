@@ -7,11 +7,12 @@ use serde::{Serialize, Serializer};
 
 use crate::motion_record::ReadError;
 
-use super::super::Options;
 use super::super::comparison::{Cm, VariantSettings, decimal, distance, optional_decimal, round};
 use super::super::replay::exceeds;
 use super::super::report::{Distribution, ReadCounts};
-use super::masked::{Measured, RunResult, Source};
+use super::super::runaways::settings;
+use super::super::{Options, Variant};
+use super::masked::{Measured, Origin, RunResult, Sample, Source};
 use super::plan::{NightPlan, RunPlan, TrackerPlan};
 use super::{BodyPart, CELLS_PER_S, HiddenSet, LongSettings, Posture, SECOND, Stop};
 
@@ -104,6 +105,25 @@ pub struct SourceRow {
     pub share_over_30: Percent,
 }
 
+/// Only the time after the trackers went to standby.
+#[derive(Clone, Debug, Serialize)]
+pub struct StandbyRow {
+    pub intervals: u64,
+    #[serde(serialize_with = "decimal")]
+    pub counted_s: f64,
+    /// Time with a new pose, instead of the last one again.
+    pub found: Percent,
+    pub within_10: Percent,
+    pub over_30: Percent,
+    pub over_100: Percent,
+    pub median_cm: Cm,
+    pub p95_cm: Cm,
+    #[serde(serialize_with = "optional_decimal")]
+    pub median_deg: Option<f64>,
+    #[serde(serialize_with = "optional_decimal")]
+    pub p95_deg: Option<f64>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Group {
     pub night: Option<usize>,
@@ -136,8 +156,11 @@ pub struct Group {
     pub drift_cm: Cm,
     pub still: StillRow,
     pub end: EndRow,
-    /// Absent for the fixed position, which has only one source.
+    /// Absent for the fixed position, which has only one source. The time after
+    /// standby is not part of it.
     pub sources: Option<Vec<SourceRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standby: Option<StandbyRow>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -343,7 +366,7 @@ fn interval_errors(result: &Measured, output: Output) -> IntervalErrors {
     }
 }
 
-fn interval_row(item: &Item<'_>, origin_us: u64, names: &[String]) -> IntervalRow {
+fn interval_row(item: &Item<'_>, origin_us: u64, variants: &[Variant]) -> IntervalRow {
     let samples = &item.results[0].samples;
     IntervalRow {
         night: item.night,
@@ -363,13 +386,14 @@ fn interval_row(item: &Item<'_>, origin_us: u64, names: &[String]) -> IntervalRo
             item.tracker.learned_us[posture as usize] as f64 / MINUTE as f64
         }),
         hold: interval_errors(item.results[0], Output::Hold),
-        variants: names
+        variants: variants
             .iter()
             .enumerate()
-            .map(|(index, name)| {
+            .map(|(index, variant)| {
                 let result = item.results[index];
                 let time = |source| {
-                    cells_s(result.samples.iter().filter(|s| s.source == source).count() as u64)
+                    let found = |s: &&Sample| s.source() == Some(source);
+                    cells_s(result.samples.iter().filter(found).count() as u64)
                 };
                 let row = IntervalVariant {
                     errors: interval_errors(result, Output::Variant(index)),
@@ -379,7 +403,7 @@ fn interval_row(item: &Item<'_>, origin_us: u64, names: &[String]) -> IntervalRo
                     ood_s: time(Source::Ood),
                     stop_s: time(Source::Stop),
                 };
-                (name.clone(), row)
+                (variant.name.clone(), row)
             })
             .collect(),
     }
@@ -393,7 +417,43 @@ struct Scope {
     posture: Option<Posture>,
 }
 
-fn group(scope: &Scope, items: &[&Item<'_>], output: Output, variant: String) -> Group {
+fn standby_row(items: &[&Item<'_>], index: usize, posture: Option<Posture>) -> StandbyRow {
+    let mut intervals = BTreeSet::new();
+    let mut errors = Errors::default();
+    let mut angles = Vec::new();
+    let mut found = 0;
+    for item in items {
+        for sample in &item.results[index].samples {
+            let Origin::Standby { turned_deg, held } = sample.origin else {
+                continue;
+            };
+            if posture.is_some_and(|posture| posture != sample.posture) {
+                continue;
+            }
+            intervals.insert((item.night, item.index));
+            errors.values.push(f64::from(sample.estimate));
+            angles.push(f64::from(turned_deg));
+            found += u64::from(!held);
+        }
+    }
+    let count = errors.values.len() as u64;
+    let distance = errors.distribution();
+    let angle = Distribution::from_values(angles);
+    StandbyRow {
+        intervals: intervals.len() as u64,
+        counted_s: cells_s(count),
+        found: Percent::of(found, count),
+        within_10: errors.within(0.10),
+        over_30: errors.share_over(0.30),
+        over_100: errors.share_over(1.0),
+        median_cm: Cm(distance.median),
+        p95_cm: Cm(distance.p95),
+        median_deg: angle.median,
+        p95_deg: angle.p95,
+    }
+}
+
+fn group(scope: &Scope, items: &[&Item<'_>], output: Output, variants: &[Variant]) -> Group {
     let here = |posture: Posture| scope.posture.is_none_or(|wanted| wanted == posture);
     let mut errors = Errors::default();
     for item in items {
@@ -464,23 +524,35 @@ fn group(scope: &Scope, items: &[&Item<'_>], output: Output, variant: String) ->
     let measured = ends.iter().flatten().count() as u64;
     let end = Distribution::from_values(ends.iter().flatten().copied());
     let sources = matches!(output, Output::Variant(_)).then(|| {
+        let time = |wanted: &dyn Fn(Source) -> bool| {
+            let mut time = 0;
+            let mut far = 0;
+            for sample in samples().filter(|sample| sample.source().is_some_and(wanted)) {
+                time += 1;
+                far += u64::from(exceeds(output.pick(sample.estimate, sample.hold), 0.30));
+            }
+            (time, far)
+        };
+        let (total, total_far) = time(&|_| true);
         Source::ALL
             .into_iter()
             .map(|source| {
-                let mut time = 0;
-                let mut far = 0;
-                for sample in samples().filter(|sample| sample.source == source) {
-                    time += 1;
-                    far += u64::from(exceeds(output.pick(sample.estimate, sample.hold), 0.30));
-                }
+                let (time, far) = time(&|other| other == source);
                 SourceRow {
                     source: source.name(),
-                    share: Percent::of(time, errors.values.len() as u64),
-                    share_over_30: Percent::of(far, errors.over(0.30)),
+                    share: Percent::of(time, total),
+                    share_over_30: Percent::of(far, total_far),
                 }
             })
             .collect()
     });
+    let (variant, standby) = match output {
+        Output::Hold => (HOLD.to_owned(), None),
+        Output::Variant(index) => (
+            variants[index].name.clone(),
+            (variants[index].standby_s > 0.0).then(|| standby_row(items, index, scope.posture)),
+        ),
+    };
     Group {
         night: scope.night,
         set: scope.set.name(),
@@ -521,10 +593,11 @@ fn group(scope: &Scope, items: &[&Item<'_>], output: Output, variant: String) ->
             unmeasured: ends.len() as u64 - measured,
         },
         sources,
+        standby,
     }
 }
 
-fn groups(items: &[Item<'_>], nights: usize, names: &[String]) -> Vec<Group> {
+fn groups(items: &[Item<'_>], nights: usize, variants: &[Variant]) -> Vec<Group> {
     let mut groups = Vec::new();
     for night in std::iter::once(None).chain((1..=nights).map(Some)) {
         for set in HiddenSet::ALL {
@@ -558,9 +631,9 @@ fn groups(items: &[Item<'_>], nights: usize, names: &[String]) -> Vec<Group> {
                         part,
                         posture,
                     };
-                    groups.push(group(&scope, &items, Output::Hold, HOLD.to_owned()));
-                    for (index, name) in names.iter().enumerate() {
-                        groups.push(group(&scope, &items, Output::Variant(index), name.clone()));
+                    let outputs = (0..variants.len()).map(Output::Variant);
+                    for output in std::iter::once(Output::Hold).chain(outputs) {
+                        groups.push(group(&scope, &items, output, variants));
                     }
                 }
             }
@@ -597,17 +670,13 @@ fn set_row(night: Option<usize>, set: HiddenSet, plans: &[&NightPlan]) -> SetRow
 
 pub(super) fn assemble(
     options: &Options,
-    settings: Vec<VariantSettings>,
+    variants: &[Variant],
     nights: &[(NightPlan, Vec<Vec<RunResult>>)],
 ) -> Result<LongReport, ReadError> {
-    let names: Vec<_> = settings
-        .iter()
-        .map(|variant| variant.name.clone())
-        .collect();
     let mut items = Vec::new();
     let mut intervals = Vec::new();
     let mut skipped = ReadCounts::default();
-    for (night, (plan, variants)) in nights.iter().enumerate() {
+    for (night, (plan, replays)) in nights.iter().enumerate() {
         skipped += &plan.skipped;
         let measured = plan
             .runs
@@ -616,7 +685,7 @@ pub(super) fn assemble(
             .filter(|(_, run)| run.measured());
         for (position, (index, run)) in measured.enumerate() {
             for (order, tracker) in run.hidden.iter().enumerate() {
-                let results = variants
+                let results = replays
                     .iter()
                     .map(|results| {
                         results
@@ -636,7 +705,7 @@ pub(super) fn assemble(
                 if !item.consistent() {
                     return Err(ReadError::InvalidInput);
                 }
-                intervals.push(interval_row(&item, plan.origin_us, &names));
+                intervals.push(interval_row(&item, plan.origin_us, variants));
                 items.push(item);
             }
         }
@@ -651,7 +720,7 @@ pub(super) fn assemble(
         )
     };
     Ok(LongReport {
-        settings,
+        settings: variants.iter().map(settings).collect(),
         values: options.long_settings,
         recordings: nights.len(),
         skipped,
@@ -665,8 +734,11 @@ pub(super) fn assemble(
         sets: scopes()
             .flat_map(|(night, plans)| HiddenSet::ALL.map(|set| set_row(night, set, plans)))
             .collect(),
-        groups: groups(&items, nights.len(), &names),
-        variant_order: names,
+        groups: groups(&items, nights.len(), variants),
+        variant_order: variants
+            .iter()
+            .map(|variant| variant.name.clone())
+            .collect(),
         intervals,
     })
 }
@@ -871,6 +943,37 @@ pub(in crate::motion_eval) fn write_text(
             )?;
         }
         writeln!(out)?;
+    }
+    let standby = || {
+        let groups = report.groups.iter();
+        groups.filter_map(|group| Some((group, group.standby.as_ref()?)))
+    };
+    if standby().next().is_none() {
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "スタンバイのあとの誤差（向きの差の単位は度）: 夜 組 部位 姿勢 方式 区間数 数えた時間(秒) 位置を求めた時間% 10cm以下% 30cm超% 1m超% 誤差の中央値 p95 向きの差の中央値 p95"
+    )?;
+    for (group, row) in standby() {
+        write!(
+            out,
+            "{} {} {:.1}",
+            scope(group),
+            row.intervals,
+            row.counted_s
+        )?;
+        for share in [row.found, row.within_10, row.over_30, row.over_100] {
+            write!(out, " {}", percent(share))?;
+        }
+        writeln!(
+            out,
+            " {} {} {} {}",
+            distance(row.median_cm),
+            distance(row.p95_cm),
+            percent(Percent(row.median_deg)),
+            percent(Percent(row.p95_deg))
+        )?;
     }
     Ok(())
 }

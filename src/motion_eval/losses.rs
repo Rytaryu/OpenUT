@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use openut_space::estimate::{Gate, Method, Params, PriorSnapshot};
+use openut_space::estimate::{Gate, Method, Params, PriorSnapshot, StandbyMethod};
 use openut_space::{Quat, Vec3};
 
 use crate::motion_record::{Pose, ReadError, Row};
@@ -504,6 +504,8 @@ pub(super) fn evaluate(options: &Options) -> Result<LossReport, ReadError> {
         runaway: false,
         unseen: Unseen::None,
         yaw_drift: 0.0,
+        standby_s: 0.0,
+        standby: StandbyMethod::Hold,
         overrides: BTreeMap::new(),
     };
     let mut options = options.clone();

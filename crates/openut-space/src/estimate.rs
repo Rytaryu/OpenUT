@@ -13,7 +13,8 @@ mod swaps;
 
 use crate::{Quat, Vec3};
 pub use engine::{
-    Diagnostics, Estimator, LearningGuardStatistics, PairStatus, ScoreObservation, Statistics,
+    Diagnostics, Estimator, LearningGuardStatistics, PairStatus, ScoreObservation, Standby,
+    StandbyMethod, StandbyPose, Statistics,
 };
 pub use params::{ParameterError, Params};
 pub use parts::{PartEvent, PartEventKind, PartStatus};
@@ -145,6 +146,16 @@ pub struct Event {
     pub score_mm: Option<u64>,
     pub offset_mm: u64,
     pub reason: Option<Reason>,
+}
+
+/// A state 3 which kept the learning because OpenUT had just made this tracker
+/// the host. Kept apart from the events: only the app log uses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoleRestart {
+    pub at_us: u64,
+    pub dev: u32,
+    /// From the host change to this state 3.
+    pub since_us: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]

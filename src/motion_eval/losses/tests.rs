@@ -477,3 +477,41 @@ fn the_five_sources_fill_each_loss() {
         assert_eq!(times("never")[..2], [0.0; 2]);
     }
 }
+
+#[test]
+fn a_change_of_host_changes_only_how_the_position_is_found() {
+    // The new host is silent, restarts through state 3, and is lost soon after
+    // it is tracked again.
+    let recording = Recording::new(&rows(120.0, 100, |t, frame| {
+        sway(t, frame);
+        if t == 80.0 {
+            let host = mr::Host { t: us(t), dev: 3 };
+            frame.extra.push(Row::Host(host));
+        }
+        match t {
+            t if t <= 80.0 => {}
+            t if t < 86.0 => frame.drop_pose(3),
+            t if t < 87.0 => frame.tracker(3).st = 3,
+            t if (89.0..110.0).contains(&t) => frame.tracker(3).st = 4,
+            _ => {}
+        }
+    }));
+    let args = [
+        "--set",
+        "ridge_ready_samples=100",
+        "--variant",
+        "kept=ridge,gate=turn",
+        "--variant",
+        "discarded=ridge,gate=turn,role_restart_s=0",
+    ];
+    // `evaluate` fails if a variant changes what the recording says.
+    let [row] = losses(&recording, &args).try_into().unwrap();
+    assert_eq!(numbers(&row, ["start_s", "length_s"]), [89.0, 21.0]);
+    assert_eq!(row["end"], "recovered");
+    let found = |name: &str| {
+        let [ridge, still] = numbers(&row["variants"][name], ["ridge_s", "still_s"]);
+        ridge + still
+    };
+    assert!(found("kept") > 20.0, "{row}");
+    assert_eq!(found("discarded"), 0.0, "{row}");
+}

@@ -1,0 +1,72 @@
+# 2 つ以上の場所で使う文（docs/design/localization.md の 3 章）。
+# トラッカーの呼び名と時間の長さは、ほかの文に差し込む。
+
+[tracker_number_tail]
+place = "メインウィンドウと通知。ほかの文の中"
+when = "トラッカーを呼ぶとき。{number} はトラッカーの番号、{tail} はシリアル番号の終わりの数文字"
+args = ["number", "tail"]
+ja = "トラッカー{number}（…{tail}）"
+
+[tracker_number]
+place = "ダイアログとセットアップ。ほかの文の中"
+when = "トラッカーを呼ぶとき。{number} はトラッカーの番号。シリアル番号が分からないとき"
+args = ["number"]
+ja = "トラッカー{number}"
+
+[tracker_tail]
+place = "メインウィンドウと通知。ほかの文の中"
+when = "トラッカーを呼ぶとき。{tail} はシリアル番号の終わりの数文字。番号が分からないとき"
+args = ["tail"]
+ja = "トラッカー（…{tail}）"
+
+[tracker_host]
+place = "メインウィンドウと通知。ほかの文の中"
+when = "番号もシリアル番号も分からないトラッカーを呼ぶとき。トラッカーの表で、名前の前に★が付いている 1 台を指す"
+ja = "★マークのトラッカー"
+
+[tracker]
+place = "メインウィンドウと通知。ほかの文の中"
+when = "番号もシリアル番号も分からないトラッカーを呼ぶとき"
+ja = "トラッカー"
+
+[duration_hours_minutes_seconds]
+place = "通知。ほかの文の中"
+when = "時間の長さを言うとき。時間、分、秒のどれも 0 でない"
+args = ["hours", "minutes", "seconds"]
+ja = "{hours}時間{minutes}分{seconds}秒"
+
+[duration_hours_minutes]
+place = "メインウィンドウと通知。ほかの文の中"
+when = "時間の長さを言うとき。1 時間以上で、秒は 0 か、言わない"
+args = ["hours", "minutes"]
+ja = "{hours}時間{minutes}分"
+
+[duration_hours_seconds]
+place = "通知。ほかの文の中"
+when = "時間の長さを言うとき。1 時間以上で、分だけが 0"
+args = ["hours", "seconds"]
+ja = "{hours}時間{seconds}秒"
+
+[duration_hours]
+place = "メインウィンドウと通知。ほかの文の中"
+when = "時間の長さを言うとき。ちょうど何時間か"
+args = ["hours"]
+ja = "{hours}時間"
+
+[duration_minutes_seconds]
+place = "通知。ほかの文の中"
+when = "時間の長さを言うとき。1 時間より短く、分も秒も 0 でない"
+args = ["minutes", "seconds"]
+ja = "{minutes}分{seconds}秒"
+
+[duration_minutes]
+place = "メインウィンドウと通知。ほかの文の中"
+when = "時間の長さを言うとき。1 時間より短く、秒は 0 か、言わない"
+args = ["minutes"]
+ja = "{minutes}分"
+
+[duration_seconds]
+place = "通知。ほかの文の中"
+when = "時間の長さを言うとき。1 分より短い。0 秒のこともある"
+args = ["seconds"]
+ja = "{seconds}秒"
