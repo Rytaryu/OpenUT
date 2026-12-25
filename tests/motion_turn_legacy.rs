@@ -7,6 +7,28 @@ use std::process::Command;
 /// recording has no interval rows, so only the heading carries them.
 const SWAP_COLUMNS: &str = " 行き来2回以上の区間% 行き来の最大回数";
 
+/// The values which restore the runaway stop as it was before LE-28 (#1173).
+const BEFORE_LE28: &str = "guard=joint,runaway=true,runaway_rule=3,runaway_return=0,runaway_back_s=0,runaway_resid_move_m=0";
+
+/// Both forms echo the settings of a variant twice. Nothing else may show
+/// that the values above were named.
+fn without_named_values(mut output: String, compared: bool) -> String {
+    for value in [
+        r#""runaway_back_s": "0""#,
+        r#""runaway_resid_move_m": "0""#,
+        r#""runaway_return": "0""#,
+        r#""runaway_rule": "3""#,
+    ] {
+        assert_eq!(output.matches(value).count(), 2 * usize::from(compared));
+        // One line of text, or the two indentations in JSON.
+        for separator in [", ", ",\n        ", ",\n              "] {
+            output = output.replace(&format!("{separator}{value}"), "");
+        }
+        assert!(!output.contains(value));
+    }
+    output
+}
+
 #[test]
 fn part_turn_change_preserves_old_cli_text_and_json_bytes_in_both_modes() {
     // Captured using the unmodified e49f202a engine and binary before LE-23.
@@ -29,12 +51,7 @@ fn part_turn_change_preserves_old_cli_text_and_json_bytes_in_both_modes() {
         ),
         (
             "comparison-text",
-            &[
-                "--variant",
-                "base=joint",
-                "--variant",
-                "guard=joint,runaway=true",
-            ],
+            &["--variant", "base=joint", "--variant", BEFORE_LE28],
             include_bytes!("fixtures/motion-turn-legacy/comparison-text.expected"),
             5_056,
         ),
@@ -44,7 +61,7 @@ fn part_turn_change_preserves_old_cli_text_and_json_bytes_in_both_modes() {
                 "--variant",
                 "base=joint",
                 "--variant",
-                "guard=joint,runaway=true",
+                BEFORE_LE28,
                 "--json",
             ],
             include_bytes!("fixtures/motion-turn-legacy/comparison-json.expected"),
@@ -64,7 +81,10 @@ fn part_turn_change_preserves_old_cli_text_and_json_bytes_in_both_modes() {
         let output = String::from_utf8(result.stdout).unwrap();
         let added = usize::from(name == "comparison-text");
         assert_eq!(output.matches(SWAP_COLUMNS).count(), added, "{name}");
-        let output = output.replace(SWAP_COLUMNS, "");
+        let output = without_named_values(
+            output.replace(SWAP_COLUMNS, ""),
+            name.starts_with("comparison"),
+        );
         assert_eq!(output.as_bytes(), expected, "{name}");
     }
 }

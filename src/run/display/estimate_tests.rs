@@ -510,7 +510,7 @@ fn raw_state_two_runaway_is_waiting_without_starting_the_loss_clock_and_recovers
             .pipeline
             .take_estimate_events()
             .iter()
-            .any(|event| event.event == "recover" && event.reason.as_deref() == Some("timeout"))
+            .any(|event| event.event == "recover" && event.reason.as_deref() == Some("agreed"))
         {
             recovered = true;
             session.assert_status(false, "接続済み");
@@ -521,7 +521,7 @@ fn raw_state_two_runaway_is_waiting_without_starting_the_loss_clock_and_recovers
     }
     assert!(recovered, "the row must recover on the first recovery pose");
     assert_eq!(
-        session.pipeline.estimate_counts().unwrap().runaway_timeout,
+        session.pipeline.estimate_counts().unwrap().runaway_agreed,
         1
     );
 }
@@ -568,7 +568,7 @@ fn a_runaway_without_a_model_is_syncing_until_the_next_pose_after_switching_off(
 }
 
 #[test]
-fn estimating_and_holding_runaways_count_one_loss_end_without_counting_old_or_invalid_poses() {
+fn a_runaway_stays_waiting_through_its_losses_until_tracking_resumes() {
     for trained in [false, true] {
         let mut session = Session::new(EstimateMode::Estimate, true, true);
         let at = if trained { LOSS_US } else { START_US };
@@ -590,8 +590,8 @@ fn estimating_and_holding_runaways_count_one_loss_end_without_counting_old_or_in
         assert_eq!(session.pipeline.estimate_counts().unwrap().runaway_loss, 0);
         session.pipeline.take_estimate_events();
 
-        // These raw state-4 reports must not end the stop: one is older than
-        // the detection, and one cannot supply a finite observed rotation.
+        // These raw state-4 reports are not losses of the stop: one is older
+        // than the detection, and one has no finite observed rotation.
         session.frame(at + 90_000, 4, far, head);
         assert_eq!(session.pipeline.estimate_counts().unwrap().runaway_loss, 0);
         let mut invalid = pose_report(at + 110_000, 4, far);
@@ -601,21 +601,104 @@ fn estimating_and_holding_runaways_count_one_loss_end_without_counting_old_or_in
         assert_eq!(session.pipeline.runaway_slots().collect::<Vec<_>>(), [1]);
         session.pipeline.take_estimate_events();
 
-        for step in 0..=1 {
-            session.frame(at + 120_000 + step * 10_000, 4, far, head);
-            assert!(session.pipeline.runaway_slots().next().is_none());
-            assert_eq!(session.pipeline.estimate_counts().unwrap().runaway_loss, 1);
-            let starts = session
+        let status = if trained {
+            "位置を推定中"
+        } else {
+            "同期中"
+        };
+        for loss in 1..=2 {
+            let from = at + loss * 200_000;
+            for step in 0..=1 {
+                session.frame(from + step * 10_000, 4, far, head);
+                session.assert_status(trained, status);
+                assert_eq!(session.pipeline.runaway_slots().collect::<Vec<_>>(), [1]);
+                assert_eq!(
+                    session.pipeline.estimate_counts().unwrap().runaway_loss,
+                    loss
+                );
+                let starts = session
+                    .pipeline
+                    .take_estimate_events()
+                    .into_iter()
+                    .filter(|event| {
+                        event.event == "start" && event.reason.as_deref() == Some("runaway")
+                    })
+                    .count();
+                assert_eq!(starts, usize::from(trained && step == 0));
+            }
+            // Raw tracking is back, but still far away: the stop goes on, and
+            // neither the row nor the number of stops may say otherwise.
+            session.frame(from + 100_000, 2, far, head);
+            session.assert_status(trained, status);
+            assert_eq!(session.client().state, Some(UserState::Waiting));
+            assert_eq!(session.client().tracking_loss_ms, None);
+            let events = session.pipeline.take_estimate_events();
+            assert!(events.iter().any(|event| {
+                event.event == "runaway" && event.reason.as_deref() == Some("continued")
+            }));
+            assert_eq!(session.pipeline.estimate_counts().unwrap().runaways, 1);
+        }
+        let mut recovered = false;
+        for i in 1..=30 {
+            session.frame(at + 600_000 + i * 50_000, 2, base, head);
+            if session
                 .pipeline
                 .take_estimate_events()
-                .into_iter()
-                .filter(|event| {
-                    event.event == "start" && event.reason.as_deref() == Some("runaway")
-                })
-                .count();
-            assert_eq!(starts, usize::from(trained && step == 0));
+                .iter()
+                .any(|event| event.event == "recover")
+            {
+                recovered = true;
+                session.assert_status(false, "接続済み");
+                assert_eq!(session.client().state, Some(UserState::Ok));
+                assert!(session.pipeline.runaway_slots().next().is_none());
+                break;
+            }
+            session.assert_status(trained, status);
         }
+        assert!(recovered);
+        let counts = session.pipeline.estimate_counts().unwrap();
+        assert_eq!(counts.runaway_near + counts.runaway_agreed, 1);
+        assert_eq!(counts.runaway_loss, 2);
     }
+}
+
+#[test]
+fn switching_off_during_a_continued_runaway_forgets_the_stop_and_its_return_position() {
+    let mut session = Session::new(EstimateMode::Estimate, true, true);
+    let (base, head) = body(0.0);
+    session.frame(START_US, 2, base, head);
+    let far = Pose {
+        position: base.position + Vec3::new(3.0, 0.0, 0.0),
+        ..base
+    };
+    session.frame(START_US + 100_000, 2, far, head);
+    session.frame(START_US + 200_000, 4, far, head);
+    session.frame(START_US + 300_000, 2, far, head);
+    session.assert_status(false, "同期中");
+    let raw = [
+        far.position.x as f32,
+        far.position.y as f32,
+        far.position.z as f32,
+    ];
+    assert_ne!(session.last.unwrap().position, raw);
+    assert!(
+        session
+            .pipeline
+            .set_estimate_mode(EstimateMode::Hold, START_US + 300_001)
+    );
+    session.frame(START_US + 310_000, 2, far, head);
+    session.assert_status(false, "接続済み");
+    assert_eq!(session.last.unwrap().position, raw);
+    // Back on, the tracker is not known to have ever been near the body.
+    assert!(
+        session
+            .pipeline
+            .set_estimate_mode(EstimateMode::Estimate, START_US + 310_001)
+    );
+    session.frame(START_US + 320_000, 2, far, head);
+    session.assert_status(false, "接続済み");
+    assert_eq!(session.last.unwrap().position, raw);
+    assert!(session.pipeline.runaway_slots().next().is_none());
 }
 
 fn saved_reports() -> Vec<u8> {

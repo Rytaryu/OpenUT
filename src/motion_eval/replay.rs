@@ -504,6 +504,9 @@ fn reason_name(reason: Reason) -> &'static str {
         Reason::Timeout => "timeout",
         Reason::Runaway => "runaway",
         Reason::Guarded => "guarded",
+        Reason::Return => "return",
+        Reason::Continued => "continued",
+        Reason::Near => "near",
     }
 }
 
@@ -1103,7 +1106,8 @@ impl ActualTracker {
             }
         }
         for event in &output.events {
-            if event.kind == EventKind::Runaway {
+            // A stop which goes on after a loss is not another detection.
+            if event.kind == EventKind::Runaway && event.reason != Some(Reason::Continued) {
                 self.runaway.detections += 1;
                 self.pending_detections
                     .push_back((t, event.offset_mm as f64 / 1000.0));

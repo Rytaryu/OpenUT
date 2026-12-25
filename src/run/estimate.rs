@@ -36,9 +36,12 @@ pub struct Counts {
     pub runaways: u64,
     pub runaway_far: u64,
     pub runaway_residual: u64,
-    pub runaway_loss: u64,
+    pub runaway_return: u64,
     pub runaway_agreed: u64,
+    pub runaway_near: u64,
     pub runaway_timeout: u64,
+    /// Losses which began during a stop. They do not end it.
+    pub runaway_loss: u64,
     pub guarded_starts: u64,
     pub recoveries: u64,
     pub resets: BTreeMap<&'static str, u64>,
@@ -82,12 +85,14 @@ impl fmt::Display for Counts {
         )?;
         write!(
             f,
-            "、走り出しの止め（HMD からの距離）{} 回、走り出しの止め（残差）{} 回、走り出しの止めの終わり（喪失 {} 回 / 位置が戻った {} 回 / 時間切れ {} 回）、走り出しのあとの喪失で推定 {} 回、モデルの行き来 {} 回",
+            "、走り出しの止め（HMD からの距離）{} 回、走り出しの止め（残差）{} 回、走り出しの止め（戻った位置）{} 回、走り出しの止めの終わり（位置が戻った {} 回 / 近くに戻った {} 回 / 時間切れ {} 回）、走り出しの止めのあいだの喪失 {} 回、走り出しのあとの喪失で推定 {} 回、モデルの行き来 {} 回",
             self.runaway_far,
             self.runaway_residual,
-            self.runaway_loss,
+            self.runaway_return,
             self.runaway_agreed,
+            self.runaway_near,
             self.runaway_timeout,
+            self.runaway_loss,
             self.guarded_starts,
             self.model_swaps,
         )?;
@@ -186,7 +191,9 @@ impl RuntimeEstimate {
                 (EventKind::Runaway, Some(Reason::Residual)) => {
                     Some(&mut self.counts.runaway_residual)
                 }
+                (EventKind::Runaway, Some(Reason::Return)) => Some(&mut self.counts.runaway_return),
                 (EventKind::Recover, Some(Reason::Agreed)) => Some(&mut self.counts.runaway_agreed),
+                (EventKind::Recover, Some(Reason::Near)) => Some(&mut self.counts.runaway_near),
                 (EventKind::Recover, Some(Reason::Timeout)) => {
                     Some(&mut self.counts.runaway_timeout)
                 }
@@ -229,6 +236,8 @@ impl RuntimeEstimate {
             match event.kind {
                 EventKind::Start => self.counts.starts = self.counts.starts.saturating_add(1),
                 EventKind::Hold => self.counts.holds = self.counts.holds.saturating_add(1),
+                // The same stop goes on after a loss: this is not another one.
+                EventKind::Runaway if event.reason == Some(Reason::Continued) => {}
                 EventKind::Runaway => self.counts.runaways = self.counts.runaways.saturating_add(1),
                 EventKind::Recover => {
                     self.counts.recoveries = self.counts.recoveries.saturating_add(1)
@@ -458,12 +467,7 @@ impl RuntimeEstimate {
             .filter_map(|history| history.iter().rev().find(|r| r.at_us <= at_us))
             .copied()
             .collect();
-        let was_runaway = self.engine.runaway_active(sample.dev);
         let output = self.engine.prepare(sample, &references);
-        // A holding runaway has no Start event when raw tracking becomes lost.
-        if was_runaway && status == 4 && !self.engine.runaway_active(sample.dev) {
-            self.counts.runaway_loss = self.counts.runaway_loss.saturating_add(1);
-        }
         // Normal tracking must retain every outgoing f32 bit, including -0.
         if output.phase != Phase::Tracking && matches!(status, 2..=4) {
             pose.position = [
@@ -633,6 +637,8 @@ impl RuntimeEstimate {
         counts.reference_guard_hmd = statistics.reference_guard_hmd;
         counts.ignored_ridge_references = statistics.ignored_ridge_references;
         counts.learning_guard = statistics.learning_guard;
+        // A stop holding without a model has no event when it loses tracking.
+        counts.runaway_loss = statistics.runaway_losses;
         counts.parts = self.report_parts.then(|| self.engine.parts_status());
         counts
     }
@@ -666,6 +672,9 @@ fn reason_name(reason: Reason) -> &'static str {
         Reason::Timeout => "timeout",
         Reason::Runaway => "runaway",
         Reason::Guarded => "guarded",
+        Reason::Return => "return",
+        Reason::Continued => "continued",
+        Reason::Near => "near",
     }
 }
 
@@ -1181,6 +1190,9 @@ mod variant_tests {
             (EventKind::Recover, Reason::Agreed),
             (EventKind::Recover, Reason::Timeout),
             (EventKind::Start, Reason::Guarded),
+            (EventKind::Runaway, Reason::Return),
+            (EventKind::Runaway, Reason::Continued),
+            (EventKind::Recover, Reason::Near),
         ];
         for (kind, reason) in cases {
             runtime.events(vec![Event {
@@ -1194,25 +1206,29 @@ mod variant_tests {
             }]);
         }
         let counts = runtime.counts();
-        assert_eq!(counts.runaways, 2);
+        assert_eq!(counts.runaways, 3, "a continued stop is not another one");
         assert_eq!(counts.starts, 2);
-        assert_eq!(counts.recoveries, 2);
+        assert_eq!(counts.recoveries, 3);
         assert_eq!(
             [
                 counts.runaway_far,
                 counts.runaway_residual,
-                counts.runaway_loss,
+                counts.runaway_return,
                 counts.runaway_agreed,
+                counts.runaway_near,
                 counts.runaway_timeout,
+                counts.runaway_loss,
                 counts.guarded_starts
             ],
-            [1, 1, 0, 1, 1, 1]
+            [1, 1, 1, 1, 1, 1, 0, 1]
         );
         let line = counts.to_string();
         for text in [
             "走り出しの止め（HMD からの距離）1 回",
             "走り出しの止め（残差）1 回",
-            "走り出しの止めの終わり（喪失 0 回 / 位置が戻った 1 回 / 時間切れ 1 回）",
+            "走り出しの止め（戻った位置）1 回",
+            "走り出しの止めの終わり（位置が戻った 1 回 / 近くに戻った 1 回 / 時間切れ 1 回）",
+            "走り出しの止めのあいだの喪失 0 回",
             "走り出しのあとの喪失で推定 1 回",
         ] {
             assert!(line.contains(text), "{line}");
@@ -1228,7 +1244,7 @@ mod variant_tests {
             assert!(!line.contains(private), "{line}");
         }
         let rows = runtime.take_events();
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), cases.len());
         for (row, (_, reason)) in rows.iter().zip(cases) {
             assert_eq!(row.reason.as_deref(), Some(reason_name(reason)));
         }
@@ -1243,7 +1259,7 @@ mod part_reporting_tests {
 
     #[test]
     fn periodic_part_status_is_optional_and_preserves_the_joint_log_bytes() {
-        let legacy = "推定開始 0 回、固定 0 回、走り出し 0 回、復帰補間 0 回、学習リセット {}、利用可能な組 0 個 / リッジ準備完了 0 台、リッジ回帰での推定開始 0 回、組み合わせ変更 0 回、静止による固定 0 回、静止による固定からの推定開始 0 回、学習範囲外による固定 0 回、走り出しの検知（急な移動）0 姿勢、走り出しの検知（HMD からの距離）0 姿勢、学習から外す期間の開始 0 回、学習から外した見本 0 件、参照の枠の超過 0 件、走り出しの止め（HMD からの距離）0 回、走り出しの止め（残差）0 回、走り出しの止めの終わり（喪失 0 回 / 位置が戻った 0 回 / 時間切れ 0 回）、走り出しのあとの喪失で推定 0 回";
+        let legacy = "推定開始 0 回、固定 0 回、走り出し 0 回、復帰補間 0 回、学習リセット {}、利用可能な組 0 個 / リッジ準備完了 0 台、リッジ回帰での推定開始 0 回、組み合わせ変更 0 回、静止による固定 0 回、静止による固定からの推定開始 0 回、学習範囲外による固定 0 回、走り出しの検知（急な移動）0 姿勢、走り出しの検知（HMD からの距離）0 姿勢、学習から外す期間の開始 0 回、学習から外した見本 0 件、参照の枠の超過 0 件、走り出しの止め（HMD からの距離）0 回、走り出しの止め（残差）0 回、走り出しの止め（戻った位置）0 回、走り出しの止めの終わり（位置が戻った 0 回 / 近くに戻った 0 回 / 時間切れ 0 回）、走り出しの止めのあいだの喪失 0 回、走り出しのあとの喪失で推定 0 回";
         // LE-24 appends one item and leaves every byte before it unchanged.
         let swaps = "、モデルの行き来 0 回";
         assert_eq!(Counts::default().to_string(), format!("{legacy}{swaps}"));
