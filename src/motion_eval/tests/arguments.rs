@@ -224,6 +224,47 @@ fn part_turn_cli_angles_accept_closed_endpoints_and_decimals_but_reject_invalid_
 }
 
 #[test]
+fn reported_settings_drop_part_angles_that_a_later_turn_deg_replaced() {
+    let set = |values: &[(&str, &str)]| -> BTreeMap<String, String> {
+        values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    for (first, second, expected) in [
+        (
+            "turn_deg=10",
+            "turn_torso_deg=3",
+            set(&[("turn_deg", "10"), ("turn_torso_deg", "3")]),
+        ),
+        (
+            "turn_torso_deg=3",
+            "turn_deg=10",
+            set(&[("turn_deg", "10")]),
+        ),
+    ] {
+        let options = parse(&["night", "--set", first, "--set", second]).unwrap();
+        assert_eq!(options.overrides, expected);
+        let value = format!("test=ridge,{first},{second}");
+        let options = parse(&["night", "--variant", &value]).unwrap();
+        assert_eq!(options.variants[0].overrides, expected);
+        // A variant starts from the global settings, then applies its own.
+        let value = format!("test=ridge,{second}");
+        let options = parse(&["night", "--set", first, "--variant", &value]).unwrap();
+        assert_eq!(options.variants[0].overrides, expected);
+    }
+    // A replaced name is still a repeated name.
+    let repeated = ["turn_foot_deg=3", "turn_deg=10", "turn_foot_deg=4"];
+    let mut args = vec!["night"];
+    for value in repeated {
+        args.extend(["--set", value]);
+    }
+    assert!(parse(&args).is_err());
+    let value = format!("test=ridge,{}", repeated.join(","));
+    assert!(parse(&["night", "--variant", &value]).is_err());
+}
+
+#[test]
 fn part_turn_help_names_the_defaults_alias_and_order() {
     for word in [
         "turn_torso_deg",

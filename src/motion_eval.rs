@@ -8,7 +8,7 @@ mod report;
 mod runaways;
 mod select;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -79,6 +79,17 @@ impl Options {
     }
 }
 
+/// Records a setting for the report. `turn_deg` replaces all three part angles,
+/// so part angles written before it no longer apply and must not be reported.
+fn record_override(overrides: &mut BTreeMap<String, String>, name: &str, value: &str) {
+    if name == "turn_deg" {
+        for part in ["turn_torso_deg", "turn_foot_deg", "turn_undecided_deg"] {
+            overrides.remove(part);
+        }
+    }
+    overrides.insert(name.to_owned(), value.to_owned());
+}
+
 fn parse_variant(value: &str, options: &Options) -> Result<Variant, String> {
     let error = || VARIANT_ERROR.to_owned();
     let mut fields = value.split(',');
@@ -120,7 +131,7 @@ fn parse_variant(value: &str, options: &Options) -> Result<Variant, String> {
             }
             _ => variant.params.set(name, value).map_err(|_| error())?,
         }
-        variant.overrides.insert(name.to_owned(), value.to_owned());
+        record_override(&mut variant.overrides, name, value);
     }
     Ok(variant)
 }
@@ -148,6 +159,7 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
     let mut args = args.into_iter();
     let mut operands = false;
     let mut variants = Vec::new();
+    let mut set_names = BTreeSet::new();
     while let Some(arg) = args.next() {
         if operands {
             if arg.is_empty() {
@@ -183,7 +195,7 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
             let value = args.next().ok_or_else(|| USAGE.to_owned())?;
             let value = value.to_str().ok_or_else(|| USAGE.to_owned())?;
             let (name, value) = value.split_once('=').ok_or_else(|| USAGE.to_owned())?;
-            if options.overrides.contains_key(name) {
+            if !set_names.insert(name.to_owned()) {
                 return Err("同じ設定を複数回指定できません。".to_owned());
             }
             if name == "runaway_label_far_m" {
@@ -204,7 +216,7 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
                     .set(name, value)
                     .map_err(|_| "推定の設定名または設定値を確認できませんでした。".to_owned())?;
             }
-            options.overrides.insert(name.to_owned(), value.to_owned());
+            record_override(&mut options.overrides, name, value);
         } else if arg.is_empty() || arg.to_string_lossy().starts_with('-') {
             return Err(USAGE.to_owned());
         } else {
