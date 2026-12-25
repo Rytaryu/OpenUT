@@ -604,6 +604,71 @@ fn a_lasting_stop_goes_on_when_a_reference_disconnects() {
     close(before[0].hold_s, 2.0, 1e-6);
 }
 
+/// State 3 ends a stop. When it follows our own change of host (SB-1), the
+/// models survive it, so the next stop estimates instead of holding.
+#[test]
+fn a_restart_after_a_host_change_ends_the_stop_and_keeps_the_models_for_the_next() {
+    let start = 70 * SECOND;
+    let night = |host: bool| {
+        let mut rows = recorded(start + 12 * SECOND, |t| match t.checked_sub(start) {
+            None => tracked(0.0),
+            Some(0..2_000_000) => tracked(4.0),
+            Some(2_000_000..3_000_000) => At {
+                status: 3,
+                ..tracked(4.0)
+            },
+            Some(3_000_000..6_000_000) => tracked(5.0),
+            Some(_) => tracked(0.1),
+        });
+        if host {
+            let t = start + SECOND;
+            let index = rows.iter().position(|row| row["t"] == t).unwrap();
+            rows.insert(index, json!({"type":"host","t":t,"dev":1}));
+        }
+        Fixture::new(rows, true)
+    };
+    let settings = [
+        &QUICK_MODEL[..],
+        &VARIANTS,
+        &[
+            "--variant",
+            "zero=joint,gate=turn,runaway=true,role_restart_s=0",
+        ],
+    ]
+    .concat();
+    for host in [true, false] {
+        let report = evaluate(&night(host).options(&settings)).unwrap();
+        assert_totals(&report);
+        for name in ["before", "after", "zero"] {
+            let stop = entries(&report, name)[0];
+            assert_eq!(
+                (stop.at_s, stop.rule.as_str(), stop.ending.as_str()),
+                (70.0, "far", "other")
+            );
+            close(stop.duration_s, 2.0, 1e-6);
+            assert_eq!((stop.hold_s, stop.losses), (0.0, 0));
+            assert_eq!((stop.return_cm, stop.learning_discarded), (None, false));
+        }
+        assert_eq!(entries(&report, "before").len(), 1);
+        for (name, ending, held) in [
+            ("after", if host { "agreed" } else { "near" }, !host),
+            ("zero", "near", true),
+        ] {
+            let stops = entries(&report, name);
+            assert_eq!(stops.len(), 2, "{host}, {name}");
+            let stop = stops[1];
+            assert_eq!(
+                (stop.at_s, stop.rule.as_str(), stop.ending.as_str()),
+                (73.0, "return", ending),
+                "{host}, {name}"
+            );
+            close(stop.duration_s, 4.0, 1e-6);
+            close(stop.hold_s, if held { 4.0 } else { 0.0 }, 1e-6);
+            assert_eq!(stop.hold_hmd_cm.is_some(), held);
+        }
+    }
+}
+
 /// Every scenario above in one night: a stop near the body, (a), (b), (d), and
 /// a runaway which ends in a loss near the body.
 fn long_night() -> Fixture {
