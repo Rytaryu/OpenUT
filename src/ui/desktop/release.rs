@@ -525,6 +525,7 @@ mod tests {
     use super::*;
     use crate::ui::window_frame::WindowFrame;
     use eframe::egui::{self, Pos2, Rect, Shape, vec2};
+    use openut::language::Language;
     use openut::update::{ReleaseTransport, RequestSpec, Response, check_with};
     use openut_core::display::Overall;
 
@@ -649,7 +650,7 @@ mod tests {
                 |ui| {
                     bar.reserve(ui);
                     frame::release_banner(ui.ctx(), state.banner(), false);
-                    bar.show(ui, Overall::Waiting);
+                    bar.show(ui, Language::Ja, Overall::Waiting);
                 },
             );
             // This text-shape test has no GPU renderer to apply texture updates.
@@ -659,7 +660,7 @@ mod tests {
         let output = output.unwrap();
         assert!(output.shapes.iter().any(|clipped| {
             matches!(&clipped.shape, Shape::Text(shape)
-                if shape.galley.text() == model::UPDATE_BANNER)
+                if shape.galley.text() == openut::text::main_window::new_version(Language::Ja))
         }));
     }
 }

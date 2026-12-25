@@ -156,7 +156,7 @@ fn draw(
                 SetupConfig::default().scan.reach_angles(),
                 None,
             );
-            bar.show(ui, Overall::Waiting);
+            bar.show(ui, openut::language::Language::Ja, Overall::Waiting);
         });
         // This test inspects actual text galleys; no GPU uploads are needed.
         current.textures_delta.clear();

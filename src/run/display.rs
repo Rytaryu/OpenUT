@@ -15,7 +15,9 @@ use openut_runtime::setup::Setup;
 use openut_runtime::{Output, Slot};
 
 use crate::calib_flow::devices::TrackerRow;
+use crate::language::Language;
 use crate::notify::notice_line;
+use crate::text;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod connection;
@@ -514,7 +516,7 @@ impl TrackingDisplay {
         {
             lines.push(WAITING.to_owned());
         }
-        lines.extend(model.connection_advice.map(|advice| advice.message()));
+        lines.extend(model.connection_advice.map(advice_line));
         lines.extend(model.devices.iter().map(|row| device_line(row, &snapshot)));
         lines.extend(map_line(model.map).map(str::to_owned));
         lines.extend(calibration_line(model.calibration).map(str::to_owned));
@@ -593,11 +595,18 @@ fn client_wifi_label(snapshot: &Snapshot, tracker: TrackerKey) -> TrackerLabel {
 }
 
 fn client_wifi_line(target: &TrackerLabel) -> String {
-    let name = target.serial_tail.as_ref().map_or_else(
-        || "トラッカー".to_owned(),
-        |tail| format!("トラッカー（…{tail}）"),
-    );
-    format!("{name}がほかのトラッカーとつながりません。電源を入れ直してください")
+    let (headline, action) = text::tracker_not_linked(Language::Ja, target.serial_tail.as_deref());
+    window_text_line(&headline, action)
+}
+
+fn advice_line(advice: display::ConnectionAdvice) -> String {
+    let (headline, action) = text::connection_advice(Language::Ja, advice);
+    window_text_line(headline, action)
+}
+
+/// One console line from a Japanese text of the main window.
+fn window_text_line(headline: &str, action: &str) -> String {
+    format!("{headline}。{action}").replace(['|', '\n'], "")
 }
 
 fn map_line(map: MapView) -> Option<&'static str> {
@@ -729,6 +738,47 @@ mod tests {
                     .is_some_and(|serial| serial.0 == CLIENT_SERIAL)
             })
             .unwrap()
+    }
+
+    #[test]
+    fn console_guidance_joins_the_window_texts_without_their_breaks() {
+        use display::ConnectionAdvice::*;
+        for (advice, line) in [
+            (
+                PowerOn,
+                "ペアリング済みのトラッカーを待っています。使うトラッカーの電源を入れてください",
+            ),
+            (
+                Retry,
+                "トラッカーがつながっていません。電源を入れ直してください。それでもつながらないときは、新規ペアリングを開いてください",
+            ),
+            (
+                Reconnect,
+                "トラッカーがつながっていません。トラッカーの電源を入れ直してください",
+            ),
+            (
+                Pair,
+                "トラッカーがつながっていません。新規ペアリングを開いてから、トラッカーの電源ボタンを2秒長押ししてください",
+            ),
+            (
+                FirstPair,
+                "ペアリング済みのトラッカーがありません。新規ペアリングを開いてから、トラッカーの電源ボタンを2秒長押ししてください",
+            ),
+            (
+                FirstPairHub,
+                "ペアリング済みのトラッカーがありません。VIVE Hubでペアリングしてから、OpenUTを起動し直してください",
+            ),
+            (
+                UnknownHost,
+                "OpenUTの起動前につながったトラッカーがあります。すべてのトラッカーの電源を入れ直してください",
+            ),
+        ] {
+            assert_eq!(advice_line(advice), line);
+        }
+        assert_eq!(
+            client_wifi_line(&TrackerLabel::default()),
+            "トラッカーがほかのトラッカーとつながりません。電源を入れ直してください"
+        );
     }
 
     #[test]
