@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::File;
 use std::io::{self, BufRead, BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -340,20 +339,7 @@ fn header_error(error: ParseError) -> ReadError {
 }
 
 fn open_snapshot(path: &Path) -> Result<(Input, bool), ReadError> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                && path
-                    .file_name()
-                    .is_some_and(|name| name.as_encoded_bytes().ends_with(b".jsonl")) =>
-        {
-            let mut replacement = path.as_os_str().to_owned();
-            replacement.push(".gz");
-            File::open(PathBuf::from(replacement))?
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let (file, _) = openut_dongle::record::session::open_or_replacement(path)?;
     let length = file.metadata()?.len();
     let mut snapshot = file.take(length);
     let mut prefix = [0; 2];

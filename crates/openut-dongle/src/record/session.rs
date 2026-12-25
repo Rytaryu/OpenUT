@@ -79,23 +79,48 @@ pub fn list_segments(directory: &Path) -> io::Result<Vec<Segment>> {
     Ok(segments(session, paths))
 }
 
+/// Open a recording file, or the gzip that has replaced it. The flag tells
+/// whether the replacement was opened.
+///
+/// Cleanup publishes the complete gzip before it deletes the raw file, so a raw
+/// name listed earlier may no longer open. That is `NotFound` once the name is
+/// gone, but `PermissionDenied` while Windows has the deletion pending.
+pub fn open_or_replacement(path: &Path) -> io::Result<(File, bool)> {
+    open_or_replacement_with(path, |path| File::open(path))
+}
+
+fn open_or_replacement_with<T>(
+    path: &Path,
+    mut open: impl FnMut(&Path) -> io::Result<T>,
+) -> io::Result<(T, bool)> {
+    let error = match open(path) {
+        Ok(file) => return Ok((file, false)),
+        Err(error) => error,
+    };
+    let deleted = matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+    );
+    let raw = path
+        .file_name()
+        .is_some_and(|name| name.as_encoded_bytes().ends_with(b".jsonl"));
+    if !deleted || !raw {
+        return Err(error);
+    }
+    let mut replacement = path.as_os_str().to_owned();
+    replacement.push(".gz");
+    match open(Path::new(&replacement)) {
+        Ok(file) => Ok((file, true)),
+        // Without a replacement, the raw file itself could not be opened.
+        Err(missing) if missing.kind() == io::ErrorKind::NotFound => Err(error),
+        Err(error) => Err(error),
+    }
+}
+
 /// Freeze the file length before buffering, and sniff gzip without using its name.
 /// A compressed replacement may appear between listing and opening a raw file.
 pub fn open_snapshot(path: &Path) -> io::Result<Input> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                && path
-                    .file_name()
-                    .is_some_and(|name| name.as_encoded_bytes().ends_with(b".jsonl")) =>
-        {
-            let mut replacement = path.as_os_str().to_owned();
-            replacement.push(".gz");
-            File::open(PathBuf::from(replacement))?
-        }
-        Err(error) => return Err(error),
-    };
+    let (file, _) = open_or_replacement(path)?;
     let length = file.metadata()?.len();
     decode_snapshot(file.take(length))
 }
@@ -246,5 +271,59 @@ impl<F: FnMut(&Segment) -> io::Result<Input>> Read for SessionReader<F> {
         output[..amount].copy_from_slice(&available[..amount]);
         self.consume(amount);
         Ok(amount)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use io::ErrorKind::{InvalidData, NotFound, PermissionDenied};
+
+    #[test]
+    fn the_replacement_opens_only_for_a_raw_file_whose_name_is_going_away() {
+        for (name, raw, replacement, expected) in [
+            ("s-001.jsonl", None, None, Ok(false)),
+            ("s-001.jsonl", Some(NotFound), None, Ok(true)),
+            ("s-001.jsonl", Some(PermissionDenied), None, Ok(true)),
+            ("s-001.jsonl", Some(InvalidData), None, Err(InvalidData)),
+            ("s-001.jsonl", Some(NotFound), Some(NotFound), Err(NotFound)),
+            (
+                "s-001.jsonl",
+                Some(PermissionDenied),
+                Some(NotFound),
+                Err(PermissionDenied),
+            ),
+            (
+                "s-001.jsonl",
+                Some(NotFound),
+                Some(PermissionDenied),
+                Err(PermissionDenied),
+            ),
+            ("s-001.jsonl.gz", Some(NotFound), None, Err(NotFound)),
+            (
+                "record.bin",
+                Some(PermissionDenied),
+                None,
+                Err(PermissionDenied),
+            ),
+        ] {
+            let path = Path::new("s").join(name);
+            let result = open_or_replacement_with(&path, |opened| {
+                let failure = if opened == path {
+                    raw
+                } else {
+                    assert_eq!(opened, Path::new("s").join("s-001.jsonl.gz"));
+                    replacement
+                };
+                failure.map_or(Ok(()), |kind| Err(kind.into()))
+            });
+            assert_eq!(
+                result
+                    .map(|((), replaced)| replaced)
+                    .map_err(|error| error.kind()),
+                expected,
+                "{name}: {raw:?}, {replacement:?}"
+            );
+        }
     }
 }
