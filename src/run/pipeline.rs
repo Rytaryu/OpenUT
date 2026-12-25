@@ -2191,6 +2191,8 @@ mod experimental_mode_tests {
         config.body_rotation = BodyRotation::IDENTITY;
         config.estimate.method = EstimateMethod::Ridge;
         config.estimate.gate = EstimateGate::Turn;
+        // A runaway stop would keep the far pose from the reference guard.
+        config.estimate.runaway = false;
         let mut pipeline = Pipeline::from_config(NonZeroU32::MIN, 0, config);
         pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
         for tick in 0..800 {
@@ -2206,6 +2208,7 @@ mod experimental_mode_tests {
         assert!(pipeline.estimate_counts().is_none());
         assert_eq!(pipeline.estimate_settings.method, EstimateMethod::Ridge);
         assert_eq!(pipeline.estimate_settings.gate, EstimateGate::Turn);
+        assert!(!pipeline.estimate_settings.runaway);
         assert!(pipeline.set_estimate_mode(EstimateMode::Estimate, 80_200_000));
         assert_eq!(
             pipeline.estimate_counts().unwrap(),

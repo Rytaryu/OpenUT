@@ -135,7 +135,7 @@ impl Default for EstimateSettings {
         Self {
             mode: EstimateMode::Estimate,
             report: EstimateReport::Tracked,
-            runaway: false,
+            runaway: true,
             method: EstimateMethod::Ridge,
             gate: EstimateGate::Turn,
             history: true,
@@ -419,7 +419,7 @@ impl EstimateFile {
             EstimateSettings {
                 mode: mode.unwrap_or(EstimateSettings::default().mode),
                 report: report.unwrap_or(EstimateSettings::default().report),
-                runaway: runaway.unwrap_or_default(),
+                runaway: runaway.unwrap_or(EstimateSettings::default().runaway),
                 method: method.unwrap_or(EstimateSettings::default().method),
                 gate: gate.unwrap_or(EstimateSettings::default().gate),
                 history: history.unwrap_or(EstimateSettings::default().history),

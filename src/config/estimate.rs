@@ -278,10 +278,10 @@ mod variant_tests {
                 } else {
                     "method='joint'"
                 };
-                let (config, warning) = RunConfig::parse_with_warning(&format!("[bridge]\nport=12345\n[estimate]\nmode='hold'\nreport='rotation_only'\nrunaway=true\n{valid}\n{name}={invalid}")).unwrap();
+                let (config, warning) = RunConfig::parse_with_warning(&format!("[bridge]\nport=12345\n[estimate]\nmode='hold'\nreport='rotation_only'\nrunaway=false\n{valid}\n{name}={invalid}")).unwrap();
                 assert_eq!(config.port, 12345);
                 assert_eq!(config.estimate.mode, EstimateMode::Hold);
-                assert!(config.estimate.runaway);
+                assert!(!config.estimate.runaway);
                 assert_eq!(
                     config.estimate.method,
                     if name == "method" {
@@ -384,7 +384,7 @@ mod turn_tests {
                 "{}",
             ] {
                 let mut text =
-                    "[bridge]\nport=12345\n[estimate]\nrunaway=true\nhistory=false\n".to_owned();
+                    "[bridge]\nport=12345\n[estimate]\nrunaway=false\nhistory=false\n".to_owned();
                 for (index, field) in names.iter().enumerate() {
                     text.push_str(&format!(
                         "{field}={}\n",
@@ -401,7 +401,7 @@ mod turn_tests {
                 assert_eq!(angles(config.estimate), expected, "{name}={invalid}");
                 assert_eq!(warning, Some(ConfigWarning::Estimate));
                 assert_eq!(config.port, 12345);
-                assert!(config.estimate.runaway);
+                assert!(!config.estimate.runaway);
                 assert!(!config.estimate.history);
                 assert!(!warning.unwrap().message().contains("private-invalid-angle"));
             }
