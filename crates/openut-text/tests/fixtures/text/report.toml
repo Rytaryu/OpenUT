@@ -1,0 +1,8 @@
+[_file]
+languages = ["ja", "en"]
+
+[title]
+place = "ファイルの頭"
+when = "いつも"
+ja = "報告"
+en = "Report"

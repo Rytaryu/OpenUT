@@ -11,6 +11,10 @@ use super::{
 };
 use crate::{Quat, Vec3};
 
+#[path = "standby.rs"]
+mod standby;
+pub use standby::{Standby, StandbyMethod, StandbyPose};
+
 #[cfg(test)]
 #[path = "learn_guard_tests.rs"]
 mod learn_guard_tests;

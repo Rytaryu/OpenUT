@@ -51,7 +51,7 @@ fn run(
             assert!(result.response.rect.top() >= 32.0);
         }
 
-        close |= frame.show(ui, Overall::Waiting);
+        close |= frame.show(ui, Language::Ja, Overall::Waiting);
     });
     output.textures_delta.clear();
     (close, output)
@@ -175,6 +175,7 @@ fn settings_probe_leaves_no_unpainted_rows_below_the_custom_strip_at_both_dpis()
                                 tone: Some(DeviceTone::Ok),
                             };
                             let view = WindowView {
+                                language: Language::Ja,
                                 integrated: false,
                                 overall: Overall::Waiting,
                                 line: None,
@@ -189,7 +190,7 @@ fn settings_probe_leaves_no_unpainted_rows_below_the_custom_strip_at_both_dpis()
                             };
                             render::draw(ui, &view, None, None, None, false, None);
                         }
-                        frame.show(ui, Overall::Waiting);
+                        frame.show(ui, Language::Ja, Overall::Waiting);
                     });
                     output.textures_delta.clear();
                     if pass == 0 {
@@ -444,7 +445,7 @@ fn native_egui_close_guard_survives_multipass_in_both_frame_modes() {
         let mut passes = 0;
         let mut output = ctx.run_ui(input, |ui| {
             frame.reserve(ui);
-            if frame.show(ui, Overall::Waiting) {
+            if frame.show(ui, Language::Ja, Overall::Waiting) {
                 intents += 1;
             }
             passes += 1;

@@ -188,6 +188,8 @@ fn values_belong_to_the_evaluations_that_use_them() {
         ("unseen=unknown", [false; 4]),
         ("unseen=", [false; 4]),
         ("yaw_drift=1", [false, false, true, false]),
+        ("standby_s=60", [false, false, true, false]),
+        ("standby=ridge", [false, false, true, false]),
     ] {
         let variant = format!("v=ridge,{value}");
         assert_eq!(usable(&["--variant", &variant]), expected, "{value}");

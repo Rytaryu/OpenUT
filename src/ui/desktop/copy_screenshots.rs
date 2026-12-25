@@ -4,6 +4,7 @@ use super::{fonts, frame, render};
 use crate::ui::view;
 use crate::ui::window_frame::WindowFrame;
 use eframe::egui::{self, Pos2, Rect, Shape, vec2};
+use openut::language::Language;
 use openut_core::display::{DeviceRow, Overall, UserState};
 use openut_core::state::Connection;
 use openut_core::tracker::{HubNumber, Serial, TrackerLabel};
@@ -73,7 +74,7 @@ fn minimum_rows_capture_approved_copy_without_clipping() {
             host: index == 0,
         })
         .collect();
-    let view = view::trial_window(&display, 60);
+    let view = view::trial_window(Language::Ja, &display, 60);
     let ctx = egui::Context::default();
     ctx.set_fonts(fonts::load().expect("capture requires actual Windows Japanese UI fonts"));
     ctx.set_visuals(render::visuals());
@@ -105,7 +106,7 @@ fn minimum_rows_capture_approved_copy_without_clipping() {
                     false,
                     None,
                 );
-                bar.show(ui, Overall::Waiting);
+                bar.show(ui, Language::Ja, Overall::Waiting);
             },
         );
         capture.textures(&mut current.textures_delta);
@@ -155,7 +156,7 @@ fn capture_ui(mut draw: impl FnMut(&mut egui::Ui)) -> (egui::Context, Capture, e
             |ui| {
                 bar.reserve(ui);
                 draw(ui);
-                bar.show(ui, Overall::Waiting);
+                bar.show(ui, Language::Ja, Overall::Waiting);
             },
         );
         capture.textures(&mut current.textures_delta);

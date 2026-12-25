@@ -8,6 +8,7 @@
 <script src="wrap.js"></script>
 <script src="icons.js"></script>
 <script src="text.js"></script>
+<script src="l10n.js"></script>
 <script src="scenarios.js"></script>
 <style>
   /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hq, hq2, hq3 (release.md 4; #583), hub, dongle, trial, stophub, stopdata, stopdongle, bp, bs, bpw, bu, nt, ad, pa, pb, pc, pd, pe, pf, pg, ph, pi, pj,
@@ -302,7 +303,7 @@
   const shot = document.getElementById("shot");
   shot.style.width = ww + "px";
   shot.style.height = wh + 32 + "px";
-  shot.innerHTML = `<iframe src="window.html?s=${sc.bg}${sc.bgQuery || ""}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
+  shot.innerHTML = `<iframe src="window.html?s=${sc.bg}${sc.bgQuery || ""}${window.OpenUTLang === "ja" ? "" : "&lang=" + window.OpenUTLang}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
     `<div class="scrim${sc.top ? " top" : ""}">${sc.html}</div>`;
   // The dashed edge of the waiting card follows the height of the row of cards.
   document.querySelectorAll(".card svg.edge").forEach((svg) => {

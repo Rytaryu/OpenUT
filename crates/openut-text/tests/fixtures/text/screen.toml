@@ -1,0 +1,14 @@
+[close]
+place = "右のボタン"
+when = "押すと、閉じる"
+ja = "閉じる"
+en = "Close"
+zh-Hans = "关闭"
+
+[moved]
+place = "一覧の下"
+when = "トラッカーが別の棚に移ったとき"
+args = ["tracker", "shelf"]
+ja = "{tracker}は、|棚{shelf}に\n\"移りました\"\u2060"
+en = "Shelf {shelf} now has {tracker}"
+zh-Hans = "{tracker}已移到{shelf}"

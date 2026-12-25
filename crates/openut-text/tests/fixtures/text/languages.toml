@@ -1,0 +1,23 @@
+[ja]
+released = true
+name = "日本語"
+guide = "docs/guide"
+installer = "japanese"
+
+[en]
+released = true
+name = "English"
+guide = "docs/guide/en"
+installer = "english"
+
+[zh-Hans]
+released = true
+name = "简体中文"
+guide = "docs/guide/en"
+installer = "chinesesimplified"
+
+[ko]
+released = false
+name = "한국어"
+guide = "docs/guide/en"
+installer = "korean"

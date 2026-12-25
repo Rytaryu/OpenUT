@@ -1,6 +1,8 @@
 use openut_core::display::ConnectionAdvice;
 use openut_dongle::decode::SlotStatus;
 
+use crate::run::display::advice_line;
+
 use super::{TrackerEvents, TrackingDisplay, fixture_report, pair, pose, text};
 use openut_command::FeatureSet;
 use openut_runtime::{Output, Slot};
@@ -186,7 +188,7 @@ fn reconnect_advice_uses_runtime_connections_and_the_selected_scope_without_send
         };
         assert_eq!(replay.advice(), Some(expected));
         assert_eq!(
-            expected.message().contains("新規ペアリング"),
+            advice_line(expected).contains("新規ペアリング"),
             expected == ConnectionAdvice::Pair
         );
         assert!(
@@ -403,7 +405,7 @@ fn a_prior_real_r1_is_hidden_only_in_the_unknown_host_presentation() {
                 .all(|row| row.state != Some(UserState::Fault))
         );
         let lines = replay.display.lines();
-        assert!(lines.contains(&ConnectionAdvice::UnknownHost.message()));
+        assert!(lines.contains(&advice_line(ConnectionAdvice::UnknownHost)));
         assert!(lines.iter().all(|line| !line.contains("異常")));
         assert!(live_r1(&replay).is_some());
 

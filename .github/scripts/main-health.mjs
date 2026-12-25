@@ -79,8 +79,8 @@ export function mainCheckState(runs, main, mainSha = null) {
 }
 
 function documentationPath(path) {
-  // UI icons and sounds are embedded in the executable, despite their docs path.
-  return typeof path === 'string' && !/^docs\/design\/ui\/(?:icons|sound)\//.test(path)
+  // UI icons, sounds and texts are built into the executable, despite their docs path.
+  return typeof path === 'string' && !/^docs\/design\/ui\/(?:icons|sound|text)\//.test(path)
     && (/^docs\/.+/.test(path) || /^[^/]+\.md$/i.test(path));
 }
 

@@ -2,6 +2,9 @@
 
 use std::ffi::OsString;
 
+use openut_space::estimate::StandbyMethod;
+use sha2::{Digest, Sha256};
+
 use super::super::super::{HELP, LONG_HELP, USAGE};
 use super::*;
 
@@ -37,7 +40,7 @@ fn long_works_with_the_documented_options() {
         "--variant",
         "other=ridge,unseen=low,yaw_drift=0.5",
         "--variant",
-        "last=joint,unseen=none,yaw_drift=60",
+        "last=joint,unseen=none,yaw_drift=60,standby_s=60,standby=follow",
     ])
     .unwrap();
     assert!(options.long && options.json && options.intervals && options.prior_swap);
@@ -55,16 +58,19 @@ fn long_works_with_the_documented_options() {
     let values: Vec<_> = options
         .variants
         .iter()
-        .map(|variant| (variant.unseen, variant.yaw_drift))
+        .map(|variant| (variant.unseen, variant.yaw_drift, variant.standby_s))
         .collect();
     assert_eq!(
         values,
         [
-            (Unseen::None, 0.0),
-            (Unseen::Low, 0.5),
-            (Unseen::None, 60.0)
+            (Unseen::None, 0.0, 0.0),
+            (Unseen::Low, 0.5, 0.0),
+            (Unseen::None, 60.0, 60.0)
         ]
     );
+    let methods: Vec<_> = options.variants.iter().map(|v| v.standby).collect();
+    let hold = StandbyMethod::Hold;
+    assert_eq!(methods, [hold, hold, StandbyMethod::Follow]);
     assert_eq!(options.variants[1].overrides["unseen"], "low");
     let defaults = parsed(&["night", "--long"]).unwrap().long_settings;
     assert_eq!(defaults, LongSettings::default());
@@ -107,10 +113,26 @@ fn long_rejects_other_modes_and_misplaced_or_invalid_values() {
         "yaw_drift=-0.1",
         "yaw_drift=60.1",
         "yaw_drift=NaN",
+        "standby_s=59.9",
+        "standby_s=840.1",
+        "standby_s=-60",
+        "standby_s=NaN",
+        "standby=joint",
+        "standby=",
     ] {
         assert!(variant(value).is_err(), "{value}");
     }
-    for value in ["unseen=low", "unseen=sit", "unseen=stand", "yaw_drift=1"] {
+    for value in [
+        "unseen=low",
+        "unseen=sit",
+        "unseen=stand",
+        "yaw_drift=1",
+        "standby_s=0",
+        "standby_s=60",
+        "standby_s=840",
+        "standby=hold",
+        "standby=ridge",
+    ] {
         assert!(variant(value).is_ok(), "{value}");
         assert!(set(value).is_err(), "{value}");
         let variant = format!("v=ridge,{value}");
@@ -139,6 +161,10 @@ fn help_explains_every_value_of_the_long_evaluation() {
         "posture_stand_m",
         "unseen=low",
         "yaw_drift",
+        "standby_s",
+        "standby=hold",
+        "standby=follow",
+        "standby=ridge",
     ] {
         assert!(LONG_HELP.contains(name), "{name}");
     }
@@ -178,6 +204,70 @@ const ARGS: [&str; 8] = [
     "hold=joint,gate=turn",
 ];
 
+/// `ARGS`, and a variant whose trackers go to standby after a minute.
+fn with_standby() -> Vec<&'static str> {
+    let asleep = "asleep=ridge,gate=turn,standby_s=60,standby=ridge";
+    [&ARGS[..], &["--variant", asleep]].concat()
+}
+
+/// Lengths and hashes of the output before the standby values existed.
+const BEFORE_STANDBY: [(&[&str], usize, &str); 3] = [
+    (
+        &[],
+        34_241,
+        "d2c1e49faacc21e68e399c8f0916056288fa7b7c2a2dba18ffb7c74f342a5670",
+    ),
+    (
+        &["--json"],
+        228_013,
+        "11e1678d2a8fc796fa7199028229c96ff6d346c14e9759a2f4be183e3c482353",
+    ),
+    (
+        &["--intervals"],
+        13_352,
+        "c8ce26a52d247400fa122e859e0ecbc905a2b781a1de62b0febbb5a61ee64cad",
+    ),
+];
+
+#[test]
+fn output_without_standby_is_unchanged_byte_for_byte() {
+    let [first, second] = nights();
+    for (form, length, hash) in BEFORE_STANDBY {
+        let shown = output(&[&first, &second], &[&ARGS[..], form].concat());
+        let actual: String = Sha256::digest(shown.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!((shown.len(), actual.as_str()), (length, hash), "{form:?}");
+    }
+}
+
+#[test]
+fn a_standby_variant_changes_no_other_variant() {
+    let [first, second] = nights();
+    let plain = evaluated(&[&first, &second], &ARGS);
+    let mut mixed = evaluated(&[&first, &second], &with_standby());
+    // Rows of text name their variant in the fifth column.
+    let others: Vec<_> = mixed
+        .text
+        .lines()
+        .take_while(|line| !line.starts_with("スタンバイのあとの誤差"))
+        .filter(|line| !line.starts_with("variant=asleep "))
+        .filter(|line| line.split(' ').nth(4) != Some("asleep"))
+        .collect();
+    assert_eq!(others, plain.text.lines().collect::<Vec<_>>());
+    let groups = mixed.json["groups"].as_array_mut().unwrap();
+    let count = groups.len();
+    groups.retain(|group| group.get("standby").is_none());
+    assert_eq!(count - groups.len(), groups.len() / 3);
+    assert_eq!(mixed.json["groups"], plain.json["groups"]);
+    for (mixed, plain) in mixed.lines.iter_mut().zip(&plain.lines) {
+        let asleep = mixed["variants"].as_object_mut().unwrap().remove("asleep");
+        assert!(asleep.is_some());
+        assert_eq!(mixed, plain);
+    }
+}
+
 /// A value as the text shows it.
 fn text(value: &Value) -> String {
     match value {
@@ -195,7 +285,7 @@ fn text_and_json_have_the_same_numbers() {
         text: plain,
         json: report,
         lines,
-    } = evaluated(&[&first, &second], &ARGS);
+    } = evaluated(&[&first, &second], &with_standby());
     let night = |row: &Value| match &row["night"] {
         Value::Null => "all".to_owned(),
         night => night.to_string(),
@@ -223,7 +313,7 @@ fn text_and_json_have_the_same_numbers() {
     let groups = report["groups"].as_array().unwrap();
     assert!(groups.iter().any(|group| group["posture"] == "sit"));
     type Columns<'a> = Box<dyn Fn(&Value) -> Option<Vec<String>> + 'a>;
-    let tables: [Columns<'_>; 5] = [
+    let tables: [Columns<'_>; 6] = [
         Box::new(|group| {
             Some(fields(
                 group,
@@ -269,6 +359,21 @@ fn text_and_json_have_the_same_numbers() {
                     .flat_map(|row| fields(row, &["share", "share_over_30"]))
                     .collect(),
             )
+        }),
+        Box::new(|group| {
+            let names = [
+                "intervals",
+                "counted_s",
+                "found",
+                "within_10",
+                "over_30",
+                "over_100",
+                "median_cm",
+                "p95_cm",
+                "median_deg",
+                "p95_deg",
+            ];
+            Some(fields(group.get("standby")?, &names))
         }),
     ];
     for table in &tables {
@@ -410,6 +515,9 @@ fn every_form_repeats_byte_for_byte_through_the_command() {
     });
     let paths = [&recording];
     let args = ["--set", "long_learn_s=20"];
+    let standby = "v=joint,standby_s=60,standby=follow";
+    let asleep = [&args[..], &["--variant", standby]].concat();
+    assert_eq!(output(&paths, &asleep), output(&paths, &asleep));
     let mut forms = Vec::new();
     for form in [
         &[][..],
