@@ -15,7 +15,7 @@ use openut_runtime::setup::SetupSend;
 
 use openut_runtime::wake::{Wake, WakeConfig, WakeFacts, WakeInput, WakeLog, WakeOutput};
 use openut_runtime::{
-    Current, DropReason, Output, Send, SendKind, SendOutcome, SendReason, Validity,
+    Current, DropReason, Output, Send, SendKind, SendOutcome, SendReason, Target, Validity,
 };
 
 use crate::dongle_send::queue::{Mode, PrepareError, QueuePoll, SendLog, SendResult};
@@ -89,6 +89,8 @@ pub(super) struct K4Transport {
     wake_unpairs: [Option<u64>; openut_runtime::Slot::COUNT],
 
     wake_observed: Current,
+
+    host_changes: Vec<Target>,
 }
 
 impl K4Transport {
@@ -125,6 +127,8 @@ impl K4Transport {
             wake_unpairs: [None; openut_runtime::Slot::COUNT],
 
             wake_observed: current,
+
+            host_changes: Vec::new(),
         }
     }
 
@@ -157,6 +161,7 @@ impl K4Transport {
             wake_logs: Vec::new(),
             wake_unpairs: [None; openut_runtime::Slot::COUNT],
             wake_observed: Current::default(),
+            host_changes: Vec::new(),
         }
     }
 
@@ -181,6 +186,12 @@ impl K4Transport {
 
     pub(super) fn note_unpair(&mut self, at_ms: u64, slot: openut_runtime::Slot) {
         self.wake_unpairs[slot.index()] = Some(at_ms);
+    }
+
+    /// Trackers which OpenUT turned from a client into the host. The start of a
+    /// session, a restart of the same host and a shadow queue are not changes.
+    pub(super) fn take_host_changes(&mut self) -> Vec<Target> {
+        std::mem::take(&mut self.host_changes)
     }
 
     pub(super) fn take_wake_logs(&mut self) -> Vec<WakeLog> {
@@ -867,6 +878,12 @@ impl K4Transport {
                             |frequency| frequency.snapshot().rate,
                         );
                         self.camera_rates.entry(send.seq.0).or_insert(selected);
+                    }
+                    if send.kind == SendKind::StartHost
+                        && send.reason == SendReason::HostChanged
+                        && self.active()
+                    {
+                        self.host_changes.push(send.target);
                     }
                     results.extend(self.queue.enqueue(send, at_ms));
                 }

@@ -126,6 +126,11 @@ impl PoseHold {
         }
     }
 
+    /// Whether this connection has passed on a tracked pose.
+    pub fn has_tracked(&self) -> bool {
+        self.last_tracked_position.is_some()
+    }
+
     /// Returns a loss through state 3 once, after tracking has returned.
     pub fn take_returned_loss(&mut self) -> Option<RotationOnlyLoss> {
         self.returned_loss.take()
