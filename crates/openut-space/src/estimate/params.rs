@@ -72,6 +72,8 @@ pub struct Params {
     /// 1 leaves out a tracker which seems to resume at a wrong position.
     pub resume_guard: f64,
     pub resume_jump_m: f64,
+    /// 0 discards the learning in every state 3, as before.
+    pub role_restart_s: f64,
     pub part_torso_gap_m: f64,
     pub part_torso_below_m: f64,
     pub part_foot_max_m: f64,
@@ -159,6 +161,7 @@ impl Default for Params {
             floor_self: 0.0,
             resume_guard: 0.0,
             resume_jump_m: 0.2,
+            role_restart_s: 20.0,
             part_torso_gap_m: 0.25,
             part_torso_below_m: 0.10,
             part_foot_max_m: 0.45,
@@ -255,6 +258,7 @@ impl Params {
             self.turn_undecided_deg,
             self.ref_guard_hmd_m,
             self.ref_guard_jump_m,
+            self.role_restart_s,
             self.part_torso_gap_m,
             self.part_torso_below_m,
             self.part_foot_max_m,
@@ -421,6 +425,7 @@ impl Params {
                 "floor_self" => next.floor_self = v,
                 "resume_guard" => next.resume_guard = v,
                 "resume_jump_m" => next.resume_jump_m = v,
+                "role_restart_s" => next.role_restart_s = v,
                 "part_torso_gap_m" => next.part_torso_gap_m = v,
                 "part_torso_below_m" => next.part_torso_below_m = v,
                 "part_foot_max_m" => next.part_foot_max_m = v,
@@ -656,6 +661,21 @@ mod tests {
             ),
             (300, 0.35, 1.0, 2.0)
         );
+    }
+
+    #[test]
+    fn the_role_restart_window_accepts_zero_and_rejects_invalid_values() {
+        let mut params = Params::default();
+        assert_eq!(params.role_restart_s, 20.0);
+        for (value, seconds) in [("0", 0.0), ("7.5", 7.5), ("20", 20.0)] {
+            params.set("role_restart_s", value).unwrap();
+            assert_eq!(params.role_restart_s, seconds);
+        }
+        for value in ["-1", "NaN", "inf", "-inf", "soon"] {
+            let before = params.clone();
+            assert!(params.set("role_restart_s", value).is_err(), "{value}");
+            assert_eq!(params, before, "{value}");
+        }
     }
 
     #[test]

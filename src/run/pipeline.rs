@@ -335,6 +335,7 @@ pub struct Pipeline {
     pending_estimate_events: Vec<crate::motion_record::Est>,
     pending_part_events: Vec<openut_space::estimate::PartEvent>,
     pending_prior_logs: Vec<String>,
+    role_restart_logs: Vec<String>,
     /// Model changes counted by estimators which have since been replaced.
     replaced_model_swaps: u64,
     estimate_prior: Option<super::estimate_prior::EstimatePrior>,
@@ -404,6 +405,7 @@ impl Pipeline {
             pending_estimate_events: Vec::new(),
             pending_part_events: Vec::new(),
             pending_prior_logs: Vec::new(),
+            role_restart_logs: Vec::new(),
             replaced_model_swaps: 0,
             estimate_prior: None,
             startup_prior: openut_space::estimate::PriorSnapshot::default(),
@@ -622,6 +624,24 @@ impl Pipeline {
             events.extend(estimate.take_events());
         }
         events
+    }
+
+    /// Call when OpenUT has made a connected client the host, before routing
+    /// the input captured at `at_us`. Returns the bridge device to record, or
+    /// `None` when this connection has never been tracked.
+    pub fn host_changed(&mut self, tracker: TrackerLabel, at_us: u64) -> Option<u8> {
+        let device = self.connections.get(&tracker.0)?.device?;
+        if !self.devices.get(usize::from(device))?.hold.has_tracked() {
+            return None;
+        }
+        if let Some(estimate) = &mut self.estimate {
+            estimate.host_changed(u32::from(device), at_us);
+        }
+        Some(device)
+    }
+
+    pub fn take_role_restart_logs(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.role_restart_logs)
     }
 
     /// Notifications about the parts and the learning of the estimator are
@@ -1038,6 +1058,14 @@ impl Pipeline {
         {
             if let Some(estimate) = &mut self.estimate {
                 estimate.prepare(received_us, sample.tracking_status, pose);
+                for restart in estimate.take_role_restarts() {
+                    let number = self
+                        .devices
+                        .get(usize::from(pose.device))
+                        .map(|device| device.name_number);
+                    self.role_restart_logs
+                        .push(super::estimate::role_restart_log(restart, number));
+                }
             } else {
                 let device = &mut self.devices[usize::from(pose.device)];
                 if sample.tracking_status == 2 {

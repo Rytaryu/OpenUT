@@ -1082,3 +1082,49 @@ fn a_new_space_or_state_three_forgets_the_position_before_a_loss() {
         assert!(!suspected(&session), "{change}");
     }
 }
+
+#[test]
+fn a_host_change_keeps_the_learning_but_forgets_the_position_before_it() {
+    let restart = |after_s: f64| {
+        let mut session = Session::new(trained(guarding()));
+        let before = learned(&session.engine, LEFT);
+        session.engine.host_changed(LEFT, session.at);
+        session.run(after_s, &Scene::default());
+        let mut state_three = lost(0.0);
+        state_three.status[1] = 3;
+        session.run(1.0, &state_three);
+        // Neither state 3 nor the state 4 after it is learned.
+        session.run(6.0, &lost(0.0));
+        (session, before)
+    };
+    // The learning goes on where it stopped, after a second of tracking.
+    let (mut session, before) = restart(5.0);
+    assert_eq!(session.engine.take_role_restarts().len(), 1);
+    assert_eq!(learned(&session.engine, LEFT), before + 50);
+    session.run(3.0, &Scene::default());
+    assert!(learned(&session.engine, LEFT) > before + 50);
+    // The next loss is compared with the position after the restart.
+    session.run(6.0, &lost(0.0));
+    session.run(3.0, &ankle(-0.5));
+    assert!(suspected(&session));
+
+    // Another position after the restart itself is not suspected, just as
+    // after a state 3 which discards the learning.
+    for (after_s, kept) in [(5.0, true), (25.0, false)] {
+        let (mut session, _) = restart(after_s);
+        assert_eq!(session.engine.take_role_restarts().len(), usize::from(kept));
+        assert_eq!(learned(&session.engine, LEFT) > 0, kept);
+        session.run(3.0, &ankle(-0.5));
+        assert!(!suspected(&session), "{after_s}");
+        assert_eq!(session.rules().wrong_resumes, 0);
+    }
+
+    // A tracker which is already left out is trusted again, too.
+    let mut session = returned(guarding(), 6.0, &lost(0.0), &ankle(-0.5));
+    assert!(suspected(&session));
+    session.engine.host_changed(LEFT, session.at);
+    let mut state_three = ankle(-0.5);
+    state_three.status[1] = 3;
+    session.run(0.1, &state_three);
+    assert!(!suspected(&session));
+}
