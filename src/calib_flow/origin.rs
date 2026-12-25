@@ -25,6 +25,16 @@ impl fmt::Display for OriginChangeAction {
     }
 }
 
+/// What one judged read did to the trial that was active when it arrived.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TrialOutcome {
+    NoTrial,
+    /// The read matches the space in which the trial started.
+    Continued,
+    /// The read invalidated the trial.
+    Ended,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CalibrationComparisonDiagnostic {
     Compared {
@@ -264,7 +274,7 @@ impl CalibrationFlow {
     pub(super) fn handle_origin_change(
         &mut self,
         fingerprint: Option<SpaceFingerprint>,
-        was_calibrating: bool,
+        trial: TrialOutcome,
         previous_diagnostic: Option<SpaceChangeDiagnostic>,
         now: Duration,
     ) {
@@ -280,7 +290,19 @@ impl CalibrationFlow {
         self.last_judged_space_change = Some((self.space_change_cause, OriginChangeAction::Notify));
         // Policies must never keep a trial or a retained save alive across a
         // changed space. The common observation path has already invalidated it.
-        if was_calibrating || self.origin_change_policy == OriginChangePolicy::Notify {
+        let use_policy = match self.origin_change_policy {
+            OriginChangePolicy::Notify => false,
+            // Only an origin that really moved during the trial needs a notice.
+            // A surviving trial shows no movement, and the settled read replaces
+            // evidence taken before SteamVR finished loading the room.
+            OriginChangePolicy::Keep => {
+                trial != TrialOutcome::Ended
+                    || self.space_change_cause == SpaceChangeCause::ConnectionSettled
+            }
+            // A corrected transform must not be written over a trial's result.
+            OriginChangePolicy::Follow => trial == TrialOutcome::NoTrial,
+        };
+        if !use_policy {
             return;
         }
         if record.fingerprint.universe_hash != current.universe_hash {

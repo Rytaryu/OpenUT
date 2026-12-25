@@ -1396,6 +1396,175 @@ mod notice_tests {
             assert!(!content.contains("standing_origin"));
         }
     }
+
+    /// Runs the notice path of the real runtime on synthetic space observations.
+    struct OfflineRuntime {
+        runtime: CalibrationRuntime,
+        pipeline: Pipeline,
+        console: Vec<u8>,
+        log_path: std::path::PathBuf,
+        log: AppLog,
+        _scratch: TestDirectory,
+    }
+
+    impl OfflineRuntime {
+        fn new(config: RunConfig, saved: CalibrationRecord) -> Self {
+            let scratch = TestDirectory::new().unwrap();
+            let log_path = scratch.0.join("app.log");
+            let log = AppLog::from_file(std::fs::File::create(&log_path).unwrap());
+            Self {
+                runtime: CalibrationRuntime {
+                    origin: Instant::now(),
+                    path: None,
+                    attempt_store: AttemptStore::new(None),
+                    history_path: None,
+                    history_enabled: false,
+                    pending_history_clear_at: None,
+                    flow: calibration_flow(config, Some(saved)),
+                    client: None,
+                    board: None,
+                    connection_epoch: None,
+                    sampling: None,
+                    pending_attempt: None,
+                    pending_buttons: Vec::new(),
+                    button_start_allowed: false,
+                    button_refresh_pending: false,
+                    tracker_names: Vec::new(),
+                    setup_invalidation: None,
+                    next_poll: Duration::ZERO,
+                    last_notice: None,
+                    vr_notice: None,
+                },
+                pipeline: Pipeline::from_config(NonZeroU32::MIN, 0, config),
+                console: Vec::new(),
+                log_path,
+                log,
+                _scratch: scratch,
+            }
+        }
+
+        fn observe(&mut self, fingerprint: SpaceFingerprint, cause: SpaceChangeCause, at_s: u64) {
+            let settled = cause != SpaceChangeCause::Connection;
+            let at = Duration::from_secs(at_s);
+            let state = ClientState {
+                connected: true,
+                connection_epoch: 1,
+                space_settled: settled,
+                since_connection: Some(at),
+                fingerprint: Some(fingerprint),
+                fingerprint_cause: cause,
+                ..ClientState::default()
+            };
+            apply_space_observations(
+                &mut self.runtime.flow,
+                &mut self.runtime.connection_epoch,
+                state,
+                vec![SpaceObservation {
+                    fingerprint: Some(fingerprint),
+                    cause,
+                    settled,
+                    since_connection: at,
+                    connection_epoch: 1,
+                }],
+                at,
+                &mut self.log,
+                |_| panic!("Keep must never write calibration.json"),
+            );
+            self.poll();
+        }
+
+        fn poll(&mut self) {
+            self.runtime.next_poll = Duration::ZERO;
+            self.runtime
+                .poll(
+                    &mut self.pipeline,
+                    Vec::new,
+                    &mut self.console,
+                    &mut self.log,
+                )
+                .unwrap();
+        }
+
+        fn finish(self) -> (String, String) {
+            drop(self.log);
+            (
+                String::from_utf8(self.console).unwrap(),
+                std::fs::read_to_string(&self.log_path).unwrap(),
+            )
+        }
+    }
+
+    #[test]
+    fn a_settled_read_during_a_surviving_trial_leaves_no_recalibration_notice() {
+        const NOTICE: &str =
+            "SteamVR の空間が変わりました。キャリブレーションをやり直してください。";
+        let saved = CalibrationRecord {
+            axis_map: AxisMap::IDENTITY,
+            calibration: Calibration::new(0.3, Vec3::new(0.4, -0.1, 0.2), 1.07),
+            position_rms_m: 0.003,
+            sample_count: 120,
+            offset_ms: 0,
+            created_at_unix_s: 100,
+            fingerprint: fingerprint(71, 0.0),
+        };
+        for cancel in [true, false] {
+            let mut offline = OfflineRuntime::new(RunConfig::default(), saved);
+            let stable = fingerprint(71, 0.1);
+            offline.observe(stable, SpaceChangeCause::Connection, 0);
+            assert!(offline.runtime.flow.start(Duration::from_secs(9)));
+            offline.observe(stable, SpaceChangeCause::ConnectionSettled, 10);
+            assert!(offline.runtime.is_calibrating());
+            assert!(offline.runtime.usable_for_current_space());
+            if cancel {
+                offline.runtime.flow.cancel_at(Duration::from_secs(11));
+            } else {
+                offline.runtime.flow.tick(Duration::from_secs(600), 200);
+            }
+            offline.poll();
+            assert!(!offline.runtime.is_calibrating());
+            assert_eq!(
+                matches!(
+                    offline.runtime.flow.view().status,
+                    CalibrationStatus::Calibrated
+                ),
+                cancel
+            );
+            assert!(offline.runtime.usable_for_current_space());
+            assert_eq!(
+                offline.runtime.flow.active(),
+                (saved.axis_map, saved.calibration)
+            );
+            let (console, log) = offline.finish();
+            assert_eq!(console, "");
+            assert!(!log.contains(NOTICE), "{log}");
+            let judged: Vec<_> = log
+                .lines()
+                .filter(|line| line.contains("SteamVR space changed: "))
+                .collect();
+            assert_eq!(judged.len(), 1, "{log}");
+            assert!(judged[0].contains("trigger=connection_settled "));
+            assert!(judged[0].ends_with("action=keep"));
+        }
+
+        // The same path still reports an origin that moves during a trial.
+        let mut offline = OfflineRuntime::new(RunConfig::default(), saved);
+        offline.observe(fingerprint(71, 0.1), SpaceChangeCause::Connection, 0);
+        assert!(offline.runtime.flow.start(Duration::from_secs(9)));
+        offline.observe(
+            fingerprint(71, 0.1),
+            SpaceChangeCause::ConnectionSettled,
+            10,
+        );
+        offline.observe(
+            fingerprint(71, 0.3),
+            SpaceChangeCause::StandingZeroPoseReset,
+            11,
+        );
+        assert!(!offline.runtime.usable_for_current_space());
+        let (console, log) = offline.finish();
+        assert_eq!(console, format!("{NOTICE}\n"));
+        assert_eq!(log.matches(NOTICE).count(), 1);
+    }
 }
 
 #[cfg(test)]
