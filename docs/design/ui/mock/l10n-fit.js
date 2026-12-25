@@ -3,7 +3,7 @@
 // the settings, the dialogs, the main window, the setup steps, the SteamVR dashboard and the notice in VR.
 const { chromium } = require("playwright");
 const path = require("path");
-const LANGS = ["ja", "en", "zh-Hans", "ko"];
+const LANGS = ["ja", "en", "zh-Hans", "zh-Hant", "ko"];
 const url = (file, lang) => "file://" + path.resolve(__dirname, file) + (lang === "ja" ? "?s=" : `?lang=${lang}&s=`);
 
 // Runs in the page. Each entry: [table, place, words (or [weight, size, words]), room, extra (added to the words)].
@@ -95,7 +95,7 @@ function measureNotice() {
   const esc = (s) => s.replace(/\u00A0/g, " ").replace(/[\\|]/g, "\\$&");
   let bad = 0;
   const table = (t) => {
-    console.log("| 場所 | 幅 | 日本語 | 英語（いちばん長い語） | 中国語 | 韓国語 |\n|---|---|---|---|---|---|");
+    console.log("| 場所 | 幅 | 日本語 | 英語（いちばん長い語） | 簡体字 | 繁体字 | 韓国語 |\n|---|---|---|---|---|---|---|");
     for (const row of t.ja) {
       const cell = (l) => { const r = t[l].find((x) => x.place === row.place); if (!r) return "—"; const over = r.need > r.room; if (over) bad++; return `${over ? "**" : ""}${r.need}${over ? "**" : ""}${l === "en" ? `（\`${esc(r.words)}\`）` : ""}`; };
       console.log(`| ${row.place} | ${row.room} | ${LANGS.map(cell).join(" | ")} |`);
@@ -104,7 +104,7 @@ function measureNotice() {
   table(desk);
   console.log("");
   table(dash);
-  console.log("\n| 呼び名 | 日本語 | 英語 | 中国語 | 韓国語 |\n|---|---|---|---|---|");
+  console.log("\n| 呼び名 | 日本語 | 英語 | 簡体字 | 繁体字 | 韓国語 |\n|---|---|---|---|---|---|");
   for (const row of note.ja) console.log(`| ${row.place} | ` + LANGS.map((l) => { const r = note[l].find((x) => x.place === row.place); return `${r.lines} 行、${r.height}${r.wide > 932 ? "（幅を超える）" : ""}`; }).join(" | ") + " |");
   console.log(`\n幅を超えた数: ${bad}`);
 })();

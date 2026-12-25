@@ -4,12 +4,12 @@
 // It stops without writing when the text is drawn with a font that is not Japanese (#717): on Linux, the generic
 // sans-serif for Japanese can be a Chinese font, which draws kanji such as 化 with Chinese shapes. Install
 // fonts-noto-cjk (Noto Sans CJK JP) or Noto Sans JP; tokens.css names them before the generic family. For ?lang=en,
-// zh-Hans and ko it checks the font of that language in the same way.
+// zh-Hans, zh-Hant and ko it checks the font of that language in the same way.
 const { chromium } = require('playwright');
 const path = require('path');
 const JAPANESE = ['Yu Gothic UI', 'Meiryo UI', 'Noto Sans JP', 'Noto Sans CJK JP'];
 // The other languages of l10n.js (?lang=; languages.md 5; #1179), by the lang of the page: the app's font or its stand-in.
-const FONTS = { ja: JAPANESE, en: ['Segoe UI', 'Selawik'], 'zh-Hans': ['Microsoft YaHei UI', 'Noto Sans CJK SC'], ko: ['Malgun Gothic', 'Noto Sans CJK KR'] };
+const FONTS = { ja: JAPANESE, en: ['Segoe UI', 'Selawik'], 'zh-Hans': ['Microsoft YaHei UI', 'Noto Sans CJK SC'], 'zh-Hant': ['Microsoft JhengHei UI', 'Noto Sans CJK TC'], ko: ['Malgun Gothic', 'Noto Sans CJK KR'] };
 async function foreignFonts(page, selector) {
   const allowed = FONTS[await page.evaluate(() => document.documentElement.lang)] || JAPANESE;
   const cdp = await page.context().newCDPSession(page);

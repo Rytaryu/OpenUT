@@ -11,7 +11,7 @@
 <script src="l10n.js"></script>
 <script src="frame.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, ea .. ee (#1034), la .. le (#1179; &lang=en, zh-Hans or ko for another language: l10n.js), va .. ve, ra .. rf, ua .. un, ba .. bf (#1112). The settings page replaces the content of the
+  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, ea .. ee (#1034), la .. le (#1179; &lang=en, zh-Hans, zh-Hant or ko for another language: l10n.js), va .. ve, ra .. rf, ua .. un, ba .. bf (#1112). The settings page replaces the content of the
      main window (the same window, the same strip at the top); the back button at the left of the title, or Esc, goes
      back to the main view (#521: no × here, so it is not taken for the × of the strip, which ends OpenUT). */
   body { padding: 24px; }
@@ -270,7 +270,7 @@
   const ctl = (...b) => `<span class="ctl">${b.join("")}</span>`;
 
   // #1179: the choices of the language (languages.md 1.2): 自動, then the languages with their names as pictures.
-  const LANGS = [["ja", 44], ["en", 48], ["zh-Hans", 56], ["ko", 40]];
+  const LANGS = [["ja", 44], ["en", 48], ["zh-Hans", 56], ["zh-Hant", 56], ["ko", 40]];
   const choice = (id) => (id === "auto" ? `<span>${T.languageAuto}</span>`
     : `<img class="nm" src="../icons/lang-${id}-40.png" width="${LANGS.find((l) => l[0] === id)[1]}" height="20" alt="">`);
   const pick = (v) => `<span class="pick"><span class="pickbox${sc.open ? " open" : ""}${sc.focus === "language" ? " focus" : ""}">${I.globe()}${choice(v)}${I.chevron()}</span>` +
