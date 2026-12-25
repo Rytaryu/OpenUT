@@ -157,7 +157,7 @@ fn the_blind_table_shows_only_numbers_places_and_translations() {
          | 2 | 右のボタン | Later |\n\
          | 3 | 中央の文 | {count} left.<br>Please wait |\n"
     );
-    for secret in [
+    for original in [
         "始める",
         "あとで",
         "お待ち",
@@ -169,7 +169,7 @@ fn the_blind_table_shows_only_numbers_places_and_translations() {
         "あいだ",
         "screen",
     ] {
-        assert!(!blind.contains(secret), "{secret}");
+        assert!(!blind.contains(original), "{original}");
     }
     assert_eq!(
         repository.run("table --language en").unwrap(),
