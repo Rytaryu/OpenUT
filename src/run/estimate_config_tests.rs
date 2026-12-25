@@ -10,7 +10,7 @@ use openut_dongle::{
     decode::{DongleEvent, PoseSample},
     record::TrackerLabel,
 };
-use openut_space::{AxisMap, BodyOrigin, BodyRotation, Calibration};
+use openut_space::{AxisMap, BodyOrigin, BodyRotation, Calibration, Pose, Quat, Vec3};
 
 struct Trace {
     packets: Vec<Vec<u8>>,
@@ -19,6 +19,8 @@ struct Trace {
     ready_after_reset: u64,
     tracked_poses: usize,
     rotation_only_poses: usize,
+    /// Packet index and received orientation of every report in state 3.
+    state_three: Vec<(usize, [f32; 4])>,
 }
 
 // This replay deliberately uses only pre-LE12 APIs. The same helper can be run
@@ -36,6 +38,7 @@ fn replay(mut config: RunConfig) -> Trace {
         ready_after_reset: 0,
         tracked_poses: 0,
         rotation_only_poses: 0,
+        state_three: Vec::new(),
     };
     for frame in 0..1_400_u64 {
         let at = 1_000_000 + frame * 100_000;
@@ -82,6 +85,7 @@ fn replay(mut config: RunConfig) -> Trace {
                 tracking_flags: 0,
                 extra: Vec::new(),
             };
+            let rotation = sample.rotation_wxyz;
             let received = at + u64::from(device) * 1_000;
             let event = DongleEvent::Pose {
                 tracker: TrackerLabel(char::from(b'A' + device)),
@@ -91,6 +95,9 @@ fn replay(mut config: RunConfig) -> Trace {
                 // Encoding is the exact boundary the datagram sink receives.
                 trace.packets.push(openut_bridge::encode(&packet).unwrap());
                 if let Payload::Pose(pose) = packet.payload {
+                    if status == 3 {
+                        trace.state_three.push((trace.packets.len() - 1, rotation));
+                    }
                     match pose.state {
                         TrackingState::Tracked => trace.tracked_poses += 1,
                         TrackingState::RotationOnly => trace.rotation_only_poses += 1,
@@ -104,6 +111,30 @@ fn replay(mut config: RunConfig) -> Trace {
         }
     }
     trace
+}
+
+/// The packets with the received orientation in state 3, as sent before HO-1.
+/// Every other byte is the one that went out.
+fn with_received_state_three(trace: &Trace) -> Vec<Vec<u8>> {
+    let mut packets = trace.packets.clone();
+    for &(index, rotation) in &trace.state_three {
+        let mut packet = openut_bridge::decode(&packets[index]).unwrap();
+        let Payload::Pose(pose) = &mut packet.payload else {
+            panic!("a state 3 report sends a pose");
+        };
+        let [w, x, y, z] = rotation.map(f64::from);
+        let received = Quat::new(w, x, y, z).normalized().unwrap();
+        // The transforms that `replay` configures.
+        let sent = Calibration::IDENTITY.apply(Pose {
+            position: Vec3::ZERO,
+            rotation: BodyRotation::IDENTITY
+                .apply_rotation(AxisMap::IDENTITY.apply_rotation(received)),
+        });
+        let Quat { w, x, y, z } = sent.rotation;
+        pose.rotation = [w, x, y, z].map(|value| value as f32);
+        packets[index] = openut_bridge::encode(&packet).unwrap();
+    }
+    packets
 }
 
 fn parsed(text: &str) -> RunConfig {
@@ -183,6 +214,11 @@ fn explicit_joint_score_preserves_the_pre_le20_encoded_wire() {
         })
     );
 
+    // HO-1 changed the orientation of these ten poses. The baseline is older,
+    // so it is compared with the received orientations put back.
+    assert_eq!(trace.state_three.len(), 10);
+    let packets = with_received_state_three(&trace);
+    assert_ne!(packets, trace.packets);
     // The actual old/new raw bytes, framing, lengths and events are also
     // compared outside the test; the fixed hashes retain that known baseline.
     // std floating-point trigonometry is platform-dependent. Keep its captured
@@ -196,7 +232,7 @@ fn explicit_joint_score_preserves_the_pre_le20_encoded_wire() {
         assert_eq!(trace.rotation_only_poses, 30);
         let mut raw = Sha256::new();
         let mut framed = Sha256::new();
-        for packet in &trace.packets {
+        for packet in &packets {
             raw.update(packet);
             framed.update((packet.len() as u32).to_le_bytes());
             framed.update(packet);
