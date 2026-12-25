@@ -158,7 +158,20 @@ fn without_prior_matches_actual_untouched_main_cli_bytes() {
             let addition = ",\"turn_deg\":10.0";
             assert!(fields > 0);
             assert_eq!(text.matches(addition).count(), fields);
-            bytes = text.replace(addition, "").into_bytes();
+            // LE-24 adds three more, all empty because this body never turns.
+            let swaps = ",\"switches\":0,\"model_swaps\":0,\"swap_cm\":null";
+            assert_eq!(text.matches(swaps).count(), fields);
+            bytes = text.replace(addition, "").replace(swaps, "").into_bytes();
+        } else if args.contains(&"--variant") {
+            // LE-24 adds two scalars to every row of the comparison table.
+            let text = String::from_utf8(bytes).unwrap();
+            let summary: Value = serde_json::from_str(&text).unwrap();
+            let groups = summary["scenarios"][0]["groups"].as_array().unwrap().len();
+            let swaps =
+                "          \"repeated_swaps_fraction\": 0.0,\n          \"max_model_swaps\": 0,\n";
+            assert!(groups > 0);
+            assert_eq!(text.matches(swaps).count(), groups);
+            bytes = text.replace(swaps, "").into_bytes();
         }
         let actual: String = Sha256::digest(&bytes)
             .iter()

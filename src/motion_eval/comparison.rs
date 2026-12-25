@@ -33,6 +33,9 @@ pub(super) struct VariantInterval {
     pub fixing: bool,
     pub turn_s: Option<f64>,
     pub turn_deg: f64,
+    pub switches: u64,
+    pub model_swaps: u64,
+    pub swap_m: Option<f64>,
     pub ood_s: f64,
     pub guard: u64,
     pub part: Option<Option<String>>,
@@ -164,6 +167,9 @@ pub(super) struct IntervalVariant {
     #[serde(serialize_with = "optional_decimal")]
     pub turn_s: Option<f64>,
     pub turn_deg: f64,
+    pub switches: u64,
+    pub model_swaps: u64,
+    pub swap_cm: Cm,
     #[serde(serialize_with = "decimal")]
     pub ood_s: f64,
     pub guard: u64,
@@ -192,6 +198,9 @@ impl From<&VariantInterval> for IntervalVariant {
             fixing: value.fixing,
             turn_s: value.turn_s,
             turn_deg: value.turn_deg,
+            switches: value.switches,
+            model_swaps: value.model_swaps,
+            swap_cm: Cm(value.swap_m),
             ood_s: value.ood_s,
             guard: value.guard,
             part: value.part.clone(),
@@ -233,6 +242,9 @@ pub(super) struct Group {
     pub intervals: u64,
     pub model_fraction: f64,
     pub ridge_fraction: f64,
+    /// Intervals which left one model kind and returned at least once.
+    pub repeated_swaps_fraction: f64,
+    pub max_model_swaps: u64,
     pub all: SummaryErrors,
     pub moving: SummaryErrors,
     pub still: SummaryErrors,
@@ -640,6 +652,11 @@ fn group(
         .iter()
         .filter(|row| row.variants.get(variant).is_some_and(|v| v.ridge))
         .count();
+    // The fixed baseline never selects a model and therefore reports zero.
+    let swaps = || {
+        rows.iter()
+            .filter_map(|row| row.variants.get(variant).map(|v| v.model_swaps))
+    };
     Group {
         night,
         tracker: tracker.to_owned(),
@@ -653,6 +670,9 @@ fn group(
         intervals: rows.len() as u64,
         model_fraction: models as f64 / rows.len().max(1) as f64,
         ridge_fraction: ridge as f64 / rows.len().max(1) as f64,
+        repeated_swaps_fraction: swaps().filter(|&count| count >= 2).count() as f64
+            / rows.len().max(1) as f64,
+        max_model_swaps: swaps().max().unwrap_or(0),
         all: summary(rows, variant, |_| true),
         moving: summary(rows, variant, moving),
         still: summary(rows, variant, |m| m == Motion::Still),
@@ -839,7 +859,13 @@ fn group_text(group: &Group, out: &mut impl Write) -> io::Result<()> {
     ] {
         write!(out, " {}", distance(metric))?;
     }
-    writeln!(out, " {}", group.worse_max_by_30cm)
+    writeln!(
+        out,
+        " {} {:.1}% {}",
+        group.worse_max_by_30cm,
+        group.repeated_swaps_fraction * 100.0,
+        group.max_model_swaps
+    )
 }
 
 pub(super) fn write_text(report: &Comparison, out: &mut impl Write) -> io::Result<()> {
@@ -855,7 +881,7 @@ pub(super) fn write_text(report: &Comparison, out: &mut impl Write) -> io::Resul
         writeln!(out, "同時に隠す: {}", scenario.together)?;
         writeln!(
             out,
-            "夜 tracker 秒 方式 区間数 モデル% リッジ% mean中央値(全) mean中央値(動) mean中央値(静) mean中央値(途中) end中央値(全) p95(全) end中央値(動) p95(動) end中央値(静) p95(静) 最大誤差が固定より30cm以上悪化した区間数"
+            "夜 tracker 秒 方式 区間数 モデル% リッジ% mean中央値(全) mean中央値(動) mean中央値(静) mean中央値(途中) end中央値(全) p95(全) end中央値(動) p95(動) end中央値(静) p95(静) 最大誤差が固定より30cm以上悪化した区間数 行き来2回以上の区間% 行き来の最大回数"
         )?;
         for group in &scenario.groups {
             group_text(group, out)?;
