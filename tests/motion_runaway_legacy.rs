@@ -6,6 +6,10 @@ use std::path::Path;
 
 use openut::motion_eval::run_with_diagnostics;
 
+/// LE-24 appends these two columns to the text of a comparison. This short
+/// recording has no interval rows, so only the heading carries them.
+const SWAP_COLUMNS: &str = " 行き来2回以上の区間% 行き来の最大回数";
+
 #[test]
 fn absent_runaways_flag_preserves_old_text_and_json_bytes_in_both_modes() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -44,7 +48,15 @@ fn absent_runaways_flag_preserves_old_text_and_json_bytes_in_both_modes() {
             std::iter::once(path.as_os_str().to_owned()).chain(extra.iter().map(OsString::from));
         let (mut output, mut diagnostic) = (Vec::new(), Vec::new());
         run_with_diagnostics(args, &mut output, &mut diagnostic).unwrap();
-        assert_eq!(output, *expected, "old bytes changed for {extra:?}");
+        let output = String::from_utf8(output).unwrap();
+        let added = usize::from(extra.contains(&"--variant") && !extra.contains(&"--json"));
+        assert_eq!(output.matches(SWAP_COLUMNS).count(), added, "{extra:?}");
+        let output = output.replace(SWAP_COLUMNS, "");
+        assert_eq!(
+            output.as_bytes(),
+            *expected,
+            "old bytes changed for {extra:?}"
+        );
         assert!(diagnostic.is_empty());
     }
 }

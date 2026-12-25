@@ -3,6 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
+/// LE-24 appends these two columns to the text of a comparison. This short
+/// recording has no interval rows, so only the heading carries them.
+const SWAP_COLUMNS: &str = " 行き来2回以上の区間% 行き来の最大回数";
+
 #[test]
 fn part_turn_change_preserves_old_cli_text_and_json_bytes_in_both_modes() {
     // Captured using the unmodified e49f202a engine and binary before LE-23.
@@ -57,6 +61,10 @@ fn part_turn_change_preserves_old_cli_text_and_json_bytes_in_both_modes() {
             .unwrap();
         assert!(result.status.success(), "{name}");
         assert!(result.stderr.is_empty(), "{name}");
-        assert_eq!(result.stdout, expected, "{name}");
+        let output = String::from_utf8(result.stdout).unwrap();
+        let added = usize::from(name == "comparison-text");
+        assert_eq!(output.matches(SWAP_COLUMNS).count(), added, "{name}");
+        let output = output.replace(SWAP_COLUMNS, "");
+        assert_eq!(output.as_bytes(), expected, "{name}");
     }
 }
