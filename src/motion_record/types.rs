@@ -16,6 +16,7 @@ pub enum Row {
     Est(Est),
     Setting(Setting),
     Host(Host),
+    Restart(Restart),
     Space(Space),
     #[serde(rename = "steamvr")]
     SteamVr(SteamVr),
@@ -33,6 +34,7 @@ impl Row {
             Self::Est(row) => Some(row.t),
             Self::Setting(row) => Some(row.t),
             Self::Host(row) => Some(row.t),
+            Self::Restart(row) => Some(row.t),
             Self::Space(row) => Some(row.t),
             Self::SteamVr(row) => Some(row.t),
             Self::Gap(row) => Some(row.t),
@@ -53,6 +55,14 @@ pub struct Setting {
 /// input it was handled with. A replay needs it to keep the same learning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
+    pub t: u64,
+    pub dev: u8,
+}
+
+/// OpenUT repeated the start commands of this device's current role during a
+/// long loss. Stamped and replayed like a new host, but the host stays the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Restart {
     pub t: u64,
     pub dev: u8,
 }

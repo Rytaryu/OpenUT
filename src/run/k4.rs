@@ -57,6 +57,28 @@ pub(super) trait PowerSender {
     fn outcome(&mut self, at_ms: u64, send: PowerSend, outcome: SendOutcome);
 }
 
+/// A start command which interrupts the tracking of a connected tracker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RoleStart {
+    /// OpenUT turned a client into the host.
+    NewHost,
+    /// OpenUT repeated the current role during a long loss.
+    Repeated,
+}
+
+impl RoleStart {
+    /// The start of a session and the retries of a missing Wi-Fi are neither.
+    fn of(send: &Send) -> Option<Self> {
+        match (send.kind, send.reason) {
+            (SendKind::StartHost, SendReason::HostChanged) => Some(Self::NewHost),
+            (SendKind::StartHost | SendKind::StartClient, SendReason::StandbyRestart) => {
+                Some(Self::Repeated)
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct K4Transport {
     gate: Arc<SendGate>,
     queue: SendQueue,
@@ -90,7 +112,7 @@ pub(super) struct K4Transport {
 
     wake_observed: Current,
 
-    host_changes: Vec<Target>,
+    role_starts: Vec<(Target, RoleStart)>,
 }
 
 impl K4Transport {
@@ -128,7 +150,7 @@ impl K4Transport {
 
             wake_observed: current,
 
-            host_changes: Vec::new(),
+            role_starts: Vec::new(),
         }
     }
 
@@ -161,7 +183,7 @@ impl K4Transport {
             wake_logs: Vec::new(),
             wake_unpairs: [None; openut_runtime::Slot::COUNT],
             wake_observed: Current::default(),
-            host_changes: Vec::new(),
+            role_starts: Vec::new(),
         }
     }
 
@@ -188,10 +210,9 @@ impl K4Transport {
         self.wake_unpairs[slot.index()] = Some(at_ms);
     }
 
-    /// Trackers which OpenUT turned from a client into the host. The start of a
-    /// session, a restart of the same host and a shadow queue are not changes.
-    pub(super) fn take_host_changes(&mut self) -> Vec<Target> {
-        std::mem::take(&mut self.host_changes)
+    /// Trackers whose tracking OpenUT interrupts. A shadow queue does not.
+    pub(super) fn take_role_starts(&mut self) -> Vec<(Target, RoleStart)> {
+        std::mem::take(&mut self.role_starts)
     }
 
     pub(super) fn take_wake_logs(&mut self) -> Vec<WakeLog> {
@@ -607,6 +628,9 @@ impl K4Transport {
                     else { Validity::VacantSlots(intent.selected()) };
                 return Ok(send);
             }
+            if send.reason == SendReason::StandbyRestart {
+                tracker.check_standby_restart(&send)?;
+            }
             Ok(send)
         }, |send| {
 
@@ -879,11 +903,8 @@ impl K4Transport {
                         );
                         self.camera_rates.entry(send.seq.0).or_insert(selected);
                     }
-                    if send.kind == SendKind::StartHost
-                        && send.reason == SendReason::HostChanged
-                        && self.active()
-                    {
-                        self.host_changes.push(send.target);
+                    if let Some(start) = RoleStart::of(&send).filter(|_| self.active()) {
+                        self.role_starts.push((send.target, start));
                     }
                     results.extend(self.queue.enqueue(send, at_ms));
                 }

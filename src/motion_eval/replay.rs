@@ -8,7 +8,8 @@ use openut_space::estimate::{
 use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 
 use crate::motion_record::{
-    DeviceClass, Hand, ReadError, Reader, Record, Row, Space, SpaceCause, SteamVrEvent,
+    DeviceClass, Hand, Host, ReadError, Reader, Record, Restart, Row, Space, SpaceCause,
+    SteamVrEvent,
 };
 use crate::run::pipeline::MAX_VELOCITY_M_S;
 
@@ -263,7 +264,9 @@ impl Context {
                 estimator.reset_all(Reason::SpaceChange, t);
                 reset = true;
             }
-            Row::Host(host) => estimator.host_changed(u32::from(host.dev), t),
+            Row::Host(Host { dev, .. }) | Row::Restart(Restart { dev, .. }) => {
+                estimator.host_changed(u32::from(*dev), t);
+            }
             _ => {}
         }
         discarded.sort_unstable();

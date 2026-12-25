@@ -13,7 +13,7 @@ use openut_dongle::run::Stamp;
 use super::recording::budget::Limits;
 use super::recording::worker::{Config, Input, Message, MotionConfig, Notice};
 use super::recording::{Recording, SessionName};
-use crate::motion_record::{Gap, Host, Pose, Row, Settings, Space};
+use crate::motion_record::{Gap, Host, Pose, Restart, Row, Settings, Space};
 
 pub(crate) const PRIVATE_MOTION_NOTICE: &str =
     "動きの記録を取っています。部屋の中の位置が入るので、人に渡さないでください。";
@@ -103,7 +103,7 @@ impl MotionRecording {
             pending_space: Some(self.initial_space.clone()),
             pending_gap: 0,
             pending_settings: VecDeque::new(),
-            pending_hosts: Vec::new(),
+            pending_starts: Vec::new(),
         }
     }
     pub(crate) fn client(&self) -> ClientProducer {
@@ -298,8 +298,25 @@ pub(crate) struct MainProducer {
     pending_space: Option<Space>,
     pending_gap: u64,
     pending_settings: VecDeque<crate::config::EstimateMode>,
-    pending_hosts: Vec<u8>,
+    pending_starts: Vec<StartMark>,
 }
+
+/// A start command, recorded with the device which it interrupts.
+#[derive(Clone, Copy)]
+enum StartMark {
+    Host(u8),
+    Restart(u8),
+}
+
+impl StartMark {
+    fn row(self, t: u64) -> Row {
+        match self {
+            Self::Host(dev) => Row::Host(Host { t, dev }),
+            Self::Restart(dev) => Row::Restart(Restart { t, dev }),
+        }
+    }
+}
+
 impl MainProducer {
     pub(crate) fn mark_estimate_mode(&mut self, mode: crate::config::EstimateMode) {
         self.pending_settings.push_back(mode);
@@ -307,13 +324,17 @@ impl MainProducer {
     /// The next flush records the change at its own stamp, with or without a
     /// pose, so it must follow before any later input is routed.
     pub(crate) fn mark_host(&mut self, dev: u8) {
-        self.pending_hosts.push(dev);
+        self.pending_starts.push(StartMark::Host(dev));
+    }
+    /// The same for a repeat of the start commands in a long loss.
+    pub(crate) fn mark_restart(&mut self, dev: u8) {
+        self.pending_starts.push(StartMark::Restart(dev));
     }
     /// Drops what only the routed input of this iteration could have dated.
     pub(crate) fn discard_settings(&mut self) {
-        let pending = (self.pending_settings.len() + self.pending_hosts.len()) as u64;
+        let pending = (self.pending_settings.len() + self.pending_starts.len()) as u64;
         self.pending_settings.clear();
-        self.pending_hosts.clear();
+        self.pending_starts.clear();
         self.lose(pending);
     }
     pub(crate) fn mark_space(&mut self, space: Space) {
@@ -350,8 +371,8 @@ impl MainProducer {
         } else {
             VecDeque::new()
         };
-        let hosts = std::mem::take(&mut self.pending_hosts);
-        let marks = (settings.len() + hosts.len()) as u64;
+        let starts = std::mem::take(&mut self.pending_starts);
+        let marks = (settings.len() + starts.len()) as u64;
         let t = self.output.t(at.mono_us);
         if self.pending_gap > 0 {
             let row = Row::Gap(Gap::main_queue(
@@ -381,8 +402,8 @@ impl MainProducer {
             }
             self.pending_space = None;
         }
-        for dev in hosts {
-            if !self.output.send(Row::Host(Host { t, dev }), at) {
+        for start in starts {
+            if !self.output.send(start.row(t), at) {
                 self.lose(1);
             }
         }
@@ -430,7 +451,7 @@ impl MainProducer {
                 pending_space: None,
                 pending_gap: 0,
                 pending_settings: VecDeque::new(),
-                pending_hosts: Vec::new(),
+                pending_starts: Vec::new(),
             },
             receiver,
         )

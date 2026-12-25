@@ -143,7 +143,7 @@
 | 行 | いつ | 中身 |
 |---|---|---|
 | `steamvr` | クライアントのスレッドが SteamVR につながった、離れた、空間が変わったと分かった（`SpaceChangeCause`） | `event`: `connected`、`disconnected`、`space_changed`。`space_changed` には `cause`（`SpaceChangeCause` の表示の語。`connection`、`ChaperoneUniverseHasChanged` など）。プレイエリアの識別番号は書かない |
-| `gap` | 記録に入れなかった項目があった（5 章の列のあふれ、6 章の上限での待ち） | `items`（入れなかった項目の数）、`reason`（`queue`、`limit`）。`queue` には `src`（項目を列に入れられなかったスレッド: `main` はメインスレッド〔`pose`、`space` と、あとから足した `est`、`setting`、`host`。4.2〕、`client` は SteamVR のクライアントのスレッド〔`vr`、`steamvr`〕）を書く。`src` が `main` のときは `space_lost`（真偽。替えた変換を、まだ記録に入れられていないとき真）も書く。`t` は、`queue` では、その `gap` を列に入れた回の項目の時刻、`limit` では、記録のスレッドが待ちのあいだに受けた項目のいちばん大きい `t`（項目を受けていなければ、`limit` の `gap` を書かない。5.1） |
+| `gap` | 記録に入れなかった項目があった（5 章の列のあふれ、6 章の上限での待ち） | `items`（入れなかった項目の数）、`reason`（`queue`、`limit`）。`queue` には `src`（項目を列に入れられなかったスレッド: `main` はメインスレッド〔`pose`、`space` と、あとから足した `est`、`setting`、`host`、`restart`。4.2〕、`client` は SteamVR のクライアントのスレッド〔`vr`、`steamvr`〕）を書く。`src` が `main` のときは `space_lost`（真偽。替えた変換を、まだ記録に入れられていないとき真）も書く。`t` は、`queue` では、その `gap` を列に入れた回の項目の時刻、`limit` では、記録のスレッドが待ちのあいだに受けた項目のいちばん大きい `t`（項目を受けていなければ、`limit` の `gap` を書かない。5.1） |
 | `clock` | 記録のスレッドが、60 秒ごとに | `wall_ms`（UTC の Unix 時刻、ms）。アプリのログやドングルの記録と時刻で突き合わせるため |
 
 ### 3.5 残さないもの
@@ -187,10 +187,10 @@
 | `vr` | 3.2 |
 | `space` | 3.3。**各セグメントの見出しのすぐ後にも、そのときの変換を 1 行書く**。古いセグメントが消えても、残ったセグメントだけで変換が分かるように。書くのは、記録のスレッドがそれまでに受けた最後の `space`（記録の待ちのあいだに受けて書かなかったものも含む。5.1）で、`cause` はその `space` と同じ。`t` は、記録のスレッドがそれまでに受けたメインスレッドの項目（`pose`、`space`、`src` が `main` の `gap`）のいちばん大きい `t`（メインスレッドの行の `t` が減らないように）。まだ `space` を受けていなければ書かない |
 | `steamvr`、`gap`、`clock` | 3.4 |
-| `est`、`setting`、`host` | `loss-estimation.md` の 10 章。推定の状態の変化、推定の設定の切り替え、ホストの交代 |
+| `est`、`setting`、`host`、`restart` | `loss-estimation.md` の 10 章。推定の状態の変化、推定の設定の切り替え、ホストの交代、開始の命令の送り直し |
 | `footer` | 締め。`t`（最後に書いた項目の時刻）、`reason`（`complete` ふつうに終えた、`duration` 区切りで閉じた〔次のセグメントに続く〕、`stopped` 書けなくなって止めた、`limit` 上限で待ちに入った）、`lines`（そのセグメントの行の種類ごとの数）、`gap_items`（セッションの始まりからの、入れなかった項目の数の合計） |
 
-- 2 回目の PR で、推定の状態の行（`est`）、HMD の `worn` の欄、見出しの推定の設定を足すことにした（`loss-estimation.md` の 10 章。実装は LE-3）。行の種類と欄を足すだけで、`version` は上げない。そのあとに足した `setting`（LE-6）と `host`（SB-1。#1215）の行も、同じ章にある。
+- 2 回目の PR で、推定の状態の行（`est`）、HMD の `worn` の欄、見出しの推定の設定を足すことにした（`loss-estimation.md` の 10 章。実装は LE-3）。行の種類と欄を足すだけで、`version` は上げない。そのあとに足した `setting`（LE-6）、`host`（SB-1。#1215）、`restart`（SB-3。#1202）の行も、同じ章にある。
 
 ### 4.3 時刻
 

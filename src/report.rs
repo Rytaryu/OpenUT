@@ -295,6 +295,7 @@ fn setting_kind(key: &str) -> Option<SettingKind> {
         | "k4.host_wifi_wait_ms"
         | "k4.restart_wait_ms"
         | "k4.client_relink_max"
+        | "k4.standby_restart_s"
         | "k4.handover"
         | "k4.send_gap_ms"
         | "k4.hub_check_ms"

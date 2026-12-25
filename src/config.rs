@@ -220,6 +220,7 @@ pub enum ConfigWarning {
     OriginChange,
     K4Option,
     ClientRelink,
+    StandbyRestart,
     CameraRate,
     SetupOption,
     SetupScanAngles,
@@ -256,6 +257,9 @@ impl ConfigWarning {
             Self::K4Option => "K4 の設定値が不正なため、既定値を使います。",
             Self::ClientRelink => {
                 "k4.client_relink_max は 0〜5 の整数にしてください。既定値の 2 回を使います。"
+            }
+            Self::StandbyRestart => {
+                "k4.standby_restart_s は 0 か 600〜890 の整数にしてください。0（送り直さない）を使います。"
             }
             Self::CameraRate => {
                 "tracker.camera_fps は 50 か 60 にしてください。VIVE Hub のログか既定値を使います。"
@@ -527,6 +531,7 @@ struct K4File {
     host_wifi_wait_ms: Option<u64>,
     restart_wait_ms: Option<u64>,
     client_relink_max: Option<Value>,
+    standby_restart_s: Option<Value>,
     handover: Option<Value>,
     handoff_roles: Option<Value>,
     host_query: Option<Value>,
@@ -558,6 +563,13 @@ fn configured_client_relink_max(value: Option<&Value>) -> Option<u8> {
     u8::try_from(value?.as_integer()?)
         .ok()
         .filter(|value| *value <= 5)
+}
+
+/// An unproven attempt, so an invalid value never enables it.
+fn configured_standby_restart_s(value: Option<&Value>) -> Option<u64> {
+    u64::try_from(value?.as_integer()?)
+        .ok()
+        .filter(|value| matches!(value, 0 | 600..=890))
 }
 
 #[derive(Default, Deserialize)]
@@ -621,6 +633,10 @@ impl K4Settings {
                 _ => return Err(ConfigWarning::K4Option),
             },
             host_query_available: false,
+            standby_restart_ms: configured_standby_restart_s(k4.standby_restart_s.as_ref())
+                .map_or(defaults.runtime.standby_restart_ms, |seconds| {
+                    seconds * 1_000
+                }),
         };
         let send_gap_ms = k4.send_gap_ms.unwrap_or(defaults.send_gap_ms);
         let hub_check_ms = k4.hub_check_ms.unwrap_or(defaults.hub_check_ms);
@@ -836,6 +852,8 @@ impl RunConfig {
             && configured_camera_fps(config.tracker.camera_fps.as_ref()).is_none();
         let invalid_client_relink_max = config.k4.client_relink_max.is_some()
             && configured_client_relink_max(config.k4.client_relink_max.as_ref()).is_none();
+        let invalid_standby_restart = config.k4.standby_restart_s.is_some()
+            && configured_standby_restart_s(config.k4.standby_restart_s.as_ref()).is_none();
         let (setup, warning) = config.setup.into_config()?;
         Ok((
             Self {
@@ -856,6 +874,7 @@ impl RunConfig {
                 .or(estimate_warning)
                 .or(invalid_record_motion.then_some(ConfigWarning::RecordMotion))
                 .or(invalid_client_relink_max.then_some(ConfigWarning::ClientRelink))
+                .or(invalid_standby_restart.then_some(ConfigWarning::StandbyRestart))
                 .or(invalid_camera_fps.then_some(ConfigWarning::CameraRate))
                 .or(warning),
         ))
@@ -1281,6 +1300,56 @@ mod tests {
     }
 
     #[test]
+    fn repeated_starts_before_standby_are_off_unless_a_valid_time_is_set() {
+        let restart = |text: &str| {
+            let (config, warning) = RunConfig::parse_with_warning(text).unwrap();
+            (config.k4.runtime.standby_restart_ms, warning)
+        };
+        assert_eq!(restart(""), (0, None));
+        for (seconds, ms) in [(0, 0), (600, 600_000), (870, 870_000), (890, 890_000)] {
+            let text = format!("[k4]\nstandby_restart_s = {seconds}\n");
+            assert_eq!(restart(&text), (ms, None));
+        }
+    }
+
+    #[test]
+    fn an_invalid_standby_restart_time_stays_off_with_one_safe_warning() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for value in [
+            "599",
+            "891",
+            "1",
+            "-870",
+            "870.0",
+            "870.5",
+            "true",
+            "'870'",
+            "'synthetic-private-value'",
+            "[870]",
+            "99999999999999999",
+        ] {
+            fs::write(
+                &path,
+                format!(
+                    "[bridge]\nport = 32167\n[k4]\nstandby_restart_s = {value}\nsend_gap_ms = 17\n"
+                ),
+            )?;
+            let (config, warning) = RunConfig::read(Some(&path));
+            assert_eq!(warning, Some(ConfigWarning::StandbyRestart), "{value}");
+            assert!(!warning.unwrap().message().contains("private"));
+            // Only this value falls back, and the start commands stay as before.
+            let expected = K4Settings {
+                send_gap_ms: 17,
+                ..K4Settings::default()
+            };
+            assert_eq!(config.k4, expected);
+            assert_eq!(config.port, 32_167);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn invalid_camera_rate_is_ignored_without_discarding_other_run_settings() -> io::Result<()> {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
@@ -1657,6 +1726,7 @@ mod tests {
                     handoff_roles: true,
                     host_query: true,
                     host_query_available: false,
+                    standby_restart_ms: 0,
                 },
                 send_gap_ms: 10,
                 hub_check_ms: 250,
@@ -1687,6 +1757,7 @@ mod tests {
                     handoff_roles: true,
                     host_query: true,
                     host_query_available: false,
+                    standby_restart_ms: 0,
                 },
                 send_gap_ms: 16,
                 hub_check_ms: 160,

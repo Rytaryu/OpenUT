@@ -137,10 +137,19 @@ pub(super) fn part_log(event: PartEvent, number: impl Fn(u32) -> Option<u64>) ->
 }
 
 /// The number is the same one as in the part line above.
-pub(super) fn role_restart_log(restart: RoleRestart, number: Option<u64>) -> String {
+pub(super) fn role_restart_log(
+    restart: RoleRestart,
+    number: Option<u64>,
+    repeated: bool,
+) -> String {
     let number = number.map_or_else(|| "-".to_owned(), |number| format!("#{number}"));
+    let start = if repeated {
+        "開始の命令の送り直し"
+    } else {
+        "ホストへの切り替え"
+    };
     format!(
-        "位置の推定: トラッカー {number} がホストへの切り替えから {:.1} 秒後に状態 3 になりました。学習を残します。",
+        "位置の推定: トラッカー {number} が{start}から {:.1} 秒後に状態 3 になりました。学習を残します。",
         restart.since_us as f64 / 1_000_000.0
     )
 }

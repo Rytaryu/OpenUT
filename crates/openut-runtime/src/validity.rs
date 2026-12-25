@@ -95,6 +95,8 @@ pub enum DropReason {
     GateBroken,
     SlotChanged,
     SlotConnected,
+    /// The tracker is no longer in the loss which the command was meant for.
+    LossEnded,
 }
 
 impl Validity {
