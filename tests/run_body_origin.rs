@@ -221,7 +221,7 @@ fn rotation_only_holds_the_dongle_point_but_uses_the_current_rotated_origin() {
         + calibration.translation;
     for (at, rotation) in rotations().into_iter().enumerate() {
         let input = sample(
-            if at == 0 { 2 } else { 3 },
+            if at == 0 { 2 } else { 4 },
             if at == 0 {
                 position
             } else {
@@ -267,11 +267,14 @@ fn default_estimation_without_models_holds_the_outgoing_hub_origin_position() {
     );
     // LE-3 operates on the outgoing SteamVR-space position after BO-1's origin
     // displacement. With no model, that final position stays fixed as it turns.
-    for (at, status, rotation) in [(2, 3, changed), (3, 4, final_rotation)] {
+    // Entering state 3 keeps the orientation that state 4 passed on.
+    for (at, status, rotation, passed_on) in
+        [(2, 4, changed, changed), (3, 3, final_rotation, changed)]
+    {
         let input = sample(status, Vec3::new(f64::NAN, 7.0, 9.0), rotation);
         let expected_rotation = yaw.to_matrix()
             * map.matrix()
-            * quat(input.rotation_wxyz).to_matrix()
+            * passed_on.to_matrix()
             * map.matrix().transpose()
             * BodyRotation::VIVE_HUB.matrix();
         let pose = apply(&mut pipeline, at, input);

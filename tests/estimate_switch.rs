@@ -324,11 +324,13 @@ fn disabling_estimation_or_reference_hold_freezes_the_last_accepted_send() {
             accepted,
             tracker,
         );
+        // Entering state 3 keeps the orientation of the report before it.
+        let previous = tracker;
         tracker.rotation = Quat::yaw(0.85);
         assert_held(
             session.frame(301_045_000, 3, tracker, Some(head)),
             accepted,
-            tracker,
+            previous,
         );
         let restored = session.frame(301_050_000, 2, tracker, Some(head));
         assert_eq!(

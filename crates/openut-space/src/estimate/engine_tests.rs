@@ -848,3 +848,61 @@ fn return_to_ridge_select_one_requires_a_strictly_lower_model_score() {
         }
     }
 }
+
+#[test]
+fn state_three_ends_estimation_and_its_basis_never_enters_the_turn_angle() {
+    // State 3 reports arrive in another basis, 175 degrees away (#1132).
+    let basis = Quat::yaw(175_f64.to_radians());
+    let run = |statuses: &[(i8, Quat)]| {
+        let mut estimator = selector_fixture().estimator;
+        let held = estimator.trackers[&1].last_position.unwrap();
+        let outputs: Vec<_> = statuses
+            .iter()
+            .enumerate()
+            .map(|(index, &(status, rotation))| {
+                let (mut sample, hmd) = input(10_000_000 + index as u64 * 10_000, status);
+                sample.rotation = rotation;
+                let output = estimator.step(sample, &[hmd]);
+                let turn = estimator.diagnostics(1).unwrap();
+                (output, turn, estimator.trackers[&1].loss_rotation)
+            })
+            .collect();
+        (held, outputs)
+    };
+    let connects = |output: &EstimateOutput| {
+        output
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::Start | EventKind::Resume))
+    };
+
+    // The fixture has a usable model: the same turn inside state 4 estimates.
+    let (_, outputs) = run(&[(4, Quat::IDENTITY), (4, basis)]);
+    assert!(!outputs[0].1.turned && outputs[1].1.turned);
+    assert!(connects(&outputs[1].0));
+
+    let turned = |degrees: f64| Quat::yaw(degrees.to_radians()) * basis;
+    let (held, outputs) = run(&[
+        (4, Quat::IDENTITY),
+        (3, basis),
+        (3, turned(1.0)),
+        (4, turned(2.0)),
+        (4, turned(4.0)),
+        (4, turned(60.0)),
+    ]);
+    for (index, (output, _, _)) in outputs.iter().enumerate() {
+        assert!(!connects(output), "report {index}: {:?}", output.events);
+        assert_eq!(output.phase, Phase::Holding, "report {index}");
+        assert_eq!(output.state, 1, "report {index}");
+        vector_bits(output.position, held);
+    }
+    // State 3 drops the first angle reference, and the later state 4 sets its
+    // own: 177 degrees from the first loss orientation is not a turn.
+    let references: Vec<_> = outputs.iter().map(|(_, _, reference)| *reference).collect();
+    assert_eq!(references[0], Some(Quat::IDENTITY));
+    assert_eq!(references[1..3], [None, None]);
+    let later = turned(2.0).normalized();
+    assert_eq!(references[3..], [later, later, later]);
+    let turns: Vec<_> = outputs.iter().map(|(_, turn, _)| turn.turned).collect();
+    assert_eq!(turns, [false, false, false, false, false, true]);
+}

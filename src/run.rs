@@ -1327,6 +1327,9 @@ mod windows {
                     for line in pipeline.take_long_loss_logs() {
                         log.write(format_args!("{line}"));
                     }
+                    for line in pipeline.take_rotation_only_logs() {
+                        log.write(format_args!("{line}"));
+                    }
                     if pipeline.take_tracker_name_save_notice() {
                         report_notice(TRACKER_NAMES_SAVE_NOTICE, &mut console, log)?;
                     }
@@ -1524,6 +1527,10 @@ mod windows {
                 };
                 pipeline.finish_long_losses(stopped_at, loss_end);
                 for line in pipeline.take_long_loss_logs() {
+                    log.write(format_args!("{line}"));
+                }
+                pipeline.finish_rotation_only_losses(loss_end);
+                for line in pipeline.take_rotation_only_logs() {
                     log.write(format_args!("{line}"));
                 }
 
