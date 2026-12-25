@@ -287,7 +287,7 @@ impl IntervalDetails {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Learning {
+pub(in crate::motion_eval) struct Learning {
     origin_us: Option<u64>,
     global_start: u64,
     physical_start: BTreeMap<Key, u64>,
@@ -304,7 +304,7 @@ struct RidgeProgress {
 }
 
 impl Learning {
-    pub(super) fn origin(&mut self, t: Option<u64>) {
+    pub(in crate::motion_eval) fn origin(&mut self, t: Option<u64>) {
         if self.origin_us.is_none()
             && let Some(t) = t
         {
@@ -313,36 +313,51 @@ impl Learning {
         }
     }
 
-    pub(super) fn origin_us(&self) -> u64 {
+    pub(in crate::motion_eval) fn origin_us(&self) -> u64 {
         self.origin_us.unwrap_or(0)
     }
 
-    pub(super) fn start(&self, key: Key) -> u64 {
+    pub(in crate::motion_eval) fn start(&self, key: Key) -> u64 {
         self.physical_start
             .get(&key)
             .copied()
             .unwrap_or(self.global_start)
     }
 
-    pub(super) fn reconnect(row: &Row, estimator: &mut Estimator) -> Vec<u32> {
+    /// The tracker that this row says has disconnected or reconnected.
+    pub(in crate::motion_eval) fn reconnected(row: &Row) -> Option<u32> {
         // Other recorded estimator events describe the recording's chosen
         // method. Only this physical lifecycle marker applies to every replay.
-        if let Row::Est(event) = row
-            && event.event == "reset"
-            && event.reason.as_deref() == Some("reconnect")
-            && event.reference.is_none()
-        {
-            return estimator
-                .reset_tracker(event.dev, Reason::Reconnect, event.t)
-                .into_iter()
-                .filter(|event| event.reference.is_some())
-                .map(|event| event.dev)
-                .collect();
+        match row {
+            Row::Est(event)
+                if event.event == "reset"
+                    && event.reason.as_deref() == Some("reconnect")
+                    && event.reference.is_none() =>
+            {
+                Some(event.dev)
+            }
+            _ => None,
         }
-        Vec::new()
     }
 
-    pub(super) fn before_row(&mut self, row: &Row, global_reset: bool, estimator: &mut Estimator) {
+    pub(in crate::motion_eval) fn reconnect(row: &Row, estimator: &mut Estimator) -> Vec<u32> {
+        let Some(dev) = Self::reconnected(row) else {
+            return Vec::new();
+        };
+        estimator
+            .reset_tracker(dev, Reason::Reconnect, row.t().unwrap_or(0))
+            .into_iter()
+            .filter(|event| event.reference.is_some())
+            .map(|event| event.dev)
+            .collect()
+    }
+
+    pub(in crate::motion_eval) fn before_row(
+        &mut self,
+        row: &Row,
+        global_reset: bool,
+        estimator: &mut Estimator,
+    ) {
         let t = row.t().unwrap_or_else(|| self.origin_us());
         if global_reset {
             self.global_start = t;
@@ -351,16 +366,12 @@ impl Learning {
             }
         }
         let discarded = Self::reconnect(row, estimator);
-        if let Row::Est(event) = row
-            && event.event == "reset"
-            && event.reason.as_deref() == Some("reconnect")
-            && event.reference.is_none()
-        {
+        if let Some(dev) = Self::reconnected(row) {
             for key in self
                 .active
                 .keys()
                 .copied()
-                .filter(|key| key.id() == event.dev)
+                .filter(|key| key.id() == dev)
                 .collect::<Vec<_>>()
             {
                 self.reset_physical(key, t);
@@ -410,7 +421,7 @@ impl Learning {
         }
     }
 
-    pub(super) fn reset_events(
+    pub(in crate::motion_eval) fn reset_events(
         &mut self,
         key: Key,
         sample: &TrackerSample,

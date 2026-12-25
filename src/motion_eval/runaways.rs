@@ -606,7 +606,7 @@ fn variant_night(
     Ok(replaced_s)
 }
 
-fn settings(variant: &Variant) -> VariantSettings {
+pub(super) fn settings(variant: &Variant) -> VariantSettings {
     VariantSettings {
         name: variant.name.clone(),
         method: match variant.method {

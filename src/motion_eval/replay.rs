@@ -26,7 +26,8 @@ const LENGTHS: [u64; 5] = [600_000, 3_000_000, 10_000_000, 30_000_000, 90_000_00
 
 #[path = "replay_details.rs"]
 mod details;
-use details::{IntervalDetails, Learning};
+use details::IntervalDetails;
+pub(super) use details::Learning;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key(pub char, pub u8);
@@ -65,7 +66,7 @@ fn quantize(v: Vec3) -> Vec3 {
         f64::from(v.z as f32),
     )
 }
-fn quantize_q(q: Quat) -> Quat {
+pub(super) fn quantize_q(q: Quat) -> Quat {
     Quat::new(
         f64::from(q.w as f32),
         f64::from(q.x as f32),
@@ -185,7 +186,7 @@ impl Context {
         forgotten
     }
 
-    fn before_row(&mut self, record: &Record, estimator: &mut Estimator) -> bool {
+    pub(super) fn before_row(&mut self, record: &Record, estimator: &mut Estimator) -> bool {
         self.before_row_resets(record, estimator).0
     }
 
@@ -369,14 +370,17 @@ impl Context {
     }
 
     fn fork(&self, together: bool) -> Self {
+        self.fork_hiding(|_| together)
+    }
+
+    /// A copy for a masked replay, without the trackers that `hides` names.
+    pub(super) fn fork_hiding(&self, hides: impl Fn(u32) -> bool) -> Self {
         let mut fork = self.clone();
-        if together {
-            // All OpenUT references disappear at the selected boundary, even
-            // when their first masked row follows this target's row at t0.
-            for reference in fork.references.values_mut() {
-                if matches!(reference.id, ReferenceId::Tracker(_)) {
-                    reference.valid = false;
-                }
+        // Hidden references disappear at the selected boundary, even when
+        // their first masked row follows this target's row at t0.
+        for reference in fork.references.values_mut() {
+            if matches!(reference.id, ReferenceId::Tracker(dev) if hides(dev)) {
+                reference.valid = false;
             }
         }
         fork
@@ -1228,7 +1232,8 @@ fn actual_replay(
             continue;
         };
         let before = estimator.learning_guard_statistics(value.sample.dev);
-        let output = estimator.step(value.sample, &context.refs());
+        let teach = variant.is_none_or(|v| options.long_settings.teaches(v, context.hmd(pose.t)));
+        let output = estimator.step_if(value.sample, &context.refs(), teach);
         if let Some(parts) = &mut parts {
             parts.observe(&mut estimator);
         }
