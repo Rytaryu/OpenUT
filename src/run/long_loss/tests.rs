@@ -52,6 +52,7 @@ fn end_loss(detector: &mut Detector, at_ms: u64, reason: EndReason) -> Vec<Recor
         EndReason::NonTracking(status) => pose(detector, at_ms, status, 0.0),
         EndReason::Standby => detector.observe_status(at_ms, true, 11),
         EndReason::Disconnected | EndReason::Shutdown => detector.finish(at_ms, reason),
+        EndReason::Setup => detector.set_excluded(at_ms, true),
     }
 }
 
@@ -488,5 +489,171 @@ fn invalid_rotation_does_not_allow_earlier_valid_samples_to_claim_complete_motio
         assert_eq!(end.len(), 1);
         assert_eq!(end[0].max_angle_deg, None);
         assert!(!end[0].to_string().contains("NaN"));
+    }
+}
+
+fn at_position(detector: &mut Detector, at_ms: u64, position: Vec3) -> Vec<Record> {
+    detector.observe_pose(at_ms, 2, Quat::IDENTITY, position, Role::Client)
+}
+
+#[test]
+fn a_loss_during_setup_is_not_recorded_even_when_it_outlasts_a_minute() {
+    let mut detector = connected_tracker();
+    assert!(detector.set_excluded(1_000, true).is_empty());
+    for second in 2..=201 {
+        assert!(pose(&mut detector, second * 1_000, 3, 0.0).is_empty());
+        assert!(detector.advance_to(second * 1_000 + 500).is_empty());
+    }
+    assert!(detector.set_excluded(202_000, false).is_empty());
+    assert!(pose(&mut detector, 203_000, 2, 0.0).is_empty());
+    assert!(detector.advance_to(400_000).is_empty());
+    assert!(detector.finish(400_001, EndReason::Shutdown).is_empty());
+}
+
+#[test]
+fn losses_on_either_side_of_setup_do_not_add_up() {
+    let mut detector = connected_tracker();
+    assert!(pose(&mut detector, 1_000, 3, 0.0).is_empty());
+    assert!(pose(&mut detector, 50_999, 4, 0.0).is_empty());
+    assert!(detector.set_excluded(51_000, true).is_empty());
+    assert!(detector.set_excluded(52_000, false).is_empty());
+    assert!(pose(&mut detector, 53_000, 3, 0.0).is_empty());
+    assert!(pose(&mut detector, 111_999, 4, 0.0).is_empty());
+    assert!(pose(&mut detector, 112_000, 2, 0.0).is_empty());
+    assert!(detector.advance_to(200_000).is_empty());
+}
+
+#[test]
+fn setup_closes_a_started_loss_once_and_tracking_does_not_close_it_again() {
+    let mut detector = connected_tracker();
+    begin_loss(&mut detector);
+    let records = detector.set_excluded(91_000, true);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].kind, RecordKind::Ended(EndReason::Setup));
+    assert_eq!(records[0].elapsed_ms, 90_000);
+    assert_eq!(records[0].distance_m, None);
+    assert!(
+        records[0]
+            .to_string()
+            .ends_with("自身の p83:0:0 なし　終わり方 セットアップ")
+    );
+    assert!(detector.set_excluded(92_000, true).is_empty());
+    assert!(pose(&mut detector, 93_000, 2, 0.0).is_empty());
+    assert!(detector.set_excluded(94_000, false).is_empty());
+    assert!(pose(&mut detector, 95_000, 2, 0.0).is_empty());
+}
+
+#[test]
+fn setup_at_the_deadline_matches_the_other_endings_in_either_timer_order() {
+    for timer_first in [false, true] {
+        let mut detector = loss_just_before_the_deadline();
+        let mut records = Vec::new();
+        if timer_first {
+            records.extend(detector.advance_to(61_000));
+        }
+        records.extend(detector.set_excluded(61_000, true));
+        assert_eq!(
+            records.iter().map(|record| record.kind).collect::<Vec<_>>(),
+            [RecordKind::Started, RecordKind::Ended(EndReason::Setup)]
+        );
+        assert!(records.iter().all(|record| record.elapsed_ms == 60_000));
+    }
+    let mut early = loss_just_before_the_deadline();
+    assert!(early.set_excluded(60_999, true).is_empty());
+}
+
+#[test]
+fn a_loss_that_outlives_setup_counts_from_its_first_report_afterwards() {
+    let mut detector = connected_tracker();
+    assert!(detector.set_excluded(1_000, true).is_empty());
+    // The tracker is still on the previous map until the start command arrives.
+    assert!(at_position(&mut detector, 1_008, Vec3::new(5.0, 0.0, 0.0)).is_empty());
+    for second in 2..=100 {
+        assert!(pose(&mut detector, second * 1_000, 3, 0.0).is_empty());
+    }
+    assert!(detector.set_excluded(100_500, false).is_empty());
+    // Without a new report there is nothing to count.
+    assert!(detector.advance_to(100_900).is_empty());
+    assert!(pose(&mut detector, 101_000, 3, 0.0).is_empty());
+    assert!(detector.advance_to(160_999).is_empty());
+    let start = pose(&mut detector, 161_000, 4, 0.0);
+    assert_eq!(start.len(), 1);
+    assert_eq!(start[0].kind, RecordKind::Started);
+    assert_eq!(start[0].at_ms, 161_000);
+    assert_eq!(start[0].elapsed_ms, 60_000);
+    let end = pose(&mut detector, 171_000, 2, 0.0);
+    assert_eq!(end.len(), 1);
+    assert_eq!(end[0].kind, RecordKind::Ended(EndReason::Recovered));
+    assert_eq!(
+        end[0].distance_m, None,
+        "positions on the replaced map are not comparable"
+    );
+}
+
+#[test]
+fn recovery_after_setup_measures_from_the_last_position_tracked_during_setup() {
+    let last = Vec3::new(1.0, 2.0, 3.0);
+    // Tracking either returns on the new map or never stops during setup.
+    for lost_first in [true, false] {
+        let mut detector = connected_tracker();
+        assert!(detector.set_excluded(1_000, true).is_empty());
+        if lost_first {
+            assert!(pose(&mut detector, 2_000, 3, 0.0).is_empty());
+        }
+        assert!(at_position(&mut detector, 3_000, Vec3::new(9.0, 9.0, 9.0)).is_empty());
+        assert!(at_position(&mut detector, 4_000, last).is_empty());
+        assert!(detector.set_excluded(5_000, false).is_empty());
+        assert!(pose(&mut detector, 6_000, 3, 0.0).is_empty());
+        assert_eq!(pose(&mut detector, 66_000, 3, 0.0).len(), 1);
+        let end = at_position(&mut detector, 67_000, last + Vec3::new(0.03, 0.04, 0.0));
+        assert_eq!(end.len(), 1);
+        close(end[0].distance_m, 0.05);
+    }
+    // A loss on the new map keeps its position when setup ends in that loss.
+    let mut detector = connected_tracker();
+    detector.set_excluded(1_000, true);
+    pose(&mut detector, 2_000, 3, 0.0);
+    at_position(&mut detector, 3_000, last);
+    pose(&mut detector, 4_000, 3, 0.0);
+    detector.set_excluded(5_000, false);
+    pose(&mut detector, 6_000, 3, 0.0);
+    assert_eq!(pose(&mut detector, 66_000, 3, 0.0).len(), 1);
+    let end = at_position(&mut detector, 67_000, last + Vec3::new(0.03, 0.04, 0.0));
+    close(end[0].distance_m, 0.05);
+}
+
+#[test]
+fn a_tracker_that_never_tracked_stays_uncounted_after_setup() {
+    let mut detector = Detector::new(TrackerLabel('A'));
+    detector.set_excluded(0, true);
+    assert!(pose(&mut detector, 1_000, 3, 0.0).is_empty());
+    detector.set_excluded(2_000, false);
+    assert!(pose(&mut detector, 3_000, 3, 0.0).is_empty());
+    assert!(pose(&mut detector, 63_000, 3, 0.0).is_empty());
+
+    // Tracking during setup is enough to count a later loss.
+    let mut detector = Detector::new(TrackerLabel('A'));
+    detector.set_excluded(0, true);
+    assert!(pose(&mut detector, 1_000, 2, 0.0).is_empty());
+    detector.set_excluded(2_000, false);
+    assert!(pose(&mut detector, 3_000, 3, 0.0).is_empty());
+    assert_eq!(pose(&mut detector, 63_000, 3, 0.0).len(), 1);
+}
+
+#[test]
+fn standby_disconnect_and_shutdown_during_setup_add_no_record() {
+    for reason in [
+        EndReason::Standby,
+        EndReason::Disconnected,
+        EndReason::Shutdown,
+    ] {
+        let mut detector = connected_tracker();
+        detector.set_excluded(1_000, true);
+        assert!(pose(&mut detector, 2_000, 3, 0.0).is_empty());
+        assert!(end_loss(&mut detector, 90_000, reason).is_empty());
+        assert!(detector.set_excluded(91_000, false).is_empty());
+        // Each ending still requires tracking again before another loss counts.
+        assert!(pose(&mut detector, 92_000, 3, 0.0).is_empty());
+        assert!(pose(&mut detector, 152_000, 3, 0.0).is_empty());
     }
 }
