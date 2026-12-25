@@ -1,0 +1,29 @@
+# 画面と通知の言語の一覧（docs/design/localization.md の 3.2）。
+# released: 利用者が選べる言語なら true。true にすると、すべての文に訳が要る。
+# name: その言語の文字で書いた、言語の名前。
+# guide: アプリから開くページのあるフォルダー。
+# installer: インストーラーの [Languages] での名前。
+
+[ja]
+released = true
+name = "日本語"
+guide = "docs/guide"
+installer = "japanese"
+
+[en]
+released = false
+name = "English"
+guide = "docs/guide/en"
+installer = "english"
+
+[zh-Hans]
+released = false
+name = "简体中文"
+guide = "docs/guide/en"
+installer = "chinesesimplified"
+
+[ko]
+released = false
+name = "한국어"
+guide = "docs/guide/en"
+installer = "korean"
