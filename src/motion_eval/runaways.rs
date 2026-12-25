@@ -2,11 +2,13 @@
 
 pub(super) mod report;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use openut_space::Vec3;
-use openut_space::estimate::{Estimator, EventKind, Params, PriorSnapshot, Reason};
+use openut_space::estimate::{
+    EstimateOutput, Estimator, EventKind, Params, Phase, PriorSnapshot, Reason,
+};
 
 use crate::motion_record::{ReadError, Reader, Row};
 
@@ -15,15 +17,64 @@ use super::replay::{Context, Converted, Key, exceeds, new_estimator};
 use super::report::Distribution;
 use super::select::base;
 use super::{Options, Variant, prior};
-use report::{Entry, Label, LabelMetrics, RunawayReport, Summary};
+use report::{AwayTime, Entry, Label, LabelMetrics, RunawayReport, Summary};
 
 const SECOND: u64 = 1_000_000;
 const MERGE: u64 = 10 * SECOND;
 const LOOKBACK: u64 = 60 * SECOND;
 const TAIL: u64 = 2 * SECOND;
+/// Distances from the HMD whose excess is timed. A loss which ends beyond the
+/// second one returned far from the body.
+const AWAY_M: [f64; 2] = [2.0, 2.5];
 
 fn seconds(us: u64) -> f64 {
     us as f64 / SECOND as f64
+}
+
+/// How long, and how far, the positions of one tracker were away from the HMD.
+/// A position stands until the next pose of that tracker, unless that is a
+/// second or more later.
+#[derive(Default)]
+struct Away {
+    over_s: [f64; 2],
+    tracked_s: [f64; 2],
+    max_m: Option<f64>,
+    last: Option<(u64, bool, Option<f64>)>,
+}
+
+impl Away {
+    /// `distance` is `None` for a pose which is not counted.
+    fn observe(&mut self, t: u64, tracked: bool, distance: Option<f64>) {
+        if let Some((at, tracked, Some(distance))) = self.last.replace((t, tracked, distance))
+            && t.saturating_sub(at) < SECOND
+        {
+            let elapsed = seconds(t.saturating_sub(at));
+            for (index, limit) in AWAY_M.into_iter().enumerate() {
+                if exceeds(distance, limit) {
+                    self.over_s[index] += elapsed;
+                    if tracked {
+                        self.tracked_s[index] += elapsed;
+                    }
+                }
+            }
+        }
+        if let Some(distance) = distance {
+            maximum(&mut self.max_m, distance);
+        }
+    }
+
+    fn row(&self, night: usize, key: Key, variant: Option<&str>) -> AwayTime {
+        AwayTime {
+            night,
+            tracker: key.name(),
+            variant: variant.map(str::to_owned),
+            over_2m_s: self.over_s[0],
+            over_2_5m_s: self.over_s[1],
+            tracked_over_2m_s: self.tracked_s[0],
+            tracked_over_2_5m_s: self.tracked_s[1],
+            max_hmd_cm: self.max_m.map(|meters| meters * 100.0),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +89,8 @@ struct Loss {
     start: u64,
     end: u64,
     row: usize,
+    /// Ordinal of the first pose tracked again, if that pose is far away.
+    away_return: Option<usize>,
     speed: f64,
     jump: f64,
     preceding_far: Option<u64>,
@@ -63,11 +116,23 @@ struct RawTracker {
     speeds: VecDeque<(u64, f64)>,
     active: Option<ActiveLoss>,
     tracking_s: f64,
+    away: Away,
 }
 
 impl RawTracker {
-    fn observe(&mut self, row: usize, t: u64, status: i8, value: Option<&Converted>, far: bool) {
+    /// `distance` is that of a tracked pose from the HMD, when both are known.
+    fn observe(
+        &mut self,
+        row: usize,
+        t: u64,
+        status: i8,
+        value: Option<&Converted>,
+        distance: Option<f64>,
+        label_far_m: f64,
+    ) {
         let status = base(status);
+        let far = distance.is_some_and(|distance| exceeds(distance, label_far_m));
+        self.away.observe(t, status == 2, distance);
         let continuous = self
             .last_at
             .is_some_and(|last| t.saturating_sub(last) < SECOND);
@@ -116,6 +181,9 @@ impl RawTracker {
                     start: loss.start,
                     end: t,
                     row: loss.row,
+                    away_return: distance
+                        .is_some_and(|distance| exceeds(distance, AWAY_M[1]))
+                        .then_some(row),
                     speed: loss.speed,
                     jump: (loss.hold - value.truth).norm(),
                     preceding_far: loss.preceding_far,
@@ -168,6 +236,9 @@ struct RawNight {
     last: u64,
     labels: Vec<RawLabel>,
     tracking_s: f64,
+    away: Vec<(Key, Away)>,
+    /// Ordinals of the poses which ended a real loss far away from the HMD.
+    away_returns: BTreeSet<usize>,
     skipped: super::report::ReadCounts,
 }
 
@@ -212,18 +283,25 @@ fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
             unknown += 1;
         }
         let usable = calibrated.then_some(value.as_ref()).flatten();
-        let far = base(pose.st) == 2
-            && usable.zip(context.hmd(pose.t)).is_some_and(|(value, hmd)| {
-                exceeds((value.truth - hmd.position).norm(), label_far_m)
-            });
-        trackers
-            .entry(key)
-            .or_default()
-            .observe(row, pose.t, pose.st, usable, far);
+        let distance = usable
+            .zip(context.hmd(pose.t))
+            .filter(|_| base(pose.st) == 2)
+            .map(|(value, hmd)| (value.truth - hmd.position).norm());
+        trackers.entry(key).or_default().observe(
+            row,
+            pose.t,
+            pose.st,
+            usable,
+            distance,
+            label_far_m,
+        );
     }
     let mut labels = Vec::new();
     let tracking_s = trackers.values().map(|tracker| tracker.tracking_s).sum();
+    let mut away = Vec::new();
+    let mut away_returns = BTreeSet::new();
     for (key, tracker) in trackers {
+        away_returns.extend(tracker.losses.iter().filter_map(|loss| loss.away_return));
         let mut extended = Vec::new();
         for far in &tracker.far {
             let end = tracker
@@ -263,6 +341,7 @@ fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
                 });
             }
         }
+        away.push((key, tracker.away));
     }
     labels.sort_by_key(|label| (label.reference, label.key, label.end));
     let stats = reader.stats();
@@ -271,6 +350,8 @@ fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
         last,
         labels,
         tracking_s,
+        away,
+        away_returns,
         skipped: super::report::ReadCounts {
             malformed_lines: stats.malformed_lines,
             unknown_types: stats.unknown_types,
@@ -285,6 +366,10 @@ fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
 struct ActiveEntry {
     row: Entry,
     at: u64,
+    /// The tracker is lost, and has not been tracked again yet.
+    losing: bool,
+    /// Distances from the HMD of the positions held without a usable model.
+    held_m: Vec<f64>,
 }
 
 #[derive(Default)]
@@ -294,6 +379,34 @@ struct VariantTracker {
     last_at: Option<u64>,
     last_status: i8,
     last_active: bool,
+    /// The last position which was sent as a valid pose.
+    previous_sent: Option<Vec3>,
+    /// When the last pose held its position without a usable model.
+    holding_at: Option<u64>,
+    away: Away,
+}
+
+impl VariantTracker {
+    /// The position of the last pose was held until `t`.
+    fn count_hold(&mut self, t: u64) {
+        if let Some(at) = self.holding_at.take()
+            && let Some(active) = &mut self.active
+            && t.saturating_sub(at) < SECOND
+        {
+            active.row.hold_s += seconds(t.saturating_sub(at));
+        }
+    }
+
+    /// Count a loss of the tracker in the middle of a stop.
+    fn count_loss(&mut self, status: i8) {
+        if let Some(active) = &mut self.active {
+            if status == 4 && !std::mem::replace(&mut active.losing, true) {
+                active.row.losses += 1;
+            } else if status == 2 {
+                active.losing = false;
+            }
+        }
+    }
 }
 
 /// The recorded row that ends a stop.
@@ -307,7 +420,11 @@ struct Close<'a> {
 }
 
 fn close_entry(tracker: &mut VariantTracker, close: Close<'_>, entries: &mut Vec<Entry>) {
+    tracker.count_hold(close.at);
     if let Some(mut active) = tracker.active.take() {
+        active.row.hold_hmd_cm = Distribution::from_values(active.held_m)
+            .median
+            .map(|meters| meters * 100.0);
         active.row.duration_s = seconds(close.at.saturating_sub(active.at));
         active.row.ending = close.ending.to_owned();
         active.row.end_row = close.row;
@@ -333,6 +450,26 @@ fn close_lost(
         },
         entries,
     );
+}
+
+/// How the estimator resumed tracking at this pose, and whether that discarded
+/// what the model in use had learned. Learning from the pose itself can also
+/// report an outlier, but only after the recovery.
+fn resumed(output: &EstimateOutput) -> Option<(&'static str, bool)> {
+    let index = output
+        .events
+        .iter()
+        .position(|event| event.kind == EventKind::Recover)?;
+    let ending = match output.events[index].reason {
+        Some(Reason::Agreed) => "agreed",
+        Some(Reason::Near) => "near",
+        Some(Reason::Timeout) => "timeout",
+        _ => return None,
+    };
+    let discarded = output.events[..index]
+        .iter()
+        .any(|event| event.kind == EventKind::Reset && event.reason == Some(Reason::Outlier));
+    Some((ending, discarded))
 }
 
 fn maximum(target: &mut Option<f64>, value: f64) {
@@ -431,6 +568,14 @@ fn associate(labels: &mut [Label], entries: &mut [Entry]) {
     }
 }
 
+/// What one variant did in one night, besides its labels and entries.
+struct VariantNight {
+    replaced_s: f64,
+    /// Far returns from a loss at which the variant did not follow the dongle.
+    away_returns_stopped: u64,
+    away: Vec<AwayTime>,
+}
+
 fn variant_night(
     path: &Path,
     options: &Options,
@@ -439,14 +584,18 @@ fn variant_night(
     night: (usize, &RawNight),
     labels: &mut [Label],
     entries: &mut Vec<Entry>,
-) -> Result<f64, ReadError> {
+) -> Result<VariantNight, ReadError> {
     let (night, raw) = night;
     let mut context = Context::default();
     let mut estimator = new_estimator(options, Some(variant), prior)?;
+    // A stop then lasts through losses, and ends only when the estimator says
+    // so. With 0 it ends at the first pose which is not tracked.
+    let lasting = variant.params.runaway_return == 1.0;
     let mut reader = Reader::open(path)?;
     let mut trackers: BTreeMap<Key, VariantTracker> = BTreeMap::new();
     let mut history: VecDeque<(u64, Vec3)> = VecDeque::new();
     let mut replaced_s = 0.0;
+    let mut away_returns_stopped = 0;
     for (row, record) in reader.by_ref().enumerate() {
         let record = match record {
             Ok(record) => record,
@@ -465,7 +614,9 @@ fn variant_night(
             history.clear();
         }
         for (key, tracker) in &mut trackers {
-            if reset || discarded.contains(&u32::from(key.1)) {
+            let dev = u32::from(key.1);
+            // Without one of its references a lasting stop goes on.
+            if (reset || discarded.contains(&dev)) && !(lasting && estimator.runaway_active(dev)) {
                 if tracker.last_status == 2
                     && tracker.last_active
                     && let Some(last) = tracker.last_at
@@ -498,10 +649,13 @@ fn variant_night(
         let key = Key(pose.slot, dev);
         let tracker = trackers.entry(key).or_default();
         let status = base(pose.st);
+        tracker.count_hold(pose.t);
         let Some(value) = context.convert(pose, record.space.as_deref(), false) else {
-            if status != 2 {
+            if status != 2 && !(lasting && estimator.runaway_active(u32::from(dev))) {
                 close_lost(tracker, (pose.t, row), status, entries);
             }
+            tracker.count_loss(status);
+            tracker.away.observe(pose.t, false, None);
             tracker.last_at = Some(pose.t);
             tracker.last_status = status;
             tracker.last_active = false;
@@ -509,20 +663,22 @@ fn variant_night(
         };
         let output = estimator.step(value.sample, &context.refs());
         let active = estimator.runaway_active(u32::from(dev));
-        if status != 2 {
+        if status != 2 && !(lasting && active) {
             close_lost(tracker, (pose.t, row), status, entries);
-        } else if tracker.active.is_some() && !active {
-            let ending = output
-                .events
-                .iter()
-                .find_map(|event| match event.reason {
-                    Some(Reason::Agreed) => Some("agreed"),
-                    Some(Reason::Near) => Some("near"),
-                    Some(Reason::Timeout) => Some("timeout"),
-                    _ => None,
-                })
-                .unwrap_or("other");
+        } else if !active && let Some(stop) = &mut tracker.active {
+            let resumed = resumed(&output);
+            if let Some((_, discarded)) = resumed {
+                stop.row.return_cm = tracker
+                    .previous_sent
+                    .map(|position| (position - value.truth).norm() * 100.0);
+                stop.row.learning_discarded = discarded;
+            }
+            let ending = resumed.map_or("other", |(ending, _)| ending);
             close_entry(tracker, released(pose.t, ending), entries);
+        }
+        tracker.count_loss(status);
+        if active && raw.away_returns.contains(&row) {
+            away_returns_stopped += 1;
         }
         let hmd = context.hmd(pose.t);
         if let Some(event) = output
@@ -537,6 +693,8 @@ fn variant_night(
             let at_s = seconds(pose.t.saturating_sub(raw.origin));
             tracker.active = Some(ActiveEntry {
                 at: pose.t,
+                losing: false,
+                held_m: Vec::new(),
                 row: Entry {
                     night,
                     tracker: key.name(),
@@ -568,6 +726,23 @@ fn variant_night(
                 (output.position - value.truth).norm() * 100.0,
             );
         }
+        // Only a valid pose is a position which SteamVR uses.
+        let sent = output.state < 2;
+        let calibrated = record
+            .space
+            .as_ref()
+            .is_some_and(|space| space.calibration.is_some());
+        let distance = hmd
+            .filter(|_| sent && calibrated)
+            .map(|hmd| (output.position - hmd.position).norm());
+        tracker.away.observe(pose.t, status == 2, distance);
+        if let Some(entry) = &mut tracker.active
+            && sent
+            && output.phase == Phase::Holding
+        {
+            tracker.holding_at = Some(pose.t);
+            entry.held_m.extend(distance);
+        }
         if let Some(hmd) = hmd {
             let distance = (output.position - hmd.position).norm() * 100.0;
             for (index, (raw_label, label)) in raw.labels.iter().zip(labels.iter_mut()).enumerate()
@@ -593,6 +768,9 @@ fn variant_night(
             replaced_s += seconds(pose.t.saturating_sub(last));
         }
         tracker.previous_output = Some(output.position);
+        if sent {
+            tracker.previous_sent = Some(output.position);
+        }
         tracker.last_at = Some(pose.t);
         tracker.last_status = status;
         tracker.last_active = active;
@@ -608,7 +786,24 @@ fn variant_night(
         };
         close_entry(tracker, end, entries);
     }
-    Ok(replaced_s)
+    Ok(VariantNight {
+        replaced_s,
+        away_returns_stopped,
+        away: trackers
+            .iter()
+            .map(|(key, tracker)| tracker.away.row(night, *key, Some(&variant.name)))
+            .collect(),
+    })
+}
+
+/// Sums of what `variant_night` and `raw_night` returned for one variant.
+#[derive(Clone, Copy, Default)]
+struct Totals {
+    replaced_s: f64,
+    tracking_s: f64,
+    used_s: f64,
+    away_returns: u64,
+    away_returns_stopped: u64,
 }
 
 pub(super) fn settings(variant: &Variant) -> VariantSettings {
@@ -652,7 +847,7 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
         settings: variants.iter().map(settings).collect(),
         ..RunawayReport::default()
     };
-    let mut totals = BTreeMap::<String, (f64, f64, f64)>::new();
+    let mut totals = BTreeMap::<String, Totals>::new();
     for (night_index, path) in options.paths.iter().enumerate() {
         let mut raw = raw_night(path, options.runaway_label_far_m)?;
         let offset = result.labels.len();
@@ -682,8 +877,13 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
         result.skipped.order_late += raw.skipped.order_late;
         result.skipped.unjoined_segments += raw.skipped.unjoined_segments;
         result.skipped.unknown_transform_poses += raw.skipped.unknown_transform_poses;
+        result.away.extend(
+            raw.away
+                .iter()
+                .map(|(key, away)| away.row(night_index + 1, *key, None)),
+        );
         for (index, variant) in variants.iter().enumerate() {
-            let replaced = variant_night(
+            let night = variant_night(
                 path,
                 options,
                 variant,
@@ -692,10 +892,13 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
                 &mut labels,
                 &mut result.entries,
             )?;
+            result.away.extend(night.away);
             let totals = totals.entry(variant.name.clone()).or_default();
-            totals.0 += replaced;
-            totals.1 += raw.tracking_s;
-            totals.2 += seconds(raw.last.saturating_sub(raw.origin));
+            totals.replaced_s += night.replaced_s;
+            totals.tracking_s += raw.tracking_s;
+            totals.used_s += seconds(raw.last.saturating_sub(raw.origin));
+            totals.away_returns += raw.away_returns.len() as u64;
+            totals.away_returns_stopped += night.away_returns_stopped;
         }
         result.labels.extend(labels);
     }
@@ -711,18 +914,40 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
     }
     associate(&mut result.labels, &mut result.entries);
     for variant in &variants {
-        let (replaced, tracking, used) = totals.get(&variant.name).copied().unwrap_or_default();
+        let Totals {
+            replaced_s: replaced,
+            tracking_s: tracking,
+            used_s: used,
+            away_returns,
+            away_returns_stopped,
+        } = totals.get(&variant.name).copied().unwrap_or_default();
         let metrics: Vec<_> = result
             .labels
             .iter()
             .filter_map(|label| label.variants.get(&variant.name))
             .collect();
-        let false_entries: Vec<_> = result
-            .entries
-            .iter()
-            .filter(|entry| entry.variant == variant.name && entry.label_id.is_none())
-            .collect();
+        let entries = || {
+            result
+                .entries
+                .iter()
+                .filter(|entry| entry.variant == variant.name)
+        };
+        let false_entries: Vec<_> = entries().filter(|entry| entry.label_id.is_none()).collect();
         let count = false_entries.len() as u64;
+        let false_by = |rule: &str| {
+            false_entries
+                .iter()
+                .filter(|entry| entry.rule == rule)
+                .count() as u64
+        };
+        let away = |time: fn(&AwayTime) -> f64| {
+            result
+                .away
+                .iter()
+                .filter(|row| row.variant.as_ref() == Some(&variant.name))
+                .map(time)
+                .sum()
+        };
         result.summaries.push(Summary {
             variant: variant.name.clone(),
             far_labels: result
@@ -758,6 +983,18 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
             tracking_seconds: tracking,
             use_seconds: used,
             replaced_tracking_fraction: (tracking > 0.0).then(|| replaced / tracking),
+            over_2m_s: away(|row| row.over_2m_s),
+            over_2_5m_s: away(|row| row.over_2_5m_s),
+            tracked_over_2m_s: away(|row| row.tracked_over_2m_s),
+            tracked_over_2_5m_s: away(|row| row.tracked_over_2_5m_s),
+            away_returns,
+            away_returns_stopped,
+            hold_s: entries().map(|entry| entry.hold_s).sum(),
+            hold_max_s: entries().map(|entry| entry.hold_s).reduce(f64::max),
+            learning_discarded: entries().filter(|entry| entry.learning_discarded).count() as u64,
+            false_far: false_by("far"),
+            false_residual: false_by("residual"),
+            false_return: false_by("return"),
         });
     }
     Ok(result)
