@@ -370,6 +370,33 @@ fn a_stop_which_goes_on_after_a_loss_is_neither_a_detection_nor_unconfirmed() {
 }
 
 #[test]
+fn a_tracked_pose_held_outside_a_stop_is_still_an_unexplained_difference() {
+    let estimator = Estimator::default();
+    assert!(!estimator.runaway_active(1));
+    let mut tracker = ActualTracker::default();
+    for (i, phase) in [
+        Phase::Holding,
+        Phase::Tracking,
+        Phase::Blending,
+        Phase::Runaway,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = i as u64 * 100_000;
+        let mut moved = output(t, false);
+        moved.phase = phase;
+        moved.position = Vec3::new(0.001, 0.0, 0.0);
+        tracker.add(&value(t, 2), &moved, &estimator);
+    }
+    let tracking = &tracker.tracking;
+    assert_eq!(tracking.poses, 4);
+    assert_eq!(tracking.differences_other, 2);
+    assert_eq!(tracking.differences_blending, 1);
+    assert_eq!(tracking.differences_runaway, 1);
+}
+
+#[test]
 fn missing_follow_up_is_not_a_false_positive_observation() {
     let estimator = Estimator::default();
     for unusable in [false, true] {
