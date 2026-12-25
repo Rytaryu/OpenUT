@@ -106,10 +106,10 @@ jobs:
           $process = Start-Process -FilePath $app -ArgumentList '--version' -NoNewWindow -Wait -PassThru -RedirectStandardOutput (Join-Path $stage 'VERSION.txt')
           if ($process.ExitCode -ne 0) { throw 'The staged application version check failed.' }
           & .github/scripts/build-installer.ps1 -Version $env:INSTALLER_VERSION -VersionInfoVersion $env:INSTALLER_RESOURCE_VERSION -SourceDir $stage -OutputDir (Join-Path $env:RUNNER_TEMP 'openut-development-installer') -OutputBaseName $env:INSTALLER_BASENAME
-      - name: List the package
+      - name: List the package with its file sizes
         shell: bash
         run: |
-          find dist -type f | sort
+          find dist "$RUNNER_TEMP/openut-development-installer" -type f -printf '%s\t%p\n' | sort -k2
       - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:
