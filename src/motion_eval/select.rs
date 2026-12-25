@@ -35,7 +35,7 @@ impl Rejected {
     fn rejected(&self) -> bool {
         self != &Self::default()
     }
-    fn mark(&mut self, flags: u16) {
+    pub(super) fn mark(&mut self, flags: u16) {
         self.state += u64::from(flags & STATE != 0);
         self.gap += u64::from(flags & GAP != 0);
         self.unknown_transform += u64::from(flags & UNKNOWN != 0);
@@ -48,12 +48,12 @@ impl Rejected {
 }
 
 const STATE: u16 = 1;
-const GAP: u16 = 2;
+pub(super) const GAP: u16 = 2;
 const UNKNOWN: u16 = 4;
 const JUMP: u16 = 8;
 const SPEED: u16 = 16;
 const DISTANCE: u16 = 32;
-const COVERAGE: u16 = 64;
+pub(super) const COVERAGE: u16 = 64;
 const INVALID: u16 = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
