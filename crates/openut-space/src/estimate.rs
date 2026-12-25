@@ -13,7 +13,8 @@ mod swaps;
 
 use crate::{Quat, Vec3};
 pub use engine::{
-    Diagnostics, Estimator, LearningGuardStatistics, PairStatus, ScoreObservation, Statistics,
+    Diagnostics, Estimator, LearningGuardStatistics, PairStatus, ScoreObservation, Standby,
+    StandbyMethod, StandbyPose, Statistics,
 };
 pub use params::{ParameterError, Params};
 pub use parts::{PartEvent, PartEventKind, PartStatus};

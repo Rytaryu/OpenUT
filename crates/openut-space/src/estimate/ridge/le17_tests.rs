@@ -80,7 +80,7 @@ fn refs(at_us: u64) -> BTreeMap<ReferenceId, Reference> {
 
 // Build the independently specified feature order using quaternion inverses
 // and atan2, rather than the production matrix construction and index helper.
-fn direct_features(
+pub(super) fn direct_features(
     sample: &TrackerSample,
     refs: &BTreeMap<ReferenceId, Reference>,
     slots: &[ReferenceId],
@@ -176,7 +176,11 @@ fn direct_indices(mask: u8) -> Vec<usize> {
 
 // Independent weighted normal equations and Gauss-Jordan elimination. Neither
 // production sufficient statistics nor production Cholesky is used here.
-fn direct_fit(rows: &[(u64, Vec<f64>, Vec3)], until_us: u64, params: &Params) -> Vec<[f64; 3]> {
+pub(super) fn direct_fit(
+    rows: &[(u64, Vec<f64>, Vec3)],
+    until_us: u64,
+    params: &Params,
+) -> Vec<[f64; 3]> {
     let dimension = rows[0].1.len();
     let mut matrix = vec![vec![0.0; dimension + 3]; dimension];
     let mut weight = 0.0;
