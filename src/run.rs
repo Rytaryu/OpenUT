@@ -52,6 +52,8 @@ pub mod power_io;
 mod recording;
 #[cfg(any(windows, test))]
 mod send_safety;
+#[cfg(test)]
+mod setup_loss_tests;
 
 pub mod setup_cue;
 #[cfg(any(windows, test))]
@@ -92,6 +94,18 @@ fn record_estimate_part_logs(pipeline: &mut pipeline::Pipeline, mut record: impl
     for line in pipeline.take_estimate_prior_logs() {
         record(&line);
     }
+}
+
+/// Carries setup's hold on map advice to every timer that counts tracking losses.
+#[cfg(any(windows, test))]
+fn suppress_setup_sync(
+    pipeline: &mut pipeline::Pipeline,
+    display: &mut display::TrackingDisplay,
+    at_ms: u64,
+    on: bool,
+) {
+    pipeline.set_long_loss_excluded(at_ms, on);
+    display.set_sync_suppressed(at_ms, on);
 }
 
 #[cfg(any(windows, test))]
@@ -1934,7 +1948,9 @@ mod windows {
                 SetupOutput::ClearCalibration => {
                     calibration.keep_setup_invalidation(config, pipeline, log)
                 }
-                SetupOutput::SuppressSync(on) => display.set_sync_suppressed(now_ms, on),
+                SetupOutput::SuppressSync(on) => {
+                    super::suppress_setup_sync(pipeline, display, now_ms, on)
+                }
                 SetupOutput::Log(line) => log.write(format_args!("{line}")),
                 SetupOutput::Send(_) | SetupOutput::ChangeHost(_) => {}
             }
