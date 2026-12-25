@@ -197,6 +197,11 @@
     ui: { page: "about", size: [1120, 640], upd: upd("prep", { body: body2 }) },
     uj: { page: "about", size: [1120, 640], upd: upd("restart", { body: body2 }) },
     uk: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["fault", R.fail.place] } },
+    // #1219 (design 16.7). uo: the PC's clock is behind. up: this OpenUT is too old to check the installer, which is
+    // genuine; the release says so in the first line of its text (design 16.8 (5); the words there are REL-15's).
+    uo: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["wait", R.why.clock] } },
+    up: { page: "about", size: [1120, 640], upd: upd("ready", { body: `${V}以前をお使いの場合は、アプリの中では更新できません。インストーラーをダウンロードして、上書きインストールしてください\n\n` + body2 }),
+          notes: { upd: ["fault", R.fail.verify] } },
     // #1129 (copy.md 1, 7): the words of the installer form (#667) and of 問題の報告. ka: 作成 was pressed and the file is
     // being made. kb: it could not be made. kc: the installation could no longer be found while the installer was
     // downloaded: 更新して再起動 is gone, the download page is the filled button. kd: the folder for the installer could not
