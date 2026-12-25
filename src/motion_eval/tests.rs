@@ -1,6 +1,7 @@
 use super::*;
 mod arguments;
 mod learning_guard;
+mod learning_rules;
 mod more;
 mod pipeline;
 mod prior;

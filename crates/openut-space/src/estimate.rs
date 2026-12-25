@@ -4,6 +4,7 @@
 //! same sample. `step` combines both calls for offline, deterministic replay.
 
 mod engine;
+mod learning;
 mod model;
 mod params;
 mod parts;
@@ -15,6 +16,7 @@ use crate::{Quat, Vec3};
 pub use engine::{
     Diagnostics, Estimator, LearningGuardStatistics, PairStatus, ScoreObservation, Statistics,
 };
+pub use learning::{LearningRuleStatistics, WrongResume};
 pub use params::{ParameterError, Params};
 pub use parts::{PartEvent, PartEventKind, PartStatus};
 pub use prior::{

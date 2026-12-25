@@ -1,5 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use super::learning::{
+    LearningRuleStatistics, ModelCheck, ResumeWatch, TorsoDistance, WrongResume,
+};
 use super::model::{self, Observation, Pair};
 use super::parts::Parts;
 use super::ridge::{self, Candidate, Frame, Ridge};
@@ -13,6 +16,9 @@ use crate::{Quat, Vec3};
 #[cfg(test)]
 #[path = "learn_guard_tests.rs"]
 mod learn_guard_tests;
+#[cfg(test)]
+#[path = "learning_tests.rs"]
+mod learning_tests;
 #[cfg(test)]
 #[path = "runaway_tests.rs"]
 mod runaway_tests;
@@ -238,6 +244,10 @@ pub struct Estimator {
     guards: BTreeMap<u32, ReferenceGuard>,
     learning_guards: BTreeMap<u32, ReferenceGuard>,
     learning_guard_statistics: BTreeMap<u32, LearningGuardStatistics>,
+    torso_distance: TorsoDistance,
+    resume_watches: BTreeMap<u32, ResumeWatch>,
+    wrong_resumes: Vec<WrongResume>,
+    learning_rule_statistics: BTreeMap<u32, LearningRuleStatistics>,
     connected: BTreeSet<u32>,
     parts: Parts,
     part_events: Vec<PartEvent>,
@@ -267,6 +277,25 @@ impl Estimator {
             .get(&dev)
             .copied()
             .unwrap_or_default()
+    }
+    /// Cumulative, coordinate-free counters; model resets do not erase them.
+    pub fn learning_rule_statistics(&self, dev: u32) -> LearningRuleStatistics {
+        self.learning_rule_statistics
+            .get(&dev)
+            .copied()
+            .unwrap_or_default()
+    }
+    /// The sum of every tracker.
+    pub fn learning_rule_totals(&self) -> LearningRuleStatistics {
+        self.learning_rule_statistics
+            .values()
+            .copied()
+            .fold(LearningRuleStatistics::default(), |sum, one| sum.plus(one))
+    }
+    /// One entry for each time `resume_guard` left a tracker out, for the app
+    /// log. The motion record does not contain them.
+    pub fn take_wrong_resumes(&mut self) -> Vec<WrongResume> {
+        std::mem::take(&mut self.wrong_resumes)
     }
     pub fn parts_status(&self) -> PartStatus {
         self.parts.status()
@@ -337,6 +366,9 @@ impl Estimator {
     fn part_event(&mut self, event: PartEvent, previous_torso: Option<u32>) {
         let invalidate =
             event.kind != PartEventKind::Decided || event.status.torso != previous_torso;
+        if event.status.torso != previous_torso {
+            self.torso_distance = TorsoDistance::default();
+        }
         for (&dev, tracker) in &mut self.trackers {
             if let Some(ridge) = &mut tracker.ridge {
                 let discard_active = tracker.ridge_active.as_ref().is_some_and(|active| {
@@ -391,7 +423,8 @@ impl Estimator {
         let excluded = self
             .guards
             .get(&sample.dev)
-            .is_some_and(|g| sample.at_us < g.excluded_until);
+            .is_some_and(|g| sample.at_us < g.excluded_until)
+            || self.misplaced(sample.dev);
         if referenceable && !excluded && self.connected.len() == 3 {
             let refs = guarded(refs, &self.guards, sample.at_us);
             for &dev in &self.connected {
@@ -416,6 +449,163 @@ impl Estimator {
             self.part_event(event, torso);
         }
     }
+    /// `resume_guard` neither learns this tracker nor uses it as a reference.
+    fn misplaced(&self, dev: u32) -> bool {
+        self.resume_watches
+            .get(&dev)
+            .is_some_and(ResumeWatch::excludes)
+    }
+    fn drop_misplaced(&self, refs: &mut BTreeMap<ReferenceId, Reference>) {
+        refs.retain(|id, _| !matches!(id, ReferenceId::Tracker(dev) if self.misplaced(*dev)));
+    }
+    /// Notice a return to a wrong position, and when it is over.
+    fn watch_resume(
+        &mut self,
+        sample: &TrackerSample,
+        eligible: bool,
+        jumped: bool,
+        refs: &BTreeMap<ReferenceId, Reference>,
+    ) {
+        if self.params.resume_guard != 1.0 {
+            return;
+        }
+        let mut watch = self.resume_watches.remove(&sample.dev).unwrap_or_default();
+        let check = watch
+            .needs_check(sample.at_us, &self.params)
+            .then(|| self.check_model(sample, refs));
+        watch.recover(sample.at_us, jumped, check, &self.params);
+        let found = watch.observe(sample, eligible, refs, &self.params);
+        self.resume_watches.insert(sample.dev, watch);
+        if found {
+            let count = &mut self
+                .learning_rule_statistics
+                .entry(sample.dev)
+                .or_default()
+                .wrong_resumes;
+            *count = count.saturating_add(1);
+            self.wrong_resumes.push(WrongResume {
+                at_us: sample.at_us,
+                dev: sample.dev,
+            });
+        }
+    }
+    /// How far the models, which stopped learning at the loss, are from here.
+    fn check_model(
+        &mut self,
+        sample: &TrackerSample,
+        refs: &BTreeMap<ReferenceId, Reference>,
+    ) -> ModelCheck {
+        let ridge_refs = guarded(refs, &self.guards, sample.at_us);
+        let turn = self.gate == Gate::Turn;
+        let Some(t) = self.trackers.get_mut(&sample.dev) else {
+            return ModelCheck::NoModel;
+        };
+        if let Some(ridge) = &mut t.ridge
+            && let Some(frame) = ridge.frame(sample, &ridge_refs, &self.params)
+            && let Some(model) = ridge.best(&frame, turn, &self.params)
+            && let Some(prediction) = model.predict(&frame)
+        {
+            return ModelCheck::Error {
+                distance: (sample.position - prediction).norm(),
+                sigma: model.sigma,
+            };
+        }
+        if let Some((id, pair)) = best_pair(t, refs, &self.params) {
+            let prediction = model::predict(
+                pair.theta(),
+                &refs[&id],
+                sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
+            );
+            return ModelCheck::Error {
+                distance: (sample.position - prediction).norm(),
+                sigma: pair.sigma(),
+            };
+        }
+        if t.ridge
+            .as_ref()
+            .is_some_and(|ridge| ridge.any_usable(turn, &self.params))
+            || t.pairs.values().any(|pair| pair.ready(&self.params))
+        {
+            ModelCheck::Unknown
+        } else {
+            ModelCheck::NoModel
+        }
+    }
+    /// The torso, once all three parts are known.
+    fn known_torso(&self) -> Option<u32> {
+        let status = self.parts.status();
+        status
+            .torso
+            .filter(|_| status.left.is_some() && status.right.is_some())
+    }
+    fn learning_guarded(&self, dev: u32, at_us: u64) -> bool {
+        self.params.learn_guard == 1.0
+            && self
+                .learning_guards
+                .get(&dev)
+                .is_some_and(|guard| at_us < guard.excluded_until)
+    }
+    /// Notice that the HMD was taken off, at the poses of any tracker.
+    fn watch_torso_distance(
+        &mut self,
+        sample: &TrackerSample,
+        refs: &BTreeMap<ReferenceId, Reference>,
+    ) {
+        if self.params.torso_far != 1.0 {
+            return;
+        }
+        let Some(torso) = self.known_torso() else {
+            return;
+        };
+        let position = if torso == sample.dev {
+            (base_status(sample.status) == 2).then_some(sample.position)
+        } else {
+            refs.get(&ReferenceId::Tracker(torso)).map(|r| r.position)
+        };
+        // A torso at a wrong position says nothing about the HMD.
+        if let (Some(position), Some(hmd)) = (position, refs.get(&ReferenceId::Hmd))
+            && !self.learning_guarded(torso, sample.at_us)
+            && !self.misplaced(torso)
+        {
+            self.torso_distance
+                .observe(sample.at_us, position, hmd.position, &self.params);
+        }
+        if torso == sample.dev {
+            let far_us = self.torso_distance.take_far_us();
+            let total = &mut self
+                .learning_rule_statistics
+                .entry(torso)
+                .or_default()
+                .torso_far_us;
+            *total = total.saturating_add(far_us);
+        }
+    }
+    /// The height below which `dev` is not sent, before the margin.
+    fn floor_for(&self, dev: u32) -> Option<f64> {
+        let status = self.parts.status();
+        let (1.0, Some(torso), Some(left), Some(right)) = (
+            self.params.floor_self,
+            status.torso,
+            status.left,
+            status.right,
+        ) else {
+            return self.floor;
+        };
+        let lowest = |dev: u32| self.trackers.get(&dev)?.ridge.as_ref()?.lowest_height();
+        let learned = if dev != torso {
+            lowest(dev)
+        } else if lowest(left).is_some() || lowest(right).is_some() {
+            // Its own poses may only be of standing and sitting, and must not
+            // keep it from lying down where the feet already are.
+            [torso, left, right]
+                .into_iter()
+                .filter_map(lowest)
+                .reduce(f64::min)
+        } else {
+            None
+        };
+        learned.or(self.floor)
+    }
     pub fn set_runaway(&mut self, enabled: bool) {
         self.runaway = enabled;
     }
@@ -429,6 +619,7 @@ impl Estimator {
             self.part_events.clear();
             self.prior_events.clear();
             self.guards.clear();
+            self.torso_distance = TorsoDistance::default();
             for tracker in self.trackers.values_mut() {
                 tracker.ridge = None;
                 tracker.ridge_active = None;
@@ -485,6 +676,11 @@ impl Estimator {
         self.learning_guards.clear();
         if matches!(reason, Reason::Calibration | Reason::SpaceChange) {
             self.floor = None;
+            self.resume_watches.clear();
+        } else {
+            for watch in self.resume_watches.values_mut() {
+                watch.interrupt();
+            }
         }
         self.trackers
             .iter_mut()
@@ -495,12 +691,23 @@ impl Estimator {
     pub fn reset_tracker(&mut self, dev: u32, reason: Reason, at_us: u64) -> Vec<Event> {
         self.guards.remove(&dev);
         self.learning_guards.remove(&dev);
+        if reason == Reason::Reconnect {
+            self.interrupt_resume(dev);
+        } else {
+            self.resume_watches.remove(&dev);
+        }
         let mut events = Vec::new();
         if let Some(t) = self.trackers.get_mut(&dev) {
             events.push(reset(t, dev, reason, at_us));
         }
         events.extend(self.forget_reference(ReferenceId::Tracker(dev), at_us));
         events
+    }
+    /// The place before a reconnect is still the one to compare with.
+    fn interrupt_resume(&mut self, dev: u32) {
+        if let Some(watch) = self.resume_watches.get_mut(&dev) {
+            watch.interrupt();
+        }
     }
     /// A disconnect clears this tracker while other ridge models retain its
     /// fixed slot and learned subsets until it actually reconnects.
@@ -509,6 +716,7 @@ impl Estimator {
         self.reset_parts(at_us);
         self.guards.remove(&dev);
         self.learning_guards.remove(&dev);
+        self.interrupt_resume(dev);
         let mut events = Vec::new();
         if let Some(tracker) = self.trackers.get_mut(&dev) {
             events.push(reset(tracker, dev, Reason::Reconnect, at_us));
@@ -604,7 +812,7 @@ impl Estimator {
         if self.connected.insert(sample.dev) && self.parts.status().torso_votes > 0 {
             self.reset_parts(sample.at_us);
         }
-        let (refs, invalid_references) =
+        let (mut refs, invalid_references) =
             available(references, sample.at_us, sample.dev, &self.params);
         self.statistics.invalid_references = self
             .statistics
@@ -618,6 +826,12 @@ impl Estimator {
                 self.observe_floor(r.position.y);
             }
         }
+        self.drop_misplaced(&mut refs);
+        if self.torso_distance.excludes(sample.at_us)
+            && let Some(torso) = self.known_torso()
+        {
+            refs.remove(&ReferenceId::Tracker(torso));
+        }
         let state3_reset = base_status(sample.status) == 3
             && finite(sample.position)
             && finite(sample.velocity)
@@ -627,6 +841,7 @@ impl Estimator {
             });
         let dependent_events = if state3_reset {
             self.learning_guards.remove(&sample.dev);
+            self.resume_watches.remove(&sample.dev);
             self.forget_reference(ReferenceId::Tracker(sample.dev), sample.at_us)
         } else {
             Vec::new()
@@ -638,6 +853,7 @@ impl Estimator {
                 .learning_guards
                 .get(&sample.dev)
                 .is_some_and(|guard| sample.at_us < guard.excluded_until);
+        let floor = self.floor_for(sample.dev);
         let turn_deg = match (self.method, self.parts.status().torso) {
             (Method::Ridge, Some(torso)) if torso == sample.dev => self.params.turn_torso_deg,
             (Method::Ridge, Some(_)) => self.params.turn_foot_deg,
@@ -1055,7 +1271,7 @@ impl Estimator {
                     (position, clamped) = bounded(
                         position,
                         Some(reference.position),
-                        self.floor,
+                        floor,
                         previous,
                         dt,
                         &self.params,
@@ -1083,7 +1299,7 @@ impl Estimator {
                     (position, clamped) = bounded(
                         position,
                         Some(reference.position),
-                        self.floor,
+                        floor,
                         previous,
                         dt,
                         &self.params,
@@ -1108,7 +1324,7 @@ impl Estimator {
                 (position, clamped) = bounded(
                     position,
                     refs.get(&ReferenceId::Hmd).map(|hmd| hmd.position),
-                    self.floor,
+                    floor,
                     previous,
                     dt,
                     &self.params,
@@ -1221,7 +1437,7 @@ impl Estimator {
         references: &[Reference],
         teach: bool,
     ) -> Vec<Event> {
-        let (refs, _) = available(references, sample.at_us, sample.dev, &self.params);
+        let (mut refs, _) = available(references, sample.at_us, sample.dev, &self.params);
         let Some(pending) = self
             .trackers
             .get_mut(&sample.dev)
@@ -1230,12 +1446,14 @@ impl Estimator {
             return Vec::new();
         };
         let learning_guard = self.params.learn_guard == 1.0;
+        let mut jumped = false;
         if pending.sample == sample && pending.referenceable {
             // Keep the legacy reference guard independent: passive learning
             // detection in joint mode must not affect a later ridge switch.
             let guard = self.learning_guards.entry(sample.dev).or_default();
             let was_excluded = sample.at_us < guard.excluded_until;
             let (jump, far) = guard.observe(&sample, refs.get(&ReferenceId::Hmd), &self.params);
+            jumped = jump;
             if jump || far {
                 let started = learning_guard && !was_excluded;
                 self.statistics.learning_guard.detect(jump, far, started);
@@ -1261,9 +1479,20 @@ impl Estimator {
                     self.statistics.guarded_references.saturating_add(1);
             }
         }
+        self.drop_misplaced(&mut refs);
         if pending.sample == sample {
+            self.watch_resume(&sample, pending.eligible, jumped, &refs);
             self.learn_parts(sample, &refs, pending.referenceable);
+            self.watch_torso_distance(&sample, &refs);
         }
+        let torso = self.known_torso();
+        let guarded_sample = self.learning_guarded(sample.dev, sample.at_us);
+        let left_out = guarded_sample
+            || self.torso_distance.excludes(sample.at_us)
+            || self
+                .resume_watches
+                .get(&sample.dev)
+                .is_some_and(|watch| watch.excludes() || watch.settling());
         let Some(t) = self.trackers.get_mut(&sample.dev) else {
             return Vec::new();
         };
@@ -1273,19 +1502,22 @@ impl Estimator {
             }
             if let Some(ridge) = &mut t.ridge {
                 ridge.interrupt();
+                if self.params.loss_solve == 1.0
+                    && pending.sample == sample
+                    && base_status(sample.status) == 4
+                    && let Some(mask) = t.ridge_available_mask
+                {
+                    let turn = self.gate == Gate::Turn;
+                    ridge.solve_for_loss(mask, turn, sample.at_us, &self.params);
+                }
             }
             return Vec::new();
         }
         let bucket = (seconds(sample.at_us) * self.params.sample_hz).floor() as u64;
-        if learning_guard
-            && self
-                .learning_guards
-                .get(&sample.dev)
-                .is_some_and(|guard| sample.at_us < guard.excluded_until)
-        {
+        if left_out {
             // Consume the first otherwise-eligible pose in this bucket even
             // when excluded: a later pose in the same bucket is not a sample.
-            if t.sample_bucket != Some(bucket) && !refs.is_empty() {
+            if guarded_sample && t.sample_bucket != Some(bucket) && !refs.is_empty() {
                 self.statistics.learning_guard.samples =
                     self.statistics.learning_guard.samples.saturating_add(1);
                 let statistics = self
@@ -1313,11 +1545,12 @@ impl Estimator {
             }
         }
         let mut events = Vec::new();
+        let rules = self.learning_rule_statistics.entry(sample.dev).or_default();
         let mut normalized = sample;
         normalized.rotation = sample.rotation.normalized().unwrap_or(Quat::IDENTITY);
         for (&id, reference) in &refs {
             let pair = t.pairs.entry(id).or_insert_with(Pair::new);
-            if pair.observe(
+            let observation = pair.observe(
                 &normalized,
                 reference,
                 if pending.snapshot {
@@ -1326,8 +1559,11 @@ impl Estimator {
                     None
                 },
                 &self.params,
-            ) == Observation::Reset
-            {
+            );
+            rules.long_outliers = rules
+                .long_outliers
+                .saturating_add(u64::from(observation.reached_long_run()));
+            if observation == Observation::Reset {
                 events.push(event(
                     sample.dev,
                     sample.at_us,
@@ -1349,13 +1585,24 @@ impl Estimator {
                 .saturating_add(ridge.ignored_references().saturating_sub(before));
             t.ridge_available_mask = frame.as_ref().map(|frame| frame.mask);
             if let Some(frame) = frame {
-                if ridge.observe(
+                let observation = ridge.observe(
                     &frame,
                     &normalized,
                     pending.previous.filter(|_| pending.snapshot),
                     &self.params,
-                ) == Observation::Reset
+                );
+                rules.long_outliers = rules
+                    .long_outliers
+                    .saturating_add(u64::from(observation.reached_long_run()));
+                if self.params.torso_far == 1.0
+                    && torso == Some(sample.dev)
+                    && observation.learned()
+                    && let Some(hmd) = refs.get(&ReferenceId::Hmd)
                 {
+                    self.torso_distance
+                        .learn((sample.position - hmd.position).norm());
+                }
+                if observation == Observation::Reset {
                     t.ridge_active = None;
                     // Until ridge is selected, even event output must match
                     // the unchanged joint estimator (LE-10(2)/(3)).
@@ -1374,15 +1621,18 @@ impl Estimator {
             } else {
                 ridge.interrupt();
             }
-            if let Some((accepted, rmse_m)) = ridge.take_prior_result()
+            if let Some((accepted, error_m)) = ridge.take_prior_result()
                 && let Some(part) = ridge.prior_status().part
             {
+                if self.params.prior_early == 1.0 && !accepted {
+                    rules.removed_priors = rules.removed_priors.saturating_add(1);
+                }
                 self.prior_events.push(PriorEvent {
                     at_us: sample.at_us,
                     dev: sample.dev,
                     part,
                     accepted,
-                    rmse_m,
+                    error_m,
                 });
             }
         }
