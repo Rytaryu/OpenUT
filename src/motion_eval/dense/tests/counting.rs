@@ -70,6 +70,18 @@ fn shares_ends_and_blocks_match_hand_counted_errors() {
     }
 }
 
+#[test]
+fn an_end_is_worse_from_ten_centimetres_on() {
+    use super::super::report::ends_worse;
+    for hold in [0.0, 0.2, 1.7] {
+        assert!(ends_worse(hold + 0.10, hold));
+        assert!(ends_worse(hold + 0.5, hold));
+        assert!(!ends_worse(hold + 0.0999, hold));
+        assert!(!ends_worse(hold, hold));
+        assert!(!ends_worse(0.0, hold + 0.10));
+    }
+}
+
 /// Two nights with every kind of table row that a short recording can have.
 fn nights() -> [Recording; 2] {
     let body = |t: f64, frame: &mut Frame| {

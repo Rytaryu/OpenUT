@@ -13,6 +13,7 @@ use super::super::comparison::{
 };
 use super::super::long::report::{Percent, percent};
 use super::super::long::{BodyPart, HiddenSet, Posture};
+use super::super::replay::exceeds;
 use super::super::report::{Distribution, ReadCounts};
 use super::super::select::Rejected;
 use super::masked::{Measured, Shares};
@@ -298,6 +299,11 @@ pub(super) fn night(
     Ok(Night { items, plan })
 }
 
+/// Whether an interval's end is at least 10 cm worse than the fixed position.
+pub(super) fn ends_worse(end_m: f64, hold_m: f64) -> bool {
+    !exceeds(hold_m + 0.10, end_m)
+}
+
 fn group(
     scope: &Scope,
     items: &[&Item],
@@ -312,7 +318,7 @@ fn group(
         let (end, time) = output.result(item);
         shares.add(time);
         ends.push(end);
-        worse += u64::from(end >= Output::Hold.result(item).0 + 0.10);
+        worse += u64::from(ends_worse(end, Output::Hold.result(item).0));
     }
     let blocks: BTreeSet<_> = items.iter().map(|item| (item.night, item.block)).collect();
     let end = Distribution::from_values(ends);
