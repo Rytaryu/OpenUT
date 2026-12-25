@@ -369,6 +369,13 @@ impl Context {
         self.references.values().copied().collect()
     }
 
+    /// The pose that the replay last gave for a tracker.
+    pub(super) fn given(&self, key: Key) -> Option<Reference> {
+        self.references
+            .get(&ReferenceId::Tracker(key.id()))
+            .copied()
+    }
+
     fn fork(&self, together: bool) -> Self {
         self.fork_hiding(|_| together)
     }

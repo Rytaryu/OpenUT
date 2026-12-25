@@ -22,6 +22,7 @@ use std::time::Duration;
 use crate::{AxisGroup, AxisMap, Calibration, Handedness, SignedAxis};
 
 use collect::SamplePair;
+pub(crate) use tilt::proper_rotation;
 
 pub use axis_search::{FigureEightFitStep, PendingFigureEightFit, choose_axis};
 pub use collect::{Collector, ControllerObservation, FigureEightCollector, TimedSample};
