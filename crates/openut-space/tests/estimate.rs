@@ -510,15 +510,25 @@ fn estimates_obey_floor_and_speed_bounds_and_report_setting() {
     assert!(norm(o.position, next.position) <= 0.04 + 1e-12);
 }
 
-fn frozen_training() -> (Estimator, TrackerSample, Reference) {
-    let e = train(false);
+/// The values which restore the runaway stop as it was before LE-28.
+fn before_le28() -> Params {
+    Params {
+        runaway_rule: 3.0,
+        runaway_return: 0.0,
+        runaway_back_s: 0.0,
+        runaway_resid_move_m: 0.0,
+        ..Params::default()
+    }
+}
+fn frozen_training(params: Params) -> (Estimator, TrackerSample, Reference) {
+    let e = train_with_params(false, params);
     let (s, r) = body(300.0, false);
     (e, s, r)
 }
 #[test]
 fn runaway_detection_is_optional_and_short_kicks_are_not_runaways() {
     for enabled in [false, true] {
-        let (mut e, base, reference) = frozen_training();
+        let (mut e, base, reference) = frozen_training(before_le28());
         e.set_runaway(enabled);
         let mut detected = None;
         for i in 0..151 {
@@ -544,7 +554,7 @@ fn runaway_detection_is_optional_and_short_kicks_are_not_runaways() {
             assert!(detected.is_none());
         }
     }
-    let (mut e, base, reference) = frozen_training();
+    let (mut e, base, reference) = frozen_training(before_le28());
     e.set_runaway(true);
     for i in 0..201 {
         let mut s = base;
@@ -557,7 +567,7 @@ fn runaway_detection_is_optional_and_short_kicks_are_not_runaways() {
         let o = e.step(s, &[r]);
         assert!(!o.events.iter().any(|e| e.kind == EventKind::Runaway));
     }
-    let (mut e, base, reference) = frozen_training();
+    let (mut e, base, reference) = frozen_training(before_le28());
     e.set_runaway(true);
     for i in 0..201 {
         let mut s = base;
@@ -571,8 +581,8 @@ fn runaway_detection_is_optional_and_short_kicks_are_not_runaways() {
     }
 }
 
-fn runaway_started() -> (Estimator, TrackerSample, Reference) {
-    let (mut e, base, reference) = frozen_training();
+fn runaway_started(params: Params) -> (Estimator, TrackerSample, Reference) {
+    let (mut e, base, reference) = frozen_training(params);
     e.set_runaway(true);
     for i in 0..151 {
         let mut s = base;
@@ -589,13 +599,13 @@ fn runaway_started() -> (Estimator, TrackerSample, Reference) {
 }
 #[test]
 fn runaway_endings_cover_loss_recovery_and_timeout_reset() {
-    let (mut e, mut s, mut r) = runaway_started();
+    let (mut e, mut s, mut r) = runaway_started(before_le28());
     s.at_us += 10_000;
     r.at_us = s.at_us;
     s.status = 4;
     let o = e.step(s, &[r]);
     assert_eq!(o.phase, Phase::Estimating);
-    let (mut e, mut s, mut r) = runaway_started();
+    let (mut e, mut s, mut r) = runaway_started(before_le28());
     let base = body(300.0, false).0.position;
     let mut recovered = false;
     for _ in 0..201 {
@@ -606,7 +616,7 @@ fn runaway_endings_cover_loss_recovery_and_timeout_reset() {
         recovered |= o.events.iter().any(|e| e.kind == EventKind::Recover);
     }
     assert!(recovered);
-    let (mut e, mut s, mut r) = runaway_started();
+    let (mut e, mut s, mut r) = runaway_started(before_le28());
     let mut reset = false;
     for _ in 0..1001 {
         s.at_us += 10_000;
@@ -731,7 +741,7 @@ fn very_large_finite_inputs_never_create_nonfinite_estimates() {
 
 #[test]
 fn runaway_uses_ready_model_even_when_hold_has_the_lower_historical_score() {
-    let mut e = Estimator::default();
+    let mut e = Estimator::new(before_le28()).unwrap();
     e.set_calibrated(true, 0);
     e.set_runaway(true);
     for i in 0..1000 {
@@ -763,7 +773,7 @@ fn runaway_uses_ready_model_even_when_hold_has_the_lower_historical_score() {
 
 #[test]
 fn runaway_to_loss_emits_start_without_restarting_the_frozen_offset() {
-    let (mut actual, mut s, mut r) = runaway_started();
+    let (mut actual, mut s, mut r) = runaway_started(Params::default());
     for _ in 0..50 {
         s.at_us += 10_000;
         r.at_us = s.at_us;
@@ -831,7 +841,7 @@ fn invalid_reference_counter_counts_latest_input_once_not_learning_again() {
 #[test]
 fn nontracking_statuses_restart_the_continuous_runaway_detection_interval() {
     for status in [1, 0, -1] {
-        let (mut e, base, reference) = frozen_training();
+        let (mut e, base, reference) = frozen_training(before_le28());
         e.set_runaway(true);
         for i in 0..100 {
             let mut s = base;
@@ -885,7 +895,7 @@ fn nontracking_statuses_restart_the_continuous_runaway_detection_interval() {
 #[test]
 fn nontracking_statuses_restart_the_runaway_recovery_interval() {
     for status in [1, 0, -1] {
-        let (mut e, mut s, mut r) = runaway_started();
+        let (mut e, mut s, mut r) = runaway_started(Params::default());
         s.position = body(300.0, false).0.position;
         for _ in 0..71 {
             s.at_us += 10_000;

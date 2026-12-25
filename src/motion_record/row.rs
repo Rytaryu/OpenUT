@@ -203,6 +203,9 @@ fn valid(row: &Row) -> bool {
                         "timeout",
                         "runaway",
                         "guarded",
+                        "return",
+                        "continued",
+                        "near",
                     ]
                     .contains(&reason)
                 })
@@ -319,6 +322,13 @@ mod variant_tests {
             (EventKind::Recover, Some(Reason::Timeout), Some("timeout")),
             (EventKind::Start, Some(Reason::Runaway), Some("runaway")),
             (EventKind::Start, Some(Reason::Guarded), Some("guarded")),
+            (EventKind::Runaway, Some(Reason::Return), Some("return")),
+            (
+                EventKind::Runaway,
+                Some(Reason::Continued),
+                Some("continued"),
+            ),
+            (EventKind::Recover, Some(Reason::Near), Some("near")),
         ] {
             let row = Row::Est(
                 openut_space::estimate::Event {

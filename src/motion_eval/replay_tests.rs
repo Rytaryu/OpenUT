@@ -340,6 +340,36 @@ fn real_state4_confirms_detection_even_if_its_quaternion_is_missing() {
 }
 
 #[test]
+fn a_stop_which_goes_on_after_a_loss_is_neither_a_detection_nor_unconfirmed() {
+    use openut_space::estimate::Reason;
+    let estimator = Estimator::default();
+    for (reason, counted) in [
+        (Reason::Far, 1),
+        (Reason::Return, 1),
+        (Reason::Continued, 0),
+    ] {
+        let mut tracker = ActualTracker::default();
+        let mut entry = output(0, true);
+        entry.events[0].reason = Some(reason);
+        tracker.add(&value(0, 2), &entry, &estimator);
+        for i in 1..=110 {
+            tracker.add(
+                &value(i * 100_000, 2),
+                &output(i * 100_000, false),
+                &estimator,
+            );
+        }
+        assert_eq!(tracker.runaway.detections, counted, "{reason:?}");
+        assert_eq!(tracker.runaway.unconfirmed_within_10s, counted);
+        // The next fast loss is not credited to the continued stop either.
+        tracker.add(&value(11_100_000, 2), &entry, &estimator);
+        tracker.unusable(11_200_000, 4);
+        assert_eq!(tracker.runaway.fast_losses, 1);
+        assert_eq!(tracker.runaway.fast_losses_detected, counted);
+    }
+}
+
+#[test]
 fn missing_follow_up_is_not_a_false_positive_observation() {
     let estimator = Estimator::default();
     for unusable in [false, true] {

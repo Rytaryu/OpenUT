@@ -152,6 +152,9 @@ fn fold_events(hash: &mut u64, events: &[Event]) {
                 Some(Reason::Timeout) => 14,
                 Some(Reason::Runaway) => 15,
                 Some(Reason::Guarded) => 16,
+                Some(Reason::Return) => 17,
+                Some(Reason::Continued) => 18,
+                Some(Reason::Near) => 19,
             },
         );
     }
