@@ -1,6 +1,7 @@
 // Usage: node docs/design/ui/mock/notify-fit.js   (prints the tables in notify.md 7). Needs Playwright.
 // Measures, in the font of the mockups, how many lines the VR notice overlay needs for the longest labels
-// (wrap.js, m1.md 5.4): the battery, "calibrate again" (notify.md 2.6; #991), and both in one panel (2.7).
+// (wrap.js, m1.md 5.4): the battery, a tracker that went off after a long loss (notify.md 2.9; #1232), and the past
+// designs "calibrate again" (2.6; #991) and both in one panel (2.7), dropped by D-335.
 // The calibration page on the SteamVR dashboard is checked by its own PR (calib.md).
 const { chromium } = require("playwright");
 const path = require("path");
@@ -16,8 +17,8 @@ const path = require("path");
     const X = window.OpenUTText;
     const vr = [];
 
-    // VR notice overlay (notify.md 2.1): the notices that go into VR (1.1), the low battery (D-62) and "calibrate
-    // again" (2.6). Its words have no label, so every set gives the same lines for it.
+    // VR notice overlay (notify.md 2.1): the notices that go into VR (1.1), the low battery (D-62) and a tracker that
+    // went off after a long loss (D-388). "Calibrate again" (2.6) has no label, so every set gives the same lines for it.
     // Set 1: tails of 4, 5 and 13 characters. Set 2: tails of 32 characters (the two made-up serials of
     // window.html?s=j, and 32 times "W").
     const [SA, SB] = window.OpenUTLong32, SW = "W".repeat(32);
@@ -35,6 +36,7 @@ const path = require("path");
     };
     const kinds = [
       ["バッテリー", (T, o) => [X.battery(T, o.pct, o.more)]],
+      ["長い喪失のあとに切れた直後", (T, o) => [X.standby(T, o.more)]],
       ["キャリブレーションのやり直し", () => [X.recalib]],
       ["2つが重なったとき（キャリブレーション ＋ バッテリー）", (T, o) => [X.recalib, X.battery(T, o.pct, o.more)]],
     ];
