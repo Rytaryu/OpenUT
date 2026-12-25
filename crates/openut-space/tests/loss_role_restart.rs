@@ -540,3 +540,89 @@ fn a_change_of_host_without_a_state_three_changes_nothing() {
     assert_same(&marked.0, &unmarked.0, "no state 3");
     assert_eq!(marked.1, unmarked.1);
 }
+
+/// The runaway stop is off by default, so these switch it on for the session.
+fn runaway_session() -> Session {
+    let mut session = Session::trained(Params::default(), Gate::Turn);
+    session.estimator.set_runaway(true);
+    session
+}
+
+fn hmd_distance(session: &Session, output: &Output) -> f64 {
+    let hmd = session.body(output.0).references[0];
+    assert_eq!(hmd.id, ReferenceId::Hmd);
+    (output.1.position - hmd.position).norm()
+}
+
+#[test]
+fn a_restart_ends_a_runaway_stop_and_judges_its_return_with_the_kept_models() {
+    for (offset, far) in [(5.0, true), (0.0, false)] {
+        let mut session = runaway_session();
+        let from = CHANGE + 2 * S;
+        session.run(CHANGE, from, 2, still);
+        session.offset = Vec3::new(5.0, 0.0, 0.0);
+        let stopped = session.run(from, from + S, 2, still);
+        assert!(session.estimator.runaway_active(HOST));
+        let last = stopped.last().unwrap().1.position;
+
+        // The host change and its state 3 arrive during the stop.
+        let changed = from + S;
+        session.estimator.host_changed(HOST, changed);
+        session.pause(changed, changed + 6 * S);
+        let mut held = session.run(changed + 6 * S, changed + 7 * S, 3, unmapped);
+        held.extend(session.run(changed + 7 * S, changed + 8 * S, 4, turning(changed)));
+        assert!(!session.estimator.runaway_active(HOST));
+        assert!(usable(&session.estimator));
+        for (at_us, output) in &held {
+            assert_eq!(output.position, last, "{at_us}");
+            assert_eq!(output.phase, Phase::Holding, "{at_us}");
+        }
+
+        session.offset = Vec3::new(offset, 0.0, 0.0);
+        let back = changed + 8 * S;
+        let returned = session.run(back, back + 2 * S, 2, still);
+        let entries: Vec<_> = events(&returned)
+            .into_iter()
+            .filter(|event| event.kind == EventKind::Runaway)
+            .collect();
+        assert_eq!(session.estimator.runaway_active(HOST), far);
+        if far {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].at_us, back);
+            assert_eq!(entries[0].reason, Some(Reason::Return));
+            assert!(entries[0].reference.is_some());
+            for output in &returned {
+                assert!(hmd_distance(&session, output) <= 2.5, "{}", output.0);
+            }
+        } else {
+            assert!(entries.is_empty(), "{entries:?}");
+            assert_eq!(returned.last().unwrap().1.phase, Phase::Tracking);
+        }
+    }
+}
+
+#[test]
+fn a_runaway_soon_after_the_restart_is_replaced_by_the_kept_models() {
+    let trained = runaway_session();
+    for mark in [true, false] {
+        let mut session = trained.clone();
+        let [_, tracked] = restarted(&mut session, mark);
+        assert_eq!(tracked.last().unwrap().1.phase, Phase::Tracking);
+        session.offset = Vec3::new(5.0, 0.0, 0.0);
+        let from = CHANGE + 9 * S;
+        let outputs = session.run(from, from + 3 * S, 2, still);
+        assert!(session.estimator.runaway_active(HOST), "{mark}");
+        let entry = events(&outputs)
+            .into_iter()
+            .find(|event| event.kind == EventKind::Runaway)
+            .unwrap();
+        assert_eq!((entry.at_us, entry.reason), (from, Some(Reason::Far)));
+        // Without the mark, nothing learned is left to estimate with.
+        assert_eq!(entry.reference.is_some(), mark);
+        let expected = if mark { Phase::Runaway } else { Phase::Holding };
+        assert_eq!(outputs.last().unwrap().1.phase, expected, "{mark}");
+        for output in &outputs {
+            assert!(hmd_distance(&session, output) <= 2.5, "{}", output.0);
+        }
+    }
+}
