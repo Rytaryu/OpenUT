@@ -281,5 +281,19 @@
       `stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>`, "ic");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, minimize, maximize, back, unpair, busy, led, arc, batteryLow, eight, check, info, download };
+  // Language (languages.md 1.3; #1179): a globe in a box of 16: a circle, its equator, and one meridian ellipse. It marks the
+  // control that changes the language of the screen, for someone who cannot read the current one.
+  function globe(color) {
+    const c = color || "currentColor";
+    return svg(16, 16, `<g fill="none" stroke="${c}" stroke-width="1.3"><circle cx="8" cy="8" r="6.35"/>` +
+      `<ellipse cx="8" cy="8" rx="2.8" ry="6.35"/><path d="M1.65 8H14.35"/></g>`, "globe");
+  }
+
+  // The mark of a control that opens a list (languages.md 1.3): two lines, in a box of 12.
+  function chevron(color) {
+    return svg(12, 12, `<path d="M2.5 4.25L6 7.75L9.5 4.25" fill="none" stroke="${color || "currentColor"}" stroke-width="1.6" ` +
+      `stroke-linecap="round" stroke-linejoin="round"/>`, "chev");
+  }
+
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, minimize, maximize, back, unpair, busy, led, arc, batteryLow, eight, check, info, download, globe, chevron };
 })();

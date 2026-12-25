@@ -8,9 +8,10 @@
 <script src="glyph.js"></script>
 <script src="icons.js"></script>
 <script src="text.js"></script>
+<script src="l10n.js"></script>
 <script src="frame.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, ea .. ee (#1034), va .. ve, ra .. rf, ua .. un, ba .. bf (#1112). The settings page replaces the content of the
+  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, ea .. ee (#1034), la .. le (#1179; &lang=en, zh-Hans or ko for another language: l10n.js), va .. ve, ra .. rf, ua .. un, ba .. bf (#1112). The settings page replaces the content of the
      main window (the same window, the same strip at the top); the back button at the left of the title, or Esc, goes
      back to the main view (#521: no × here, so it is not taken for the × of the strip, which ends OpenUT). */
   body { padding: 24px; }
@@ -61,6 +62,25 @@
   .seg span:first-child { border-radius: 6px 0 0 6px; }
   .seg span:last-child { border-radius: 0 6px 6px 0; }
 
+  /* #1179 (languages.md 1): the language row. The closed control: 34 high like the buttons, an idle outline, 12, the
+     globe 16, 8, the choice (14 Regular), 8 or more, the chevron 12, 12. Its width is fixed by the widest choice, so it
+     does not change with the choice. The open list: under the control, 4 apart, the same width, panel_2 with a line edge
+     and the shadow of the other popups, 4 inside, rows of 32; the words start under the words of the control. */
+  .pick { position: relative; }
+  .pickbox { width: var(--pick, 280px); height: 34px; padding: 0 12px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--idle); display: flex;
+         align-items: center; gap: 8px; color: var(--ink); }
+  .pickbox.open, .pickbox.hover { background: var(--panel-2); }
+  .pickbox .globe { color: var(--ink-2); flex: none; }
+  .pickbox .chev { color: var(--ink-2); margin-left: auto; flex: none; }
+  .list { position: absolute; right: 0; top: 38px; z-index: 4; width: var(--pick, 280px); padding: 4px; border-radius: 6px; background: var(--panel-2);
+          box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgba(0, 0, 0, 0.4); }
+  .list div { height: 32px; padding: 0 8px; border-radius: 4px; display: flex; align-items: center; gap: 8px; }
+  .list div.hl { background: var(--line); }
+  .list .ck { width: 16px; height: 16px; flex: none; }
+  /* The names of the languages are pictures (icons/lang-*.png: white on transparent). The app tints them with ink; here a
+     filter brings the white down to ink. */
+  .nm { display: block; filter: brightness(0.935); }
+
   .btn { display: inline-flex; align-items: center; height: 34px; padding: 0 16px; border-radius: 6px;
          box-shadow: inset 0 0 0 1px var(--idle); color: var(--ink); font-size: 14px; font-weight: 700; white-space: nowrap; }
   .btn.fill { box-shadow: none; background: var(--ink); color: var(--on-ink); }
@@ -90,7 +110,9 @@
   /* #703 (copy.md; #702, D-275 (2)): the SteamVR rows put the state and the button in two columns of fixed width, the
      same in both rows: state 176 (left aligned; fits SteamVRが見つかりません), 16, button 112 (label centred). With no
      button (SteamVRが見つかりません, なし) the button column stays empty. */
-  .vrc { display: grid; grid-template-columns: 176px 112px; column-gap: 16px; align-items: center; }
+  /* #1179 (languages.md 3.3): both columns are at least these widths, and as wide as the widest state and the widest
+     label of the language (settings.html sets --vs and --vb); Japanese stays 176 and 112. */
+  .vrc { display: grid; grid-template-columns: var(--vs, 176px) var(--vb, 112px); column-gap: 16px; align-items: center; }
   .vrc .val { white-space: nowrap; }
   .vrc .btn { justify-content: center; padding: 0; }
   /* #1112 (release.md 3.5; design 15.5): ベータ版を受け取る, the child of 新しいバージョンを確認する. Its name, its second
@@ -157,6 +179,17 @@
     ed: { page: "general", size: [1000, 600], v: { autostart: false, vr: true, desktop: true, estimate: true, freq: 0 },
           notes: { estimate: ["fault", T.saveFailed], freq: ["wait", T.freqPending] } },
     ee: { page: "general", size: [1120, 640], logwatch: true, v: { autostart: false, vr: true, desktop: true, estimate: true, freq: 1 } },
+
+    // #1179 (languages.md 1): the language row, first on the page. la: as it comes (自動). lb: the list is open, the pointer
+    // on English. lc: 日本語 was chosen (the name is a picture), with the keyboard focus. ld: the smallest window; the font
+    // of the chosen language could not be loaded, so the choice is back to the one before, and the other lines that can
+    // be there at once. le: the list is open in the smallest window.
+    la: { page: "general", size: [1120, 640], v: { language: "auto", autostart: false, vr: true, desktop: true, estimate: true, freq: 1 } },
+    lb: { page: "general", size: [1120, 640], v: { language: "auto", autostart: false, vr: true, desktop: true, estimate: true, freq: 1 }, open: "en" },
+    lc: { page: "general", size: [1120, 640], v: { language: window.OpenUTLang || "ja", autostart: false, vr: true, desktop: true, estimate: true, freq: 1 }, focus: "language" },
+    ld: { page: "general", size: [1000, 600], v: { language: "auto", autostart: false, vr: true, desktop: true, estimate: true, freq: 0 },
+          notes: { language: ["fault", T.languageFailed], estimate: ["fault", T.saveFailed], freq: ["wait", T.freqPending] } },
+    le: { page: "general", size: [1000, 600], v: { language: window.OpenUTLang || "ja", autostart: false, vr: true, desktop: true, estimate: true, freq: 1 }, open: "auto" },
 
     // SteamVR (design 2.6).
     va: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "on" } },
@@ -236,6 +269,14 @@
   const btn = (s, cls) => `<span class="btn${cls ? " " + cls : ""}">${s}</span>`;
   const ctl = (...b) => `<span class="ctl">${b.join("")}</span>`;
 
+  // #1179: the choices of the language (languages.md 1.2): 自動, then the languages with their names as pictures.
+  const LANGS = [["ja", 44], ["en", 48], ["zh-Hans", 56], ["ko", 40]];
+  const choice = (id) => (id === "auto" ? `<span>${T.languageAuto}</span>`
+    : `<img class="nm" src="../icons/lang-${id}-40.png" width="${LANGS.find((l) => l[0] === id)[1]}" height="20" alt="">`);
+  const pick = (v) => `<span class="pick"><span class="pickbox${sc.open ? " open" : ""}${sc.focus === "language" ? " focus" : ""}">${I.globe()}${choice(v)}${I.chevron()}</span>` +
+    (sc.open ? `<span class="list">${["auto", ...LANGS.map((l) => l[0])].map((id) =>
+      `<div class="${id === sc.open ? "hl" : ""}"><span class="ck">${id === v ? I.check(16, "var(--ink)") : ""}</span>${choice(id)}</div>`).join("")}</span>` : "") + `</span>`;
+
   const pages = {
     // 全般: start with Windows (no line under it while it is on: the owner, #717; release.md 3.2); notices; the power frequency (W-13).
     // #1034: the switch of the position estimate (loss-estimation.md 9.2) heads the last group, above the power frequency:
@@ -246,7 +287,8 @@
       const v = sc.v;
       const est = "estimate" in v && !sc.logwatch ? [row(T.estimate, sw(v.estimate, "estimate"), "estimate")] : [];
       const freq = sc.logwatch ? [] : [row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`, "freq")];
-      return group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
+      const language = "language" in v ? group(row(T.language, pick(v.language), "language")) : "";
+      return language + group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
         group(row(T.notifyVr, sw(v.vr, "vr"), "vr"), row(T.notifyDesktop, sw(v.desktop, "desktop"), "desktop")) +
         (est.length + freq.length ? group(...est, ...freq) : "");
     },
@@ -292,6 +334,15 @@
         group(row(T.docs.name, btn(T.docs.button), "docs"), row(T.license.name, btn(T.license.button), "license"));
     },
   };
+
+  // #1179: widths that follow the language (languages.md 1.2, 3.3), measured with the font of the page.
+  const cv = document.createElement("canvas").getContext("2d");
+  const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
+  const wide = (w, list) => { cv.font = `${w} 14px ${fam}`; return Math.max(...list.map((x) => cv.measureText(x).width)); };
+  const css = document.documentElement.style, X = R.vr;
+  css.setProperty("--pick", Math.max(240, Math.ceil(12 + 16 + 8 + wide(400, [T.languageAuto]) + 8 + 12 + 12)) + "px");
+  css.setProperty("--vs", Math.max(176, Math.ceil(wide(400, [X.registered, X.unregistered, X.noVr, X.checking, X.enabled, X.disabled, X.none]))) + "px");
+  css.setProperty("--vb", Math.max(112, Math.ceil(wide(700, [X.register, X.unregister, X.disable, X.restore]) + 32)) + "px");
 
   const nav = sc.logwatch ? ["general", "about"] : ["general", "steamvr", "report", "about"];
   const showUpd = sc.upd && sc.check !== false;
