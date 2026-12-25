@@ -27,6 +27,7 @@ pub enum EndReason {
     Standby,
     Disconnected,
     Shutdown,
+    Setup,
 }
 
 impl fmt::Display for EndReason {
@@ -37,6 +38,7 @@ impl fmt::Display for EndReason {
             Self::Standby => f.write_str("スタンバイ"),
             Self::Disconnected => f.write_str("切断"),
             Self::Shutdown => f.write_str("終了"),
+            Self::Setup => f.write_str("セットアップ"),
         }
     }
 }
@@ -192,6 +194,9 @@ pub struct Detector {
     standby: bool,
     last_position: Option<Vec3>,
     episode: Option<Episode>,
+    excluded: bool,
+    /// Positions still come from the map that setup is replacing.
+    on_replaced_map: bool,
 }
 
 impl Detector {
@@ -203,7 +208,26 @@ impl Detector {
             standby: false,
             last_position: None,
             episode: None,
+            excluded: false,
+            on_replaced_map: false,
         }
+    }
+
+    /// Setup replaces the map, so its losses are neither counted nor compared
+    /// with positions from the previous map. Tracking evidence is still kept.
+    pub fn set_excluded(&mut self, at_ms: u64, excluded: bool) -> Vec<Record> {
+        if self.excluded == excluded {
+            return Vec::new();
+        }
+        self.excluded = excluded;
+        self.on_replaced_map = excluded;
+        if !excluded {
+            self.now_ms = self.now_ms.max(at_ms);
+            return Vec::new();
+        }
+        let records = self.finish(at_ms, EndReason::Setup);
+        self.last_position = None;
+        records
     }
 
     pub(crate) fn set_role(&mut self, role: Role) {
@@ -240,10 +264,13 @@ impl Detector {
             if status == 2 {
                 self.tracked = true;
                 self.last_position = finite(position).then_some(position);
+            } else {
+                self.leave_replaced_map();
             }
             return records;
         }
-        if !self.tracked {
+        self.leave_replaced_map();
+        if !self.tracked || self.excluded {
             return Vec::new();
         }
         let episode = self.episode.get_or_insert_with(|| Episode {
@@ -323,6 +350,14 @@ impl Detector {
             self.standby = true;
         }
         records
+    }
+
+    /// Reports keep arriving on the previous map until the start command takes
+    /// effect. The first untracked report shows that those positions are stale.
+    fn leave_replaced_map(&mut self) {
+        if std::mem::take(&mut self.on_replaced_map) {
+            self.last_position = None;
+        }
     }
 
     fn end_episode(&mut self, reason: EndReason, position: Option<Vec3>) -> Vec<Record> {

@@ -323,6 +323,7 @@ pub struct Pipeline {
     long_losses: BTreeMap<char, LongLossDetector>,
     long_loss_slots: BTreeMap<u8, char>,
     long_loss_host_slot: Option<u8>,
+    long_loss_excluded: bool,
     long_loss_logs: Vec<LongLossRecord>,
     rotation_only_logs: Vec<RotationOnlyRecord>,
     motion_recording: bool,
@@ -388,6 +389,7 @@ impl Pipeline {
             long_losses: BTreeMap::new(),
             long_loss_slots: BTreeMap::new(),
             long_loss_host_slot: None,
+            long_loss_excluded: false,
             long_loss_logs: Vec::new(),
             rotation_only_logs: Vec::new(),
             motion_recording: false,
@@ -1232,6 +1234,15 @@ impl Pipeline {
         }
     }
 
+    /// Excludes setup from every loss timer, including trackers that connect later.
+    pub fn set_long_loss_excluded(&mut self, at_ms: u64, excluded: bool) {
+        self.long_loss_excluded = excluded;
+        for detector in self.long_losses.values_mut() {
+            self.long_loss_logs
+                .extend(detector.set_excluded(at_ms, excluded));
+        }
+    }
+
     pub fn take_long_loss_logs(&mut self) -> Vec<LongLossRecord> {
         std::mem::take(&mut self.long_loss_logs)
     }
@@ -1344,10 +1355,11 @@ impl Pipeline {
                     .unwrap_or(LongLossRole::Unknown);
                 let [w, x, y, z] = sample.rotation_wxyz.map(f64::from);
                 let [px, py, pz] = sample.position_m.map(f64::from);
-                let detector = self
-                    .long_losses
-                    .entry(tracker.0)
-                    .or_insert_with(|| LongLossDetector::new(tracker));
+                let detector = self.long_losses.entry(tracker.0).or_insert_with(|| {
+                    let mut detector = LongLossDetector::new(tracker);
+                    detector.set_excluded(at_ms, self.long_loss_excluded);
+                    detector
+                });
                 self.long_loss_logs.extend(detector.observe_pose(
                     at_ms,
                     sample.tracking_status,

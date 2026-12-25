@@ -52,6 +52,8 @@ pub(super) struct TrackingDisplay {
     #[cfg(test)]
     estimation_probe: Option<Box<dyn FnMut()>>,
     tracking_losses: BTreeMap<TrackerKey, TrackingLoss>,
+    /// Setup holds map advice, so its losses do not start the row hint's timer.
+    sync_suppressed: bool,
     now_ms: u64,
 }
 
@@ -74,6 +76,7 @@ impl TrackingDisplay {
             #[cfg(test)]
             estimation_probe: None,
             tracking_losses: BTreeMap::new(),
+            sync_suppressed: false,
             now_ms: 0,
         }
     }
@@ -243,6 +246,9 @@ impl TrackingDisplay {
         };
         if !matches!(status, PoseStatus::Lost | PoseStatus::RecentlyLost) {
             self.tracking_losses.remove(tracker);
+            return;
+        }
+        if self.sync_suppressed {
             return;
         }
         let Some(source) = snapshot.trackers.iter().find(|source| {
@@ -493,10 +499,14 @@ impl TrackingDisplay {
         notice_line(&notice, R5Config::default().wait_s)
     }
 
-    #[cfg(windows)]
+    /// Also stops the row hint's loss timer; it restarts from a later loss report.
     pub(super) fn set_sync_suppressed(&mut self, at_ms: u64, on: bool) {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         self.engine.set_sync_suppressed(at, on);
+        self.sync_suppressed = on;
+        if on {
+            self.tracking_losses.clear();
+        }
     }
 }
 
@@ -898,6 +908,86 @@ mod tests {
             }],
         );
         assert_eq!(client_row(&display).tracking_loss_ms, None);
+    }
+
+    fn client_pose(display: &mut TrackingDisplay, at_ms: u64, status: PoseStatus) {
+        apply(
+            display,
+            at_ms,
+            [Event::Pose {
+                tracker: CLIENT,
+                status,
+            }],
+        );
+    }
+
+    fn tracked_client() -> TrackingDisplay {
+        let mut display = TrackingDisplay::new();
+        start_host(&mut display, HOST_SERIAL);
+        apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
+        client_pose(&mut display, 4, PoseStatus::Ok);
+        display
+    }
+
+    #[test]
+    fn setup_hides_the_loss_hint_and_restarts_its_clock_afterwards() {
+        let mut display = tracked_client();
+        client_pose(&mut display, 1_000, PoseStatus::Lost);
+        display.apply(91_000, []);
+        assert_eq!(client_row(&display).tracking_loss_ms, Some(90_000));
+
+        // Entering setup removes a hint that is already visible.
+        display.set_sync_suppressed(91_000, true);
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+        for second in 92..=291 {
+            client_pose(&mut display, second * 1_000, PoseStatus::Lost);
+            assert_eq!(client_row(&display).tracking_loss_ms, None);
+        }
+        display.set_sync_suppressed(291_500, false);
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+
+        client_pose(&mut display, 292_000, PoseStatus::RecentlyLost);
+        display.apply(351_999, []);
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+        display.apply(352_000, []);
+        assert_eq!(client_row(&display).tracking_loss_ms, Some(60_000));
+        // A repeated release must not restart a clock that is running again.
+        display.set_sync_suppressed(352_001, false);
+        display.apply(353_000, []);
+        assert_eq!(client_row(&display).tracking_loss_ms, Some(61_000));
+        client_pose(&mut display, 353_001, PoseStatus::Ok);
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+    }
+
+    #[test]
+    fn short_losses_before_and_after_setup_do_not_add_up_to_a_hint() {
+        let mut display = tracked_client();
+        client_pose(&mut display, 1_000, PoseStatus::Lost);
+        display.apply(51_000, []);
+        display.set_sync_suppressed(51_000, true);
+        display.set_sync_suppressed(52_000, false);
+        client_pose(&mut display, 53_000, PoseStatus::Lost);
+        display.apply(112_000, []);
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+        client_pose(&mut display, 112_000, PoseStatus::Ok);
+        display.apply(200_000, []);
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+    }
+
+    #[test]
+    fn a_tracker_that_connects_during_setup_gets_no_hint_until_setup_ends() {
+        let mut display = TrackingDisplay::new();
+        start_host(&mut display, HOST_SERIAL);
+        display.set_sync_suppressed(3, true);
+        apply(&mut display, 4, connect(CLIENT, CLIENT_SERIAL));
+        client_pose(&mut display, 5, PoseStatus::Ok);
+        client_pose(&mut display, 1_000, PoseStatus::Lost);
+        display.apply(200_000, []);
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+        display.set_sync_suppressed(200_000, false);
+        client_pose(&mut display, 201_000, PoseStatus::Lost);
+        display.apply(261_000, []);
+        assert_eq!(client_row(&display).tracking_loss_ms, Some(60_000));
     }
 
     #[test]
