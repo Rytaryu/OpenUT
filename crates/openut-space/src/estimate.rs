@@ -9,6 +9,7 @@ mod params;
 mod parts;
 mod prior;
 mod ridge;
+mod swaps;
 
 use crate::{Quat, Vec3};
 pub use engine::{
@@ -20,6 +21,7 @@ pub use prior::{
     Part, PartPrior, PriorError, PriorEvent, PriorSnapshot, PriorState, PriorStatus, SubsetPrior,
 };
 pub use ridge::{RidgeScoreObservation, RidgeStatus, RidgeSubsetStatus};
+pub use swaps::{ModelSwapCounter, ModelSwaps};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Method {

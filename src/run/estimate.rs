@@ -5,8 +5,8 @@ use std::fmt;
 
 use openut_bridge::{Pose as BridgePose, TrackingState};
 use openut_space::estimate::{
-    Estimator, Event, EventKind, LearningGuardStatistics, PartEvent, PartEventKind, PartStatus,
-    Phase, PriorSnapshot, Reason, Reference, ReferenceId, TrackerSample,
+    Estimator, Event, EventKind, LearningGuardStatistics, ModelSwapCounter, PartEvent,
+    PartEventKind, PartStatus, Phase, PriorSnapshot, Reason, Reference, ReferenceId, TrackerSample,
 };
 use openut_space::{Quat, Vec3};
 
@@ -46,6 +46,7 @@ pub struct Counts {
     pub ready_ridge_trackers: u64,
     pub ridge_starts: u64,
     pub ridge_switches: u64,
+    pub model_swaps: u64,
     pub still_holds: u64,
     pub still_resumes: u64,
     pub ood_holds: u64,
@@ -81,13 +82,14 @@ impl fmt::Display for Counts {
         )?;
         write!(
             f,
-            "、走り出しの止め（HMD からの距離）{} 回、走り出しの止め（残差）{} 回、走り出しの止めの終わり（喪失 {} 回 / 位置が戻った {} 回 / 時間切れ {} 回）、走り出しのあとの喪失で推定 {} 回",
+            "、走り出しの止め（HMD からの距離）{} 回、走り出しの止め（残差）{} 回、走り出しの止めの終わり（喪失 {} 回 / 位置が戻った {} 回 / 時間切れ {} 回）、走り出しのあとの喪失で推定 {} 回、モデルの行き来 {} 回",
             self.runaway_far,
             self.runaway_residual,
             self.runaway_loss,
             self.runaway_agreed,
             self.runaway_timeout,
             self.guarded_starts,
+            self.model_swaps,
         )?;
         if let Some(parts) = self.parts {
             let state = if parts.torso.is_some() && parts.left.is_some() && parts.right.is_some() {
@@ -137,6 +139,7 @@ pub(super) struct RuntimeEstimate {
     pending: Option<(TrackerSample, Vec<Reference>, Phase)>,
     events: Vec<Event>,
     counts: Counts,
+    swaps: ModelSwapCounter,
     still_holding: BTreeSet<u32>,
     report_parts: bool,
     #[cfg(test)]
@@ -167,6 +170,7 @@ impl RuntimeEstimate {
             pending: None,
             events: Vec::new(),
             counts: Counts::default(),
+            swaps: ModelSwapCounter::default(),
             still_holding: BTreeSet::new(),
             report_parts: settings.method == crate::config::EstimateMethod::Ridge,
             #[cfg(test)]
@@ -176,6 +180,7 @@ impl RuntimeEstimate {
 
     fn events(&mut self, events: Vec<Event>) {
         for event in &events {
+            self.swaps.observe(event);
             let count = match (event.kind, event.reason) {
                 (EventKind::Runaway, Some(Reason::Far)) => Some(&mut self.counts.runaway_far),
                 (EventKind::Runaway, Some(Reason::Residual)) => {
@@ -589,6 +594,10 @@ impl RuntimeEstimate {
         events
     }
 
+    pub(super) fn model_swaps(&self) -> u64 {
+        self.swaps.total()
+    }
+
     pub(super) fn counts(&self) -> Counts {
         let mut counts = self.counts.clone();
         counts.ready_pairs = self
@@ -618,6 +627,7 @@ impl RuntimeEstimate {
                 })
             })
             .count() as u64;
+        counts.model_swaps = self.model_swaps();
         let statistics = self.engine.statistics();
         counts.reference_guard_jump = statistics.reference_guard_jump;
         counts.reference_guard_hmd = statistics.reference_guard_hmd;
@@ -1114,6 +1124,54 @@ mod variant_tests {
     }
 
     #[test]
+    fn model_swaps_are_totalled_over_trackers_and_survive_their_disconnect() {
+        let mut runtime = RuntimeEstimate::new(EstimateSettings::default());
+        // Make both devices known to the estimator, so that a disconnect emits
+        // the same reset event as in the running application.
+        for (at_us, device) in [(1, 0), (2, 1)] {
+            runtime.prepare(at_us, 2, &mut BridgePose { device, ..sample() });
+        }
+        let event = |dev, kind, reference| Event {
+            at_us: 3,
+            dev,
+            kind,
+            reason: None,
+            reference,
+            score_mm: None,
+            offset_mm: 1_234_567,
+        };
+        let hmd = Some(ReferenceId::Hmd);
+        let ridge = Some(ReferenceId::Ridge);
+        runtime.events(vec![
+            event(0, EventKind::Start, hmd),
+            event(1, EventKind::Start, ridge),
+            event(0, EventKind::Switch, ridge),
+            event(1, EventKind::Switch, ridge),
+            event(0, EventKind::Hold, None),
+            event(0, EventKind::Resume, hmd),
+            event(1, EventKind::Switch, hmd),
+        ]);
+        let before = runtime.counts();
+        assert_eq!(before.model_swaps, 3);
+        // The existing count includes both returns and subset changes.
+        assert_eq!(before.ridge_switches, 2);
+        assert_eq!(before.starts, 2);
+        assert_eq!(before.holds, 1);
+        let line = before.to_string();
+        assert!(line.contains("、モデルの行き来 3 回"), "{line}");
+        assert!(line.contains("組み合わせ変更 2 回"), "{line}");
+        assert!(!line.contains("1234567"), "{line}");
+
+        runtime.disconnect_tracker(0, 4);
+        assert_eq!(runtime.counts().model_swaps, 3);
+        // The same device starts its next loss from zero with another kind.
+        runtime.events(vec![event(0, EventKind::Start, ridge)]);
+        assert_eq!(runtime.counts().model_swaps, 3);
+        runtime.events(vec![event(1, EventKind::Switch, ridge)]);
+        assert_eq!(runtime.counts().model_swaps, 4);
+    }
+
+    #[test]
     fn runaway_event_counts_classify_without_logging_coordinates() {
         let mut runtime = RuntimeEstimate::new(EstimateSettings::default());
         let cases = [
@@ -1186,14 +1244,17 @@ mod part_reporting_tests {
     #[test]
     fn periodic_part_status_is_optional_and_preserves_the_joint_log_bytes() {
         let legacy = "推定開始 0 回、固定 0 回、走り出し 0 回、復帰補間 0 回、学習リセット {}、利用可能な組 0 個 / リッジ準備完了 0 台、リッジ回帰での推定開始 0 回、組み合わせ変更 0 回、静止による固定 0 回、静止による固定からの推定開始 0 回、学習範囲外による固定 0 回、走り出しの検知（急な移動）0 姿勢、走り出しの検知（HMD からの距離）0 姿勢、学習から外す期間の開始 0 回、学習から外した見本 0 件、参照の枠の超過 0 件、走り出しの止め（HMD からの距離）0 回、走り出しの止め（残差）0 回、走り出しの止めの終わり（喪失 0 回 / 位置が戻った 0 回 / 時間切れ 0 回）、走り出しのあとの喪失で推定 0 回";
-        assert_eq!(Counts::default().to_string().as_bytes(), legacy.as_bytes());
+        // LE-24 appends one item and leaves every byte before it unchanged.
+        let swaps = "、モデルの行き来 0 回";
+        assert_eq!(Counts::default().to_string(), format!("{legacy}{swaps}"));
         let joint = RuntimeEstimate::new(EstimateSettings {
             method: EstimateMethod::Joint,
             gate: crate::config::EstimateGate::Score,
             ..EstimateSettings::default()
         });
         assert_eq!(joint.counts().parts, None);
-        assert_eq!(joint.counts().to_string().as_bytes(), legacy.as_bytes());
+        assert_eq!(joint.counts().to_string(), format!("{legacy}{swaps}"));
+        let legacy = &format!("{legacy}{swaps}");
         for (torso, left, right, state) in [
             (None, None, None, "未決"),
             (Some(2), None, None, "胴のみ"),

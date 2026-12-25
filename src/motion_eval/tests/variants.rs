@@ -177,8 +177,23 @@ fn interval_rows_pair_the_same_windows_and_never_disclose_recorded_coordinates()
         assert_eq!(row["variants"].as_object().unwrap().len(), 3);
         for value in row["variants"].as_object().unwrap().values() {
             for key in [
-                "model", "used", "refs", "reason", "score_cm", "mean_cm", "end_cm", "max_cm",
-                "clamped", "switched", "fixing", "turn_s", "ood_s", "guard",
+                "model",
+                "used",
+                "refs",
+                "reason",
+                "score_cm",
+                "mean_cm",
+                "end_cm",
+                "max_cm",
+                "clamped",
+                "switched",
+                "fixing",
+                "turn_s",
+                "switches",
+                "model_swaps",
+                "swap_cm",
+                "ood_s",
+                "guard",
             ] {
                 assert!(value.get(key).is_some(), "missing {key}: {value}");
             }

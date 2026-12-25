@@ -334,6 +334,8 @@ pub struct Pipeline {
     pending_estimate_events: Vec<crate::motion_record::Est>,
     pending_part_events: Vec<openut_space::estimate::PartEvent>,
     pending_prior_logs: Vec<String>,
+    /// Model changes counted by estimators which have since been replaced.
+    replaced_model_swaps: u64,
     estimate_prior: Option<super::estimate_prior::EstimatePrior>,
     startup_prior: openut_space::estimate::PriorSnapshot,
 }
@@ -400,6 +402,7 @@ impl Pipeline {
             pending_estimate_events: Vec::new(),
             pending_part_events: Vec::new(),
             pending_prior_logs: Vec::new(),
+            replaced_model_swaps: 0,
             estimate_prior: None,
             startup_prior: openut_space::estimate::PriorSnapshot::default(),
         }
@@ -410,6 +413,9 @@ impl Pipeline {
             self.pending_part_events
                 .extend(estimate.take_part_events_for_replacement(self.table.now_us()));
             self.pending_prior_logs.extend(estimate.take_prior_logs());
+            self.replaced_model_swaps = self
+                .replaced_model_swaps
+                .saturating_add(estimate.model_swaps());
         }
         self.estimate_settings = settings;
         self.estimate = (settings.mode == crate::config::EstimateMode::Estimate)
@@ -458,6 +464,9 @@ impl Pipeline {
                     self.pending_part_events
                         .extend(estimate.take_part_events_for_replacement(at_us));
                     self.pending_prior_logs.extend(estimate.take_prior_logs());
+                    self.replaced_model_swaps = self
+                        .replaced_model_swaps
+                        .saturating_add(estimate.model_swaps());
                 }
                 for (dev, device) in self.devices.iter_mut().enumerate() {
                     device.switched_hold = self
@@ -632,7 +641,13 @@ impl Pipeline {
     }
 
     pub fn estimate_counts(&self) -> Option<super::estimate::Counts> {
-        self.estimate.as_ref().map(|estimate| estimate.counts())
+        self.estimate.as_ref().map(|estimate| {
+            let mut counts = estimate.counts();
+            // Unlike the other counters, this one covers the whole run even
+            // when estimation is switched off and on in the settings.
+            counts.model_swaps = counts.model_swaps.saturating_add(self.replaced_model_swaps);
+            counts
+        })
     }
 
     /// Join bridge device identities to the current dongle slots after sending.
@@ -2009,11 +2024,23 @@ mod experimental_mode_tests {
     use openut_dongle::{decode::PoseSample, record::TrackerLabel};
 
     fn feed(pipeline: &mut Pipeline, at: u64, x: f32) {
+        feed_body(pipeline, at, x, 1.7, 0.0, 2);
+    }
+
+    fn feed_body(
+        pipeline: &mut Pipeline,
+        at: u64,
+        x: f32,
+        hmd_height: f32,
+        yaw_deg: f32,
+        tracking_status: i8,
+    ) {
+        let (sin, cos) = (yaw_deg.to_radians() * 0.5).sin_cos();
         pipeline.observe_vr_references(Vr {
             t: at,
             dev: vec![
                 VrDevice::new(0, DeviceClass::Hmd, None, true, true, 200)
-                    .with_pose([0.0, 1.7, 0.0], [1.0, 0.0, 0.0, 0.0]),
+                    .with_pose([0.0, hmd_height, 0.0], [1.0, 0.0, 0.0, 0.0]),
             ],
         });
         pipeline.apply_event(
@@ -2025,17 +2052,88 @@ mod experimental_mode_tests {
                     sequence: 0,
                     buttons_raw: 0,
                     position_m: [x, 1.0, 0.0],
-                    rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
+                    rotation_wxyz: [cos, 0.0, sin, 0.0],
                     velocity_m_s: [0.0; 3],
                     angular_velocity_rad_s: [0.0; 3],
                     unknown_34_35: [0; 2],
-                    tracking_status: 2,
+                    tracking_status,
                     tracking_flags: 0,
                     extra: vec![],
                 },
             },
         );
         pipeline.learn_estimate_after_send();
+    }
+
+    #[test]
+    fn model_swaps_match_the_recorded_events_and_survive_the_settings_switch() {
+        use openut_space::estimate::{Event, EventKind, ModelSwapCounter, ReferenceId};
+
+        let mut config = RunConfig::default();
+        config.bridge.identify_wait_ms = 0;
+        config.body_origin = BodyOrigin::Dongle;
+        config.body_rotation = BodyRotation::IDENTITY;
+        config.estimate.method = EstimateMethod::Ridge;
+        config.estimate.gate = EstimateGate::Turn;
+        let mut pipeline = Pipeline::from_config(NonZeroU32::MIN, 0, config);
+        pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
+        for tick in 0..1_200_u16 {
+            let yaw = 20.0 * (f32::from(tick) * 0.1).sin();
+            feed_body(&mut pipeline, u64::from(tick) * 100_000, 0.2, 1.7, yaw, 2);
+        }
+        assert_eq!(pipeline.estimate_counts().unwrap().model_swaps, 0);
+        pipeline.take_estimate_events();
+        // Raise the HMD out of the learned range twice within one turned loss.
+        let first = 120_000_000;
+        feed_body(&mut pipeline, first, 0.2, 1.7, 0.0, 4);
+        for (step, height) in [1.7, 2.1, 1.7, 2.1, 1.7].into_iter().enumerate() {
+            let at = first + (step as u64 + 1) * 100_000;
+            feed_body(&mut pipeline, at, 0.2, height, 15.0, 4);
+        }
+        assert_eq!(pipeline.estimate_counts().unwrap().model_swaps, 4);
+
+        // The recorded rows need no new field to give the same count.
+        let kinds = [
+            EventKind::Start,
+            EventKind::Hold,
+            EventKind::Switch,
+            EventKind::Resume,
+            EventKind::Reset,
+        ];
+        let mut counter = ModelSwapCounter::default();
+        for row in pipeline.take_estimate_events() {
+            let event = kinds
+                .into_iter()
+                .map(|kind| Event {
+                    at_us: row.t,
+                    dev: row.dev,
+                    kind,
+                    reference: match row.reference.as_deref() {
+                        Some("ridge") => Some(ReferenceId::Ridge),
+                        Some(_) => Some(ReferenceId::Hmd),
+                        None => None,
+                    },
+                    score_mm: row.score_mm,
+                    offset_mm: row.offset_mm,
+                    reason: None,
+                })
+                .find(|event| crate::motion_record::Est::from(*event).event == row.event)
+                .expect("this loss uses only the listed events");
+            counter.observe(&event);
+        }
+        assert_eq!(counter.total(), 4);
+        assert_eq!(counter.loss(0).switches, 4);
+
+        // Switching estimation off replaces the estimator, not the run's total.
+        assert!(pipeline.set_estimate_mode(EstimateMode::Hold, 121_000_000));
+        assert!(pipeline.estimate_counts().is_none());
+        assert!(pipeline.set_estimate_mode(EstimateMode::Estimate, 121_100_000));
+        let counts = pipeline.estimate_counts().unwrap();
+        assert_eq!(counts.model_swaps, 4);
+        assert_eq!(counts.starts, 0);
+        assert!(pipeline.set_estimate_mode(EstimateMode::Hold, 121_200_000));
+        assert!(pipeline.set_estimate_mode(EstimateMode::Estimate, 121_300_000));
+        assert_eq!(pipeline.estimate_counts().unwrap().model_swaps, 4);
     }
 
     #[test]
