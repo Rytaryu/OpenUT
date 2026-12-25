@@ -290,6 +290,14 @@ impl State {
         self.out_of_order
     }
 
+    /// Replaces only the battery of a connected tracker, and reports a change.
+    pub(crate) fn set_battery(&mut self, key: TrackerKey, battery: Option<Battery>) -> bool {
+        self.trackers
+            .get_mut(&key)
+            .filter(|tracker| tracker.view.phase != Phase::Disconnected)
+            .is_some_and(|tracker| std::mem::replace(&mut tracker.view.battery, battery) != battery)
+    }
+
     pub fn apply(&mut self, timed: &Timed) -> StateUpdate {
         let mut update = StateUpdate::default();
         let event = &timed.event;

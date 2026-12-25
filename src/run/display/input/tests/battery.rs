@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use openut_core::event::Battery;
-use openut_core::state::Connection;
+use openut_core::state::{Connection, Snapshot};
 use openut_dongle::record::{Record, RecordReader};
 
 use super::{TrackerEvents, TrackingDisplay, pose};
@@ -35,7 +35,7 @@ fn assert_battery(display: &TrackingDisplay, serial_tail: &str, percent: Option<
 }
 
 #[test]
-fn recorded_battery_reports_follow_connections_without_notices_or_commands() {
+fn recorded_battery_reports_follow_connections_without_changing_advice_or_commands() {
     for trial in [false, true] {
         if trial && !true {
             continue;
@@ -46,6 +46,7 @@ fn recorded_battery_reports_follow_connections_without_notices_or_commands() {
         let mut control_display = TrackingDisplay::new();
         display.apply(0, tracker.start(0));
         control_display.apply(0, control.start(0));
+        let mut low = Vec::new();
 
         if trial {
             tracker.set_pairing_allowed(0, Ok(()));
@@ -71,14 +72,23 @@ fn recorded_battery_reports_follow_connections_without_notices_or_commands() {
             let control_notices = control_display.apply(at_ms, control_output);
             assert_eq!(notices, control_notices, "notices at {at_ms}");
             assert_eq!(display.lines(), control_display.lines());
-            // The row projection must not feed the engine's low-battery notices.
-            assert!(
+            // The engine only receives the values the rows show at this point.
+            low.extend(
                 display
-                    .engine
-                    .snapshot()
+                    .take_battery_notices()
+                    .into_iter()
+                    .map(|notice| (at_ms, notice.target.serial_tail, notice.battery_percent)),
+            );
+            let percents = |snapshot: Snapshot| {
+                snapshot
                     .devices
-                    .iter()
-                    .all(|row| row.battery.is_none())
+                    .into_iter()
+                    .map(|row| (row.key, row.battery))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                percents(display.engine.snapshot()),
+                percents(display.snapshot())
             );
             for row in display.model().devices {
                 if row.connection == Connection::Disconnected {
@@ -118,6 +128,7 @@ fn recorded_battery_reports_follow_connections_without_notices_or_commands() {
                 _ => {}
             }
         }
+        assert_eq!(low, [(14, Some("1002".to_owned()), Some(0))]);
     }
 }
 
@@ -239,4 +250,97 @@ fn battery_pose(at_ms: u64, identity: u8, raw: u8) -> openut_dongle::record::Raw
     let mut report = pose(at_ms, 2, identity, 240, 2);
     report.bytes[13] = raw;
     report
+}
+
+#[test]
+fn a_waiting_battery_notice_never_reaches_a_replaced_or_unpaired_tracker() {
+    use super::{pair, text};
+    use openut_command::CommandId;
+    use openut_runtime::pairing::PairingInput;
+    use openut_runtime::{Output, SendOutcome};
+
+    for (unpairs, replacement_raw) in [(true, 42), (true, 9), (false, 42), (false, 9)] {
+        let mut tracker = tracker(true);
+        let mut display = TrackingDisplay::new();
+        let mut notices = Vec::new();
+        display.apply(0, tracker.start(0));
+        tracker.set_pairing_allowed(0, Ok(()));
+        let mut apply = |tracker: &TrackerEvents, at_ms: u64, output: Vec<Output>| {
+            display.update_batteries(tracker);
+            display.apply(at_ms, output);
+            for notice in display.take_battery_notices() {
+                let slot = openut_runtime::Slot::new(notice.tracker.unwrap().0 as u8).unwrap();
+                notices.push((
+                    at_ms,
+                    notice.target.serial_tail.unwrap(),
+                    tracker.log_label(slot).unwrap(),
+                ));
+            }
+        };
+        let mut first = pose(1_000, 3, 7, 240, 2);
+        first.bytes[13] = 9;
+        for report in [
+            pair(1, 3, 7, false),
+            text(2, 3, 7, b"NADSsynthetic-battery-first-1000"),
+            text(2, 3, 7, b"NAZZ"),
+            pair(3, 2, 1, false),
+            text(4, 2, 1, b"NADSsynthetic-battery-old-1001"),
+            text(4, 2, 1, b"NAZZ"),
+            first,
+            // This drop waits behind the first tracker's notice until 11 s.
+            battery_pose(3_000, 1, 9),
+        ] {
+            let output = tracker.report(&report);
+            apply(&tracker, report.mono_us / 1_000, output);
+        }
+        let send = unpairs.then(|| {
+            let action = tracker
+                .pairing_view()
+                .trackers
+                .into_iter()
+                .find(|row| row.slot.number() == 2)
+                .unwrap()
+                .unpair_action()
+                .unwrap();
+            let output = tracker.pairing_input(4_000, PairingInput::Action(action));
+            let send = output.iter().find_map(|output| match output {
+                Output::Send(send) if send.id() == CommandId::Dc03e => Some(*send),
+                _ => None,
+            });
+            apply(&tracker, 4_000, output);
+            send.expect("synthetic unpair command")
+        });
+        for report in [
+            pair(5_000, 2, 1, true),
+            pair(5_001, 2, 2, false),
+            text(5_002, 2, 2, b"NADSsynthetic-battery-new-1002"),
+            text(5_002, 2, 2, b"NAZZ"),
+            battery_pose(5_003, 2, replacement_raw),
+        ] {
+            let output = tracker.report(&report);
+            apply(&tracker, report.mono_us / 1_000, output);
+        }
+        let output = tracker.advance_to(12_000);
+        apply(&tracker, 12_000, output);
+        if let Some(send) = send {
+            let receipt = tracker.outcome(13_000, &send, SendOutcome::Sent);
+            apply(&tracker, 13_000, receipt);
+        }
+        let output = tracker.advance_to(30_000);
+        apply(&tracker, 30_000, output);
+
+        let mut expected = vec![(1_000, "1000", 'A')];
+        if replacement_raw == 9 {
+            // Its first value is already low, and it is the replacement's own.
+            expected.push((if unpairs { 13_000 } else { 12_000 }, "1002", 'C'));
+        }
+        assert_eq!(
+            notices
+                .iter()
+                .map(|(at_ms, tail, label)| (*at_ms, tail.as_str(), label.0))
+                .collect::<Vec<_>>(),
+            expected,
+            "unpairs={unpairs} replacement={replacement_raw}"
+        );
+    }
 }

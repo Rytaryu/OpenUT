@@ -6,6 +6,7 @@ use eframe::egui;
 use openut::autostart::{AutostartSettings, DesktopLaunch};
 use openut::config::{NotifyConfig, WatchConfig};
 use openut::paths::AppPaths;
+use openut::run::battery_notice::NotifyControl;
 use openut::run::estimate_io::EstimateControl;
 use openut::run::frequency::{FrequencySettings, FrequencySnapshot};
 
@@ -18,6 +19,7 @@ pub(super) struct SettingsWindow {
     state: SettingsState,
     config: Option<PathBuf>,
     notify: NotifyConfig,
+    notify_control: NotifyControl,
     autostart: AutostartSettings,
     frequency: FrequencySettings,
     estimate: EstimateControl,
@@ -34,6 +36,7 @@ impl SettingsWindow {
         config: Option<&Path>,
         frequency: FrequencySettings,
         estimate: EstimateControl,
+        notify_control: NotifyControl,
         launch: DesktopLaunch,
         features: openut_command::FeatureSet,
     ) -> Self {
@@ -60,6 +63,7 @@ impl SettingsWindow {
             state,
             config,
             notify: watch.notify,
+            notify_control,
             autostart: AutostartSettings::start(launch),
             frequency,
             estimate,
@@ -90,6 +94,8 @@ impl SettingsWindow {
     pub(super) fn open(&mut self) {
         self.autostart.refresh();
         self.notify = WatchConfig::read(self.config.as_deref()).0.notify;
+        // The running loop follows the switches this screen shows.
+        self.notify_control.set(self.notify);
         self.poll_changed();
         self.open = true;
     }
@@ -225,6 +231,7 @@ impl SettingsWindow {
                 self.state.save_result(row, result.map(|_| ()));
                 if let Some(saved) = saved {
                     self.notify = saved;
+                    self.notify_control.set(saved);
                 }
                 ui.ctx().request_repaint();
             }

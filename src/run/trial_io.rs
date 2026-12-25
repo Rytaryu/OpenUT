@@ -13,6 +13,7 @@ use openut_runtime::power::{PowerAction, PowerBlock};
 
 #[cfg(windows)]
 use super::RunOptions;
+use super::battery_notice::NotifyControl;
 use super::estimate_io::EstimateControl;
 use super::exit_io::{self, ExitSnapshot, ExitUiControl};
 use super::frequency::FrequencySettings;
@@ -55,6 +56,7 @@ pub struct TrialUiSession {
     power: PowerUiControl,
     frequency: FrequencySettings,
     estimate: EstimateControl,
+    notify: NotifyControl,
     exit: ExitUiControl,
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
@@ -69,6 +71,8 @@ impl TrialUiSession {
         let frequency = FrequencySettings::open(options.config_path.as_deref());
         let estimate = EstimateControl::open(options.config_path.as_deref());
         let runtime_estimate = estimate.clone();
+        let notify = NotifyControl::open(options.config_path.as_deref());
+        let runtime_notify = notify.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let quit = Arc::new(AtomicBool::new(false));
         let (pairing, pairing_runtime) = pairing_io::channel(frequency.clone());
@@ -98,6 +102,7 @@ impl TrialUiSession {
                         known_values: Some(runtime_known),
                         steamvr: Some(runtime_steamvr),
                         estimate: Some(runtime_estimate.clone()),
+                        notify: Some(runtime_notify),
                     },
                 );
                 runtime_estimate.close();
@@ -110,6 +115,7 @@ impl TrialUiSession {
             power,
             frequency,
             estimate,
+            notify,
             exit,
             stop,
             quit,
@@ -176,6 +182,9 @@ impl TrialUiSession {
     }
     pub fn estimate(&self) -> EstimateControl {
         self.estimate.clone()
+    }
+    pub fn notify(&self) -> NotifyControl {
+        self.notify.clone()
     }
     pub fn finished(&self) -> bool {
         self.worker.is_finished()
@@ -280,6 +289,7 @@ mod tests {
                 power,
                 frequency,
                 estimate: EstimateControl::new(None, crate::config::EstimateMode::Estimate),
+                notify: NotifyControl::new(crate::config::NotifyConfig::default()),
                 exit,
                 stop,
                 quit,
@@ -526,6 +536,7 @@ mod tests {
             power,
             frequency,
             estimate: EstimateControl::new(None, crate::config::EstimateMode::Estimate),
+            notify: NotifyControl::new(crate::config::NotifyConfig::default()),
             exit,
             stop,
             quit,
