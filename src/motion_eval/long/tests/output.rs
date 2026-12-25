@@ -108,7 +108,7 @@ fn long_rejects_other_modes_and_misplaced_or_invalid_values() {
         assert!(parsed(&["night", "--set", &setting(inside)]).is_err());
     }
     for value in [
-        "unseen=sit",
+        "unseen=unknown",
         "unseen=",
         "yaw_drift=-0.1",
         "yaw_drift=60.1",
@@ -124,6 +124,8 @@ fn long_rejects_other_modes_and_misplaced_or_invalid_values() {
     }
     for value in [
         "unseen=low",
+        "unseen=sit",
+        "unseen=stand",
         "yaw_drift=1",
         "standby_s=0",
         "standby_s=60",

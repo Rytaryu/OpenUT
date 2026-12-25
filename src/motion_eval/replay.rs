@@ -22,7 +22,7 @@ use super::select::{GridWindow, Rejected, base, select, spacing_us};
 use super::{Options, Variant};
 
 const SECOND: u64 = 1_000_000;
-const LENGTHS: [u64; 5] = [600_000, 3_000_000, 10_000_000, 30_000_000, 90_000_000];
+pub(super) const LENGTHS: [u64; 5] = [600_000, 3_000_000, 10_000_000, 30_000_000, 90_000_000];
 
 #[path = "replay_details.rs"]
 mod details;
@@ -495,6 +495,67 @@ impl Interval {
                 }
             }
         }
+    }
+}
+
+/// One simulated loss of one tracker, measured with the values of `Interval`.
+#[derive(Clone, Debug)]
+pub(super) struct Loss {
+    key: Key,
+    start_us: u64,
+    length_us: u64,
+    interval: Interval,
+    details: IntervalDetails,
+}
+
+impl Loss {
+    /// `estimator` and `learning` are those of the unmasked replay at the start.
+    pub fn new(
+        key: Key,
+        start_us: u64,
+        length_us: u64,
+        estimator: &Estimator,
+        learning: &Learning,
+        prior: bool,
+    ) -> Self {
+        let mut details = IntervalDetails::new(
+            start_us,
+            length_us,
+            learning.start(key),
+            learning.origin_us(),
+            estimator.statistics().guarded_references,
+        );
+        details.prior_enabled(prior);
+        Self {
+            key,
+            start_us,
+            length_us,
+            interval: Interval::default(),
+            details,
+        }
+    }
+
+    pub fn end_us(&self) -> u64 {
+        self.start_us.saturating_add(self.length_us)
+    }
+
+    /// A reset stamped exactly at the start still belongs to it, whatever the
+    /// order of the rows with that timestamp.
+    pub fn refresh(&mut self, learning: &Learning) {
+        self.details
+            .refresh_learning_start(learning.start(self.key));
+    }
+
+    pub fn add(&mut self, output: &EstimateOutput, value: &Converted, estimator: &Estimator) {
+        let elapsed = value.sample.at_us.saturating_sub(self.start_us);
+        self.interval.add(output, value, elapsed, estimator);
+        self.details.add(output, value, estimator);
+    }
+
+    pub fn finish(mut self, estimator: &Estimator) -> IntervalSample {
+        self.details.finish(estimator);
+        self.interval.finish(self.length_us);
+        self.details.report(self.key, &self.interval)
     }
 }
 

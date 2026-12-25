@@ -18,13 +18,13 @@ mod learning;
 mod output;
 mod standby;
 
-const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+pub(in crate::motion_eval) const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 
 /// A recording in a temporary file, removed when dropped.
-struct Recording(PathBuf);
+pub(in crate::motion_eval) struct Recording(pub PathBuf);
 
 impl Recording {
-    fn new(rows: &[Row]) -> Self {
+    pub fn new(rows: &[Row]) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "openut-long-test-{}-{}.jsonl",
@@ -48,49 +48,49 @@ impl Drop for Recording {
 }
 
 #[derive(Clone)]
-struct Hmd {
-    p: [f32; 3],
-    q: [f32; 4],
-    ok: bool,
-    worn: bool,
+pub(in crate::motion_eval) struct Hmd {
+    pub p: [f32; 3],
+    pub q: [f32; 4],
+    pub ok: bool,
+    pub worn: bool,
 }
 
 #[derive(Clone)]
-struct Tracked {
-    slot: char,
-    dev: u8,
-    p: [f32; 3],
-    q: [f32; 4],
-    st: i8,
+pub(in crate::motion_eval) struct Tracked {
+    pub slot: char,
+    pub dev: u8,
+    pub p: [f32; 3],
+    pub q: [f32; 4],
+    pub st: i8,
 }
 
 /// Every row that one moment adds to a recording.
-struct Frame {
-    hmd: Option<Hmd>,
-    trackers: Vec<Tracked>,
-    extra: Vec<Row>,
+pub(in crate::motion_eval) struct Frame {
+    pub hmd: Option<Hmd>,
+    pub trackers: Vec<Tracked>,
+    pub extra: Vec<Row>,
 }
 
 impl Frame {
-    fn tracker(&mut self, dev: u8) -> &mut Tracked {
+    pub fn tracker(&mut self, dev: u8) -> &mut Tracked {
         self.trackers.iter_mut().find(|t| t.dev == dev).unwrap()
     }
 
     /// Hides a tracker's pose from the recording.
-    fn drop_pose(&mut self, dev: u8) {
+    pub fn drop_pose(&mut self, dev: u8) {
         self.trackers.retain(|t| t.dev != dev);
     }
 
-    fn keep(&mut self, count: usize) {
+    pub fn keep(&mut self, count: usize) {
         self.trackers.truncate(count);
     }
 }
 
-fn us(seconds: f64) -> u64 {
+pub(in crate::motion_eval) fn us(seconds: f64) -> u64 {
     micros(seconds)
 }
 
-fn space(t: u64, cause: mr::SpaceCause, x: f64) -> Row {
+pub(in crate::motion_eval) fn space(t: u64, cause: mr::SpaceCause, x: f64) -> Row {
     Row::Space(mr::Space {
         t,
         cause,
@@ -106,7 +106,7 @@ fn space(t: u64, cause: mr::SpaceCause, x: f64) -> Row {
     })
 }
 
-fn reconnected(t: u64, dev: u32) -> Row {
+pub(in crate::motion_eval) fn reconnected(t: u64, dev: u32) -> Row {
     Row::Est(mr::Est {
         t,
         dev,
@@ -150,7 +150,11 @@ fn standing() -> Frame {
 /// the frame at each time, in seconds. The first twenty seconds always have ten
 /// frames per second, because the parts are told apart only from poses that are
 /// at most a tenth of a second old.
-fn rows(seconds: f64, step_ms: u64, edit: impl Fn(f64, &mut Frame)) -> Vec<Row> {
+pub(in crate::motion_eval) fn rows(
+    seconds: f64,
+    step_ms: u64,
+    edit: impl Fn(f64, &mut Frame),
+) -> Vec<Row> {
     let mut rows = vec![
         Row::Header(mr::Header::new(
             "test",
@@ -213,12 +217,16 @@ fn rows(seconds: f64, step_ms: u64, edit: impl Fn(f64, &mut Frame)) -> Vec<Row> 
     rows
 }
 
-fn record(seconds: f64, step_ms: u64, edit: impl Fn(f64, &mut Frame)) -> Recording {
+pub(in crate::motion_eval) fn record(
+    seconds: f64,
+    step_ms: u64,
+    edit: impl Fn(f64, &mut Frame),
+) -> Recording {
     Recording::new(&rows(seconds, step_ms, edit))
 }
 
 /// The whole body sways, so that every reference explains every tracker.
-fn sway(t: f64, frame: &mut Frame) {
+pub(in crate::motion_eval) fn sway(t: f64, frame: &mut Frame) {
     let x = 0.15 * (t * 0.9).sin();
     let z = 0.10 * (t * 0.37).sin();
     let shift = |p: &mut [f32; 3]| {
@@ -233,7 +241,7 @@ fn sway(t: f64, frame: &mut Frame) {
     }
 }
 
-fn yawed(degrees: f64) -> [f32; 4] {
+pub(in crate::motion_eval) fn yawed(degrees: f64) -> [f32; 4] {
     let q = openut_space::Quat::yaw(degrees.to_radians());
     [q.w as f32, q.x as f32, q.y as f32, q.z as f32]
 }

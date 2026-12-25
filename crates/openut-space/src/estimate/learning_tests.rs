@@ -147,8 +147,8 @@ impl Session {
         session
     }
 
-    fn step(&mut self, scene: &Scene) -> [Option<EstimateOutput>; 3] {
-        self.at += TICK;
+    /// The body at this time, with what the scene moves.
+    fn body(&self, scene: &Scene) -> leg::Body {
         let mut body = leg::body(START);
         for (k, sample) in body.samples.iter_mut().enumerate() {
             sample.at_us = self.at;
@@ -170,6 +170,12 @@ impl Session {
                 _ => reference.position = reference.position + scene.controllers,
             }
         }
+        body
+    }
+
+    fn step(&mut self, scene: &Scene) -> [Option<EstimateOutput>; 3] {
+        self.at += TICK;
+        let body = self.body(scene);
         std::array::from_fn(|k| {
             let sample = body.samples[k];
             (!scene.silent[k]).then(|| {
@@ -1127,4 +1133,30 @@ fn a_host_change_keeps_the_learning_but_forgets_the_position_before_it() {
     state_three.status[1] = 3;
     session.run(0.1, &state_three);
     assert!(!suspected(&session));
+}
+
+// The leverage of `motion eval --dense`
+
+/// It has to describe the combination which an estimate would use.
+#[test]
+fn the_leverage_reads_no_reference_which_the_rules_leave_out() {
+    let leverage = |session: &Session, scene: &Scene, hidden: &[u32]| {
+        let body = session.body(scene);
+        let sample = body.samples[RIGHT as usize - 1];
+        let learned = session.engine.ridge_learned(RIGHT).unwrap();
+        let refs = body.references_for(RIGHT, hidden);
+        let value = session.engine.ridge_leverage(&learned, &sample, &refs);
+        value.unwrap().to_bits()
+    };
+    for (rule, scene, left_out) in [
+        (guarding(), ankle(-0.4), LEFT),
+        (watching_torso(), far(1.0), TORSO),
+    ] {
+        for (params, used) in [(rule, false), (Params::default(), true)] {
+            let session = returned(params, 6.0, &lost(0.0), &scene);
+            let all = leverage(&session, &scene, &[]);
+            let without = leverage(&session, &scene, &[left_out]);
+            assert_eq!(all != without, used, "{left_out}");
+        }
+    }
 }

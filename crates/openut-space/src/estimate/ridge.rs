@@ -4,8 +4,9 @@
 //! become zero-valued observations, and resetting a slot leaves other subsets
 //! intact. Coefficients used for scoring and losses are immutable snapshots.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::learning::LearnedHeight;
 use super::model::{Observation, long_run};
@@ -79,6 +80,115 @@ impl Frame {
     }
     fn features(&self, mask: u8) -> Vec<f64> {
         indices(mask).map(|i| self.values[i]).collect()
+    }
+    /// The features of one input. `slots` and `torso` give each reference its
+    /// place; references outside the slots are left out.
+    fn measure(
+        axes: &Axes,
+        slots: &[ReferenceId],
+        torso: Option<u32>,
+        dev: u32,
+        refs: &BTreeMap<ReferenceId, Reference>,
+        params: &Params,
+    ) -> Self {
+        let Axes {
+            origin,
+            head,
+            tracker,
+            yaw,
+        } = *axes;
+        let inverse = yaw.transpose();
+        let mut values = [0.0; FEATURES];
+        values[0] = 1.0;
+        values[1] = origin.y;
+        put_matrix(&mut values[2..11], inverse * head);
+        put_matrix(&mut values[11..20], inverse * tracker);
+        let mut mask = 0;
+        for (k, id) in slots.iter().enumerate() {
+            let Some(reference) = refs.get(id) else {
+                continue;
+            };
+            let Some(rotation) = reference.rotation.normalized() else {
+                continue;
+            };
+            let p = inverse * (reference.position - origin);
+            if !finite(p) {
+                continue;
+            }
+            let offset = BASE + SLOT * k;
+            values[offset..offset + 3].copy_from_slice(&[p.x, p.y, p.z]);
+            put_matrix(
+                &mut values[offset + 3..offset + SLOT],
+                inverse * rotation.to_matrix(),
+            );
+            mask |= 1 << k;
+        }
+        if params.ridge_hip == 1.0
+            && let Some(torso) = torso.filter(|&torso| torso != dev)
+            && let Some(slot) = slot_bit(slots, torso)
+            && mask & slot != 0
+            && let Some(waist) = refs.get(&ReferenceId::Tracker(torso))
+            && let Some(waist_rotation) = waist.rotation.normalized()
+        {
+            let rotation_w = waist_rotation.to_matrix();
+            let forward = rotation_w * Vec3::new(1.0, 0.0, 0.0);
+            let heading = Vec3::new(forward.x, 0.0, forward.z);
+            let length = heading.norm();
+            if length.is_finite() && length >= 0.2 {
+                let heading = heading * length.recip();
+                let yaw_w = Mat3::new([
+                    [-heading.z, 0.0, -heading.x],
+                    [0.0, 1.0, 0.0],
+                    [heading.x, 0.0, -heading.z],
+                ]);
+                let inverse_w = yaw_w.transpose();
+                let p = inverse_w * (origin - waist.position);
+                values[HIP_START..HIP_START + 3].copy_from_slice(&[p.x, p.y, p.z]);
+                put_matrix(
+                    &mut values[HIP_START + 3..HIP_START + 12],
+                    inverse_w * tracker,
+                );
+                put_matrix(
+                    &mut values[HIP_START + 12..],
+                    rotation_w.transpose() * tracker,
+                );
+                mask |= HIP_MASK;
+            }
+        }
+        Self {
+            mask,
+            values,
+            origin,
+            yaw,
+        }
+    }
+    fn finite(self) -> Option<Self> {
+        self.values.iter().all(|v| v.is_finite()).then_some(self)
+    }
+}
+
+/// The poses that every feature is measured from.
+#[derive(Clone, Copy, Debug)]
+struct Axes {
+    origin: Vec3,
+    head: Mat3,
+    tracker: Mat3,
+    yaw: Mat3,
+}
+impl Axes {
+    fn new(sample: &TrackerSample, refs: &BTreeMap<ReferenceId, Reference>) -> Option<Self> {
+        let hmd = refs.get(&ReferenceId::Hmd)?;
+        let yaw = horizontal(hmd)?;
+        let tracker = sample.rotation.normalized()?.to_matrix();
+        if !finite(hmd.position) {
+            return None;
+        }
+        Some(Self {
+            origin: hmd.position,
+            head: hmd.rotation.normalized()?.to_matrix(),
+            tracker,
+            yaw,
+        })
     }
 }
 
@@ -400,24 +510,31 @@ impl Subset {
             }
         }
     }
-    /// The regularized sums, with the previous nights' share.
-    fn equations(&self, params: &Params, prior: Option<&PriorModel>) -> (Vec<f64>, Vec<[f64; 3]>) {
+    /// The penalized matrix of the normal equations, and its total weight.
+    fn normal(&self, params: &Params, prior: Option<&PriorModel>) -> (Vec<f64>, f64) {
         let mut matrix = self.gram.clone();
-        let mut rhs = self.rhs.clone();
         let mut weight = self.weight;
         if let Some(prior) = prior {
             for (value, &old) in matrix.iter_mut().zip(&prior.gram) {
                 *value += params.prior_weight * old;
             }
+            weight += params.prior_weight;
+        }
+        for i in 1..self.rhs.len() {
+            matrix[packed(i, i)] += params.ridge_mu * weight;
+        }
+        (matrix, weight)
+    }
+    /// The regularized sums, with the previous nights' share.
+    fn equations(&self, params: &Params, prior: Option<&PriorModel>) -> (Vec<f64>, Vec<[f64; 3]>) {
+        let (matrix, _) = self.normal(params, prior);
+        let mut rhs = self.rhs.clone();
+        if let Some(prior) = prior {
             for (values, old) in rhs.iter_mut().zip(&prior.rhs) {
                 for k in 0..3 {
                     values[k] += params.prior_weight * old[k];
                 }
             }
-            weight += params.prior_weight;
-        }
-        for i in 1..rhs.len() {
-            matrix[packed(i, i)] += params.ridge_mu * weight;
         }
         (matrix, rhs)
     }
@@ -842,11 +959,7 @@ impl Ridge {
         })
     }
     fn torso_slot(&self) -> Option<u8> {
-        let id = ReferenceId::Tracker(self.torso?);
-        self.slots
-            .iter()
-            .position(|slot| *slot == id)
-            .map(|slot| 1 << slot)
+        slot_bit(&self.slots, self.torso?)
     }
     fn ensure_hip_subsets(&mut self) {
         let Some(torso_slot) = self.torso_slot() else {
@@ -866,13 +979,7 @@ impl Ridge {
         refs: &BTreeMap<ReferenceId, Reference>,
         params: &Params,
     ) -> Option<Frame> {
-        let hmd = refs.get(&ReferenceId::Hmd)?;
-        let yaw = horizontal(hmd)?;
-        let inverse = yaw.transpose();
-        let rotation = sample.rotation.normalized()?.to_matrix();
-        if !finite(hmd.position) {
-            return None;
-        }
+        let axes = Axes::new(sample, refs)?;
         for &id in refs.keys().filter(|&&id| {
             id != ReferenceId::Hmd
                 && id != ReferenceId::Ridge
@@ -888,73 +995,11 @@ impl Ridge {
             }
         }
         self.map_prior();
-        let mut values = [0.0; FEATURES];
-        values[0] = 1.0;
-        values[1] = hmd.position.y;
-        put_matrix(
-            &mut values[2..11],
-            inverse * hmd.rotation.normalized()?.to_matrix(),
-        );
-        put_matrix(&mut values[11..20], inverse * rotation);
-        let mut mask = 0;
-        for (k, id) in self.slots.iter().enumerate() {
-            let Some(reference) = refs.get(id) else {
-                continue;
-            };
-            let Some(rotation) = reference.rotation.normalized() else {
-                continue;
-            };
-            let p = inverse * (reference.position - hmd.position);
-            if !finite(p) {
-                continue;
-            }
-            let offset = BASE + SLOT * k;
-            values[offset..offset + 3].copy_from_slice(&[p.x, p.y, p.z]);
-            put_matrix(
-                &mut values[offset + 3..offset + SLOT],
-                inverse * rotation.to_matrix(),
-            );
-            mask |= 1 << k;
+        let frame = Frame::measure(&axes, &self.slots, self.torso, sample.dev, refs, params);
+        if frame.mask & HIP_MASK != 0 {
+            self.ensure_hip_subsets();
         }
-        if params.ridge_hip == 1.0
-            && let Some(torso) = self.torso.filter(|&torso| torso != sample.dev)
-            && let Some(slot) = self.torso_slot()
-            && mask & slot != 0
-            && let Some(waist) = refs.get(&ReferenceId::Tracker(torso))
-            && let Some(waist_rotation) = waist.rotation.normalized()
-        {
-            let rotation_w = waist_rotation.to_matrix();
-            let forward = rotation_w * Vec3::new(1.0, 0.0, 0.0);
-            let heading = Vec3::new(forward.x, 0.0, forward.z);
-            let length = heading.norm();
-            if length.is_finite() && length >= 0.2 {
-                let heading = heading * length.recip();
-                let yaw_w = Mat3::new([
-                    [-heading.z, 0.0, -heading.x],
-                    [0.0, 1.0, 0.0],
-                    [heading.x, 0.0, -heading.z],
-                ]);
-                let inverse_w = yaw_w.transpose();
-                let p = inverse_w * (hmd.position - waist.position);
-                values[HIP_START..HIP_START + 3].copy_from_slice(&[p.x, p.y, p.z]);
-                put_matrix(
-                    &mut values[HIP_START + 3..HIP_START + 12],
-                    inverse_w * rotation,
-                );
-                put_matrix(
-                    &mut values[HIP_START + 12..],
-                    rotation_w.transpose() * rotation,
-                );
-                mask |= HIP_MASK;
-                self.ensure_hip_subsets();
-            }
-        }
-        values.iter().all(|v| v.is_finite()).then_some(Frame {
-            mask,
-            values,
-            origin: hmd.position,
-            yaw,
-        })
+        frame.finite()
     }
     pub(super) fn observe(
         &mut self,
@@ -1141,15 +1186,7 @@ impl Ridge {
                             && s.score().is_some_and(|score| score <= params.use_max_m)))
             })
             .collect();
-        usable.sort_by(|&a, &b| {
-            let (a, b) = (&self.subsets[a], &self.subsets[b]);
-            (b.mask & SLOT_MASK)
-                .count_ones()
-                .cmp(&(a.mask & SLOT_MASK).count_ones())
-                .then_with(|| (b.mask & HIP_MASK).cmp(&(a.mask & HIP_MASK)))
-                .then_with(|| b.samples.cmp(&a.samples))
-                .then_with(|| lex_slots(a.mask).cmp(&lex_slots(b.mask)))
-        });
+        usable.sort_by(|&a, &b| preferred(&self.subsets[a], &self.subsets[b]));
         usable
     }
     pub(super) fn usable_masks(&self, frame: &Frame, turn: bool, params: &Params) -> Vec<u8> {
@@ -1177,6 +1214,33 @@ impl Ridge {
         } else {
             Candidate::OutOfRange
         }
+    }
+    /// The combinations that `candidate` can choose with the turn gate, best
+    /// first. It copies what they learned, so later samples do not change it.
+    pub(super) fn learned(&self, params: &Params) -> Option<RidgeLearned> {
+        let mut ready: Vec<_> = self.subsets.iter().filter(|s| s.ready(params)).collect();
+        ready.sort_by(|a, b| preferred(a, b));
+        let subsets: Vec<_> = ready
+            .into_iter()
+            .map(|subset| {
+                let prior = subset
+                    .mixed
+                    .then(|| self.prior_models.get(&subset.mask))
+                    .flatten();
+                let (matrix, weight) = subset.normal(params, prior);
+                LearnedSubset {
+                    mask: subset.mask,
+                    matrix,
+                    weight,
+                    lower: OnceLock::new(),
+                }
+            })
+            .collect();
+        (!subsets.is_empty()).then(|| RidgeLearned {
+            slots: self.slots.clone(),
+            torso: self.torso,
+            subsets,
+        })
     }
     /// Solves one subset again without the inputs that contain the tracker's own
     /// rotation. That rotation is an input of the ordinary fit, so the sums
@@ -1284,6 +1348,71 @@ impl Ridge {
     }
 }
 
+#[derive(Clone, Debug)]
+struct LearnedSubset {
+    mask: u8,
+    matrix: Vec<f64>,
+    weight: f64,
+    /// Factored on first use: most combinations are never chosen.
+    lower: OnceLock<Option<Vec<f64>>>,
+}
+
+/// What one tracker's ridge models had learned at one moment. It answers how
+/// far a later input lies from the samples behind them.
+#[derive(Clone, Debug)]
+pub struct RidgeLearned {
+    slots: Vec<ReferenceId>,
+    torso: Option<u32>,
+    subsets: Vec<LearnedSubset>,
+}
+impl RidgeLearned {
+    /// The leverage of this input in the combination that would be chosen for
+    /// it: `W zᵀ (G + μ W I′)⁻¹ z / d`. Its mean over the training samples is at
+    /// most one, and it grows in directions that they do not cover.
+    pub(super) fn leverage(
+        &self,
+        sample: &TrackerSample,
+        refs: &BTreeMap<ReferenceId, Reference>,
+        params: &Params,
+    ) -> Option<f64> {
+        let axes = Axes::new(sample, refs)?;
+        let frame = Frame::measure(&axes, &self.slots, self.torso, sample.dev, refs, params);
+        let frame = frame.finite()?;
+        let subset = self
+            .subsets
+            .iter()
+            .find(|subset| subset.mask & frame.mask == subset.mask)?;
+        let lower = subset
+            .lower
+            .get_or_init(|| factor(&subset.matrix, dimension(subset.mask)));
+        leverage(lower.as_ref()?, subset.weight, frame.features(subset.mask))
+    }
+}
+
+/// With `L Lᵀ` the penalized matrix, `zᵀ (L Lᵀ)⁻¹ z` is the squared length of
+/// the solution of `L v = z`.
+fn leverage(lower: &[f64], weight: f64, z: Vec<f64>) -> Option<f64> {
+    let d = z.len();
+    let mut v = z;
+    for i in 0..d {
+        let row = &lower[packed(i, 0)..=packed(i, i)];
+        let sum: f64 = row[..i].iter().zip(&v).map(|(a, b)| a * b).sum();
+        v[i] = (v[i] - sum) / row[i];
+    }
+    let value = weight * v.iter().map(|v| v * v).sum::<f64>() / d as f64;
+    value.is_finite().then_some(value)
+}
+
+/// The order in which usable combinations are chosen.
+fn preferred(a: &Subset, b: &Subset) -> Ordering {
+    (b.mask & SLOT_MASK)
+        .count_ones()
+        .cmp(&(a.mask & SLOT_MASK).count_ones())
+        .then_with(|| (b.mask & HIP_MASK).cmp(&(a.mask & HIP_MASK)))
+        .then_with(|| b.samples.cmp(&a.samples))
+        .then_with(|| lex_slots(a.mask).cmp(&lex_slots(b.mask)))
+}
+
 pub(super) fn horizontal(hmd: &Reference) -> Option<Mat3> {
     let rotation = hmd.rotation.normalized()?;
     let forward = rotation.rotate(Vec3::new(0.0, 0.0, -1.0));
@@ -1328,6 +1457,12 @@ fn others(mask: u8) -> impl Iterator<Item = usize> {
 fn dimension(mask: u8) -> usize {
     BASE + SLOT * (mask & SLOT_MASK).count_ones() as usize + HIP * usize::from(mask & HIP_MASK != 0)
 }
+fn slot_bit(slots: &[ReferenceId], dev: u32) -> Option<u8> {
+    slots
+        .iter()
+        .position(|slot| *slot == ReferenceId::Tracker(dev))
+        .map(|slot| 1 << slot)
+}
 fn valid_mask(mask: u8, torso_slot: Option<u8>) -> bool {
     mask & HIP_MASK == 0 || torso_slot.is_some_and(|slot| mask & slot != 0)
 }
@@ -1348,9 +1483,8 @@ fn micros(seconds: f64) -> u64 {
     (seconds * 1_000_000.0) as u64
 }
 
-/// Cholesky of a packed symmetric matrix, with `N` right-hand sides.
-fn solve<const N: usize>(matrix: &[f64], rhs: &[[f64; N]]) -> Option<Vec<[f64; N]>> {
-    let d = rhs.len();
+/// The lower triangle of the Cholesky factor of a packed symmetric matrix.
+fn factor(matrix: &[f64], d: usize) -> Option<Vec<f64>> {
     if matrix.len() != d * (d + 1) / 2 {
         return None;
     }
@@ -1375,6 +1509,13 @@ fn solve<const N: usize>(matrix: &[f64], rhs: &[[f64; N]]) -> Option<Vec<[f64; N
             lower[packed(i, j)] = value;
         }
     }
+    Some(lower)
+}
+
+/// Solves a packed symmetric system with `N` right-hand sides.
+fn solve<const N: usize>(matrix: &[f64], rhs: &[[f64; N]]) -> Option<Vec<[f64; N]>> {
+    let d = rhs.len();
+    let lower = factor(matrix, d)?;
     let mut solution = vec![[0.0; N]; d];
     for k in 0..N {
         for i in 0..d {
@@ -1404,6 +1545,8 @@ mod le17_tests;
 #[cfg(test)]
 #[path = "../../tests/common/loss_ridge_body.rs"]
 pub(super) mod leg_body;
+#[cfg(test)]
+mod leverage_tests;
 #[cfg(test)]
 mod others_tests;
 #[cfg(test)]
