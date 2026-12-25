@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::update::provenance::ProvenanceFailure;
 use crate::windows_path::{self, CompareError};
 
 pub const APP_ID: &str = "{85D42131-E667-4ED4-A17F-1886E05D6D74}";
@@ -63,6 +64,36 @@ impl CheckResult {
             Self::SteamVrRunning => "インストーラーの確認　結果 SteamVR が動作中",
             Self::Unknown => "インストーラーの確認　結果 確認できませんでした",
         }
+    }
+}
+
+/// Result of `installer verify`, which `release.yml` runs on a freshly built installer
+/// (docs/design/release.md 16.8). Codes start at 30 to stay clear of `prepare` and `uninstall`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VerifyResult {
+    Confirmed,
+    Rejected(ProvenanceFailure),
+    UnreadableFile,
+}
+
+impl VerifyResult {
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Self::Confirmed => 0,
+            // The workflow retries only this one: its clock can lag behind the log.
+            Self::Rejected(ProvenanceFailure::Clock) => 31,
+            Self::Rejected(_) => 30,
+            Self::UnreadableFile => 32,
+        }
+    }
+
+    pub fn line(self) -> String {
+        let reason = match self {
+            Self::Confirmed => return "来歴の証明を確認しました".to_owned(),
+            Self::Rejected(failure) => failure.log_category(),
+            Self::UnreadableFile => "ファイルを読めない",
+        };
+        format!("来歴の証明を確認できませんでした　{reason}")
     }
 }
 
@@ -543,6 +574,35 @@ mod tests {
                     }
                 );
             }
+        }
+    }
+
+    #[test]
+    fn verify_codes_separate_the_retryable_clock_and_unreadable_files() {
+        for (result, code, line) in [
+            (VerifyResult::Confirmed, 0, "来歴の証明を確認しました"),
+            (
+                VerifyResult::Rejected(ProvenanceFailure::DifferentFile),
+                30,
+                "来歴の証明を確認できませんでした　ファイルが違う",
+            ),
+            (
+                VerifyResult::Rejected(ProvenanceFailure::Component),
+                30,
+                "来歴の証明を確認できませんでした　検証の部品",
+            ),
+            (
+                VerifyResult::Rejected(ProvenanceFailure::Clock),
+                31,
+                "来歴の証明を確認できませんでした　PC の時計",
+            ),
+            (
+                VerifyResult::UnreadableFile,
+                32,
+                "来歴の証明を確認できませんでした　ファイルを読めない",
+            ),
+        ] {
+            assert_eq!((result.exit_code(), result.line().as_str()), (code, line));
         }
     }
 
