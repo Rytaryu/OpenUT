@@ -26,8 +26,12 @@ fn variants_inherit_global_settings_and_override_regardless_of_argument_order() 
     assert_eq!(first.name, "first");
     assert_eq!(first.method, Method::Joint);
     assert_eq!(first.gate, Gate::Turn);
-    assert_eq!(first.params.turn_deg, 20.0);
-    assert_eq!(second.params.turn_deg, 5.0);
+    assert_eq!(first.params.turn_torso_deg, 20.0);
+    assert_eq!(first.params.turn_foot_deg, 20.0);
+    assert_eq!(first.params.turn_undecided_deg, 20.0);
+    assert_eq!(second.params.turn_torso_deg, 5.0);
+    assert_eq!(second.params.turn_foot_deg, 5.0);
+    assert_eq!(second.params.turn_undecided_deg, 5.0);
     assert_eq!(second.method, Method::Ridge);
     assert_eq!(second.gate, Gate::Score);
     assert_eq!(first.params.ridge_mu, 0.01);
@@ -142,5 +146,136 @@ fn all_ridge_provisional_names_are_available_per_variant() {
             parse(&["night", "--variant", &format!("v=ridge,{setting}")]).is_ok(),
             "{setting}"
         );
+    }
+}
+
+fn turn_angles(params: &Params) -> [f64; 3] {
+    [
+        params.turn_torso_deg,
+        params.turn_foot_deg,
+        params.turn_undecided_deg,
+    ]
+}
+
+#[test]
+fn part_turn_cli_names_and_alias_apply_in_written_order_with_variant_priority() {
+    assert_eq!(
+        turn_angles(&parse(&["night"]).unwrap().params),
+        [5.0, 10.0, 10.0]
+    );
+    for (first, second, expected) in [
+        ("turn_deg=10", "turn_torso_deg=3", [3.0, 10.0, 10.0]),
+        ("turn_torso_deg=3", "turn_deg=10", [10.0, 10.0, 10.0]),
+    ] {
+        let options = parse(&["night", "--set", first, "--set", second]).unwrap();
+        assert_eq!(turn_angles(&options.params), expected);
+        let value = format!("test=ridge,gate=turn,{first},{second}");
+        let options = parse(&["night", "--variant", &value]).unwrap();
+        assert_eq!(turn_angles(&options.variants[0].params), expected);
+    }
+    let options = parse(&[
+        "night",
+        "--variant",
+        "test=ridge,turn_torso_deg=2.25,turn_foot_deg=0",
+        "--set",
+        "turn_deg=180",
+    ])
+    .unwrap();
+    assert_eq!(turn_angles(&options.params), [180.0; 3]);
+    assert_eq!(turn_angles(&options.variants[0].params), [2.25, 0.0, 180.0]);
+}
+
+#[test]
+fn part_turn_cli_angles_accept_closed_endpoints_and_decimals_but_reject_invalid_or_duplicate_names()
+{
+    for name in [
+        "turn_deg",
+        "turn_torso_deg",
+        "turn_foot_deg",
+        "turn_undecided_deg",
+    ] {
+        for value in ["0", "180", "2.25"] {
+            let setting = format!("{name}={value}");
+            assert!(parse(&["night", "--set", &setting]).is_ok(), "{setting}");
+            assert!(
+                parse(&["night", "--variant", &format!("test=ridge,{setting}")]).is_ok(),
+                "{setting}"
+            );
+        }
+        for value in ["-0.1", "180.1", "NaN", "inf", "private-invalid-angle"] {
+            let setting = format!("{name}={value}");
+            assert!(parse(&["night", "--set", &setting]).is_err(), "{setting}");
+            assert!(
+                parse(&["night", "--variant", &format!("test=ridge,{setting}")]).is_err(),
+                "{setting}"
+            );
+        }
+        let setting = format!("{name}=10");
+        assert!(parse(&["night", "--set", &setting, "--set", &setting]).is_err());
+        assert!(
+            parse(&[
+                "night",
+                "--variant",
+                &format!("test=ridge,{setting},{setting}")
+            ])
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn reported_settings_drop_part_angles_that_a_later_turn_deg_replaced() {
+    let set = |values: &[(&str, &str)]| -> BTreeMap<String, String> {
+        values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    for (first, second, expected) in [
+        (
+            "turn_deg=10",
+            "turn_torso_deg=3",
+            set(&[("turn_deg", "10"), ("turn_torso_deg", "3")]),
+        ),
+        (
+            "turn_torso_deg=3",
+            "turn_deg=10",
+            set(&[("turn_deg", "10")]),
+        ),
+    ] {
+        let options = parse(&["night", "--set", first, "--set", second]).unwrap();
+        assert_eq!(options.overrides, expected);
+        let value = format!("test=ridge,{first},{second}");
+        let options = parse(&["night", "--variant", &value]).unwrap();
+        assert_eq!(options.variants[0].overrides, expected);
+        // A variant starts from the global settings, then applies its own.
+        let value = format!("test=ridge,{second}");
+        let options = parse(&["night", "--set", first, "--variant", &value]).unwrap();
+        assert_eq!(options.variants[0].overrides, expected);
+    }
+    // A replaced name is still a repeated name.
+    let repeated = ["turn_foot_deg=3", "turn_deg=10", "turn_foot_deg=4"];
+    let mut args = vec!["night"];
+    for value in repeated {
+        args.extend(["--set", value]);
+    }
+    assert!(parse(&args).is_err());
+    let value = format!("test=ridge,{}", repeated.join(","));
+    assert!(parse(&["night", "--variant", &value]).is_err());
+}
+
+#[test]
+fn part_turn_help_names_the_defaults_alias_and_order() {
+    for word in [
+        "turn_torso_deg",
+        "turn_foot_deg",
+        "turn_undecided_deg",
+        "turn_deg",
+        "既定 5°",
+        "既定 10°",
+        "書いた順",
+        "0〜180°",
+    ] {
+        assert!(HELP.contains(word), "{word}");
     }
 }

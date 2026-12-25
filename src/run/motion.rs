@@ -36,6 +36,9 @@ pub(super) fn settings(config: crate::config::RunConfig) -> Settings {
         estimate_runaway: config.estimate.runaway,
         estimate_method: config.estimate.method,
         estimate_gate: config.estimate.gate,
+        estimate_turn_torso_deg: config.estimate.turn_torso_deg,
+        estimate_turn_foot_deg: config.estimate.turn_foot_deg,
+        estimate_turn_undecided_deg: config.estimate.turn_undecided_deg,
     }
 }
 
@@ -153,6 +156,9 @@ impl MotionRecording {
                     estimate_runaway: false,
                     estimate_method: crate::config::EstimateMethod::Joint,
                     estimate_gate: crate::config::EstimateGate::Score,
+                    estimate_turn_torso_deg: 10,
+                    estimate_turn_foot_deg: 10,
+                    estimate_turn_undecided_deg: 10,
                 };
                 let initial_space = Space {
                     t: 0,

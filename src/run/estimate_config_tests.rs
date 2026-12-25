@@ -161,6 +161,9 @@ fn explicit_joint_score_preserves_the_pre_le20_encoded_wire() {
             method: crate::config::EstimateMethod::Joint,
             gate: crate::config::EstimateGate::Score,
             history: true,
+            turn_torso_deg: 5,
+            turn_foot_deg: 10,
+            turn_undecided_deg: 10,
         },
         ..RunConfig::default()
     });

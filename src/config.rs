@@ -125,6 +125,9 @@ pub struct EstimateSettings {
     pub method: EstimateMethod,
     pub gate: EstimateGate,
     pub history: bool,
+    pub turn_torso_deg: u16,
+    pub turn_foot_deg: u16,
+    pub turn_undecided_deg: u16,
 }
 
 impl Default for EstimateSettings {
@@ -136,6 +139,9 @@ impl Default for EstimateSettings {
             method: EstimateMethod::Ridge,
             gate: EstimateGate::Turn,
             history: true,
+            turn_torso_deg: 5,
+            turn_foot_deg: 10,
+            turn_undecided_deg: 10,
         }
     }
 }
@@ -239,7 +245,7 @@ impl ConfigWarning {
                 "record.motion は true または false にしてください。false を使います。"
             }
             Self::Estimate => {
-                "estimate.mode は 'hold' か 'estimate'、report は 'rotation_only' か 'tracked'、runaway と history は true または false、method は 'joint' か 'ridge'、gate は 'score' か 'turn' にしてください。不正な項目には既定値を使います。"
+                "estimate.mode は 'hold' か 'estimate'、report は 'rotation_only' か 'tracked'、runaway と history は true または false、method は 'joint' か 'ridge'、gate は 'score' か 'turn'、turn_torso_deg、turn_foot_deg、turn_undecided_deg は 0〜180 の整数にしてください。不正な項目には既定値を使います。"
             }
             Self::AxisMap => {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
@@ -345,6 +351,9 @@ struct EstimateFile {
     method: Option<Value>,
     gate: Option<Value>,
     history: Option<Value>,
+    turn_torso_deg: Option<Value>,
+    turn_foot_deg: Option<Value>,
+    turn_undecided_deg: Option<Value>,
 }
 
 impl EstimateFile {
@@ -387,12 +396,25 @@ impl EstimateFile {
                 "turn" => Some(EstimateGate::Turn),
                 _ => None,
             });
+        let angle = |value: &Option<Value>| {
+            value
+                .as_ref()
+                .and_then(Value::as_integer)
+                .filter(|value| (0..=180).contains(value))
+                .map(|value| value as u16)
+        };
+        let turn_torso_deg = angle(&self.turn_torso_deg);
+        let turn_foot_deg = angle(&self.turn_foot_deg);
+        let turn_undecided_deg = angle(&self.turn_undecided_deg);
         let invalid = (self.mode.is_some() && mode.is_none())
             || (self.report.is_some() && report.is_none())
             || (self.runaway.is_some() && runaway.is_none())
             || (self.method.is_some() && method.is_none())
             || (self.gate.is_some() && gate.is_none())
-            || (self.history.is_some() && history.is_none());
+            || (self.history.is_some() && history.is_none())
+            || (self.turn_torso_deg.is_some() && turn_torso_deg.is_none())
+            || (self.turn_foot_deg.is_some() && turn_foot_deg.is_none())
+            || (self.turn_undecided_deg.is_some() && turn_undecided_deg.is_none());
         (
             EstimateSettings {
                 mode: mode.unwrap_or(EstimateSettings::default().mode),
@@ -401,6 +423,11 @@ impl EstimateFile {
                 method: method.unwrap_or(EstimateSettings::default().method),
                 gate: gate.unwrap_or(EstimateSettings::default().gate),
                 history: history.unwrap_or(EstimateSettings::default().history),
+                turn_torso_deg: turn_torso_deg
+                    .unwrap_or(EstimateSettings::default().turn_torso_deg),
+                turn_foot_deg: turn_foot_deg.unwrap_or(EstimateSettings::default().turn_foot_deg),
+                turn_undecided_deg: turn_undecided_deg
+                    .unwrap_or(EstimateSettings::default().turn_undecided_deg),
             },
             invalid.then_some(ConfigWarning::Estimate),
         )

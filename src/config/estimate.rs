@@ -334,3 +334,100 @@ mod variant_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use crate::config::{ConfigWarning, EstimateSettings};
+
+    fn angles(settings: EstimateSettings) -> [u16; 3] {
+        [
+            settings.turn_torso_deg,
+            settings.turn_foot_deg,
+            settings.turn_undecided_deg,
+        ]
+    }
+
+    #[test]
+    fn part_turn_angles_have_independent_integer_defaults_and_no_file_alias() {
+        for text in [
+            "",
+            "[estimate]",
+            "[estimate]\nturn_deg=1",
+            "[estimate]\nturn_deg='ignored'",
+        ] {
+            let (config, warning) = RunConfig::parse_with_warning(text).unwrap();
+            assert_eq!(angles(config.estimate), [5, 10, 10]);
+            assert_eq!(warning, None);
+        }
+        for value in [0, 1, 179, 180] {
+            let text = format!(
+                "[estimate]\nturn_torso_deg={value}\nturn_foot_deg={value}\nturn_undecided_deg={value}"
+            );
+            let (config, warning) = RunConfig::parse_with_warning(&text).unwrap();
+            assert_eq!(angles(config.estimate), [value; 3]);
+            assert_eq!(warning, None);
+        }
+    }
+
+    #[test]
+    fn invalid_part_turn_angles_warn_once_and_restore_only_that_field() {
+        let names = ["turn_torso_deg", "turn_foot_deg", "turn_undecided_deg"];
+        for (invalid_index, name) in names.iter().enumerate() {
+            for invalid in [
+                "1.5",
+                "'private-invalid-angle'",
+                "-1",
+                "181",
+                "true",
+                "[]",
+                "{}",
+            ] {
+                let mut text =
+                    "[bridge]\nport=12345\n[estimate]\nrunaway=true\nhistory=false\n".to_owned();
+                for (index, field) in names.iter().enumerate() {
+                    text.push_str(&format!(
+                        "{field}={}\n",
+                        if index == invalid_index {
+                            invalid.to_owned()
+                        } else {
+                            (20 + index).to_string()
+                        }
+                    ));
+                }
+                let (config, warning) = RunConfig::parse_with_warning(&text).unwrap();
+                let mut expected = [20, 21, 22];
+                expected[invalid_index] = [5, 10, 10][invalid_index];
+                assert_eq!(angles(config.estimate), expected, "{name}={invalid}");
+                assert_eq!(warning, Some(ConfigWarning::Estimate));
+                assert_eq!(config.port, 12345);
+                assert!(config.estimate.runaway);
+                assert!(!config.estimate.history);
+                assert!(!warning.unwrap().message().contains("private-invalid-angle"));
+            }
+        }
+        let (_, warning) = RunConfig::parse_with_warning(
+            "[estimate]\nturn_torso_deg=-1\nturn_foot_deg=181\nturn_undecided_deg=1.5",
+        )
+        .unwrap();
+        assert_eq!(warning, Some(ConfigWarning::Estimate));
+    }
+
+    #[test]
+    fn changing_only_estimate_mode_preserves_all_part_turn_values() -> io::Result<()> {
+        let directory = crate::paths::TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        let original =
+            "[estimate]\nturn_torso_deg=0 # retained\nturn_foot_deg=180\nturn_undecided_deg=7\n";
+        fs::write(&path, original)?;
+        RunConfig::save_estimate_mode(&path, EstimateMode::Hold)?;
+        let (config, warning) = RunConfig::read(Some(&path));
+        assert_eq!(warning, None);
+        assert_eq!(angles(config.estimate), [0, 180, 7]);
+        assert!(
+            fs::read_to_string(&path)?
+                .contains("turn_torso_deg=0 # retained\nturn_foot_deg=180\nturn_undecided_deg=7\n")
+        );
+        Ok(())
+    }
+}

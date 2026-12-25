@@ -13,6 +13,10 @@ mod leg;
 // defaults are reported separately below without replacing the old goals.
 fn legacy_params() -> Params {
     Params {
+        // LE-23 keeps this pre-change corpus at its original global 10 degrees.
+        turn_torso_deg: 10.0,
+        turn_foot_deg: 10.0,
+        turn_undecided_deg: 10.0,
         ridge_refs: 1.0,
         ridge_hip: 0.0,
         ridge_mu: 0.001,
@@ -664,7 +668,14 @@ fn legacy_ridge_fixture_keeps_the_pre_le17_values_explicit() {
     assert_eq!(params.ridge_ready_samples, 600);
     assert_eq!(params.ridge_offset_tau_s, 3.0);
     assert_eq!(params.ridge_range_margin, 0.1);
-    assert_eq!(params.turn_deg, 10.0);
+    assert_eq!(
+        (
+            params.turn_torso_deg,
+            params.turn_foot_deg,
+            params.turn_undecided_deg
+        ),
+        (10.0, 10.0, 10.0)
+    );
 }
 
 fn established_ridge_loss() -> (Estimator, u64, EstimateOutput) {

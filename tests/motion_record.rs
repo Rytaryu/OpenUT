@@ -22,6 +22,9 @@ fn header() -> Header {
             estimate_runaway: false,
             estimate_method: openut::config::EstimateMethod::Joint,
             estimate_gate: openut::config::EstimateGate::Score,
+            estimate_turn_torso_deg: 10,
+            estimate_turn_foot_deg: 10,
+            estimate_turn_undecided_deg: 10,
         },
     )
 }

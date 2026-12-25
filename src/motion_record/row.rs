@@ -80,6 +80,9 @@ const SETTINGS: &[&str] = &[
     "estimate_runaway",
     "estimate_method",
     "estimate_gate",
+    "estimate_turn_torso_deg",
+    "estimate_turn_foot_deg",
+    "estimate_turn_undecided_deg",
 ];
 const VR_DEVICE: &[&str] = &["i", "c", "hand", "on", "ok", "r", "p", "q", "worn"];
 
@@ -254,6 +257,9 @@ mod setting_tests {
     fn historical_header_settings_still_default_to_hold() {
         let settings: crate::motion_record::Settings = serde_json::from_str(r#"{"send_velocity":false,"angular_velocity":"off","extra_prediction_ms":0,"stop_horizon_ms":0}"#).unwrap();
         assert_eq!(settings.estimate_mode, EstimateMode::Hold);
+        assert_eq!(settings.estimate_turn_torso_deg, 10);
+        assert_eq!(settings.estimate_turn_foot_deg, 10);
+        assert_eq!(settings.estimate_turn_undecided_deg, 10);
         assert_eq!(
             crate::config::EstimateSettings::default().mode,
             EstimateMode::Estimate
@@ -280,6 +286,9 @@ mod variant_tests {
             estimate_runaway: false,
             estimate_method: EstimateMethod::Ridge,
             estimate_gate: EstimateGate::Turn,
+            estimate_turn_torso_deg: 0,
+            estimate_turn_foot_deg: 180,
+            estimate_turn_undecided_deg: 7,
         };
         let header = Row::Header(Header::new(
             "test",
@@ -295,6 +304,10 @@ mod variant_tests {
         let value: Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(value["settings"]["estimate_method"], "ridge");
         assert_eq!(value["settings"]["estimate_gate"], "turn");
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["settings"]["estimate_turn_torso_deg"], 0);
+        assert_eq!(value["settings"]["estimate_turn_foot_deg"], 180);
+        assert_eq!(value["settings"]["estimate_turn_undecided_deg"], 7);
         for (kind, reason, expected) in [
             (EventKind::Hold, None, None),
             (EventKind::Hold, Some(Reason::Still), Some("still")),
@@ -341,5 +354,8 @@ mod variant_tests {
         let historical: Settings = serde_json::from_str(r#"{"send_velocity":false,"angular_velocity":"off","extra_prediction_ms":0,"stop_horizon_ms":0}"#).unwrap();
         assert_eq!(historical.estimate_method, EstimateMethod::Joint);
         assert_eq!(historical.estimate_gate, EstimateGate::Score);
+        assert_eq!(historical.estimate_turn_torso_deg, 10);
+        assert_eq!(historical.estimate_turn_foot_deg, 10);
+        assert_eq!(historical.estimate_turn_undecided_deg, 10);
     }
 }
