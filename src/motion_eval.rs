@@ -1,6 +1,7 @@
 //! Coordinate-free, deterministic offline evaluation of motion recordings.
 
 mod comparison;
+mod dense;
 mod long;
 mod prior;
 mod prior_diagnostics;
@@ -16,13 +17,15 @@ use std::path::PathBuf;
 
 use openut_space::estimate::{Gate, Method, Params};
 
+pub use dense::{DenseSettings, Range, Segment, Skip};
 pub use long::{LongSettings, Unseen};
 pub use report::Report;
 pub use select::{GridWindow, Rejected, select_windows};
 
-pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap] [--runaways] [--long]";
+pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap] [--runaways] [--long] [--dense SECONDS [--lengths SECONDS,...] [--together-feet] [--segment NAME=NIGHT:FROM-TO]... [--skip NIGHT:FROM-TO[:SLOT]]...]";
 pub const RUNAWAYS_HELP: &str = "--runaways で走り出しと止めへの入りの一覧、方式ごとの検知と取り違えの見込みを出力します（--intervals、--together、--cv とは併用できません）。\n正解の距離は --set runaway_label_far_m=3.0 で指定でき、--variant 内では指定できません。";
-pub const LONG_HELP: &str = "--long で、最長 15 分隠した場合の評価を出力します（--together、--cv、--runaways とは併用できません）。10 分ごとに区間を始め、1 台だけ（one）、足首の 2 台（feet）、すべてのトラッカー（all）を別々に隠します。\n部位と姿勢ごとに、誤差が 10 cm 以下だった時間の割合、30 cm を超えた時間の割合、1 m を超えた秒数、隠してからの時間ごとの誤差、区間の終わりの誤差、トラッカーがじっとしているあいだに推定の位置が動いた量を集計します。姿勢は HMD の高さで low、sit、stand に分け、HMD を使えない時間は unknown に入れます。\n--intervals も指定すると、集計表の代わりに、区間で隠したトラッカーごとに 1 行の JSON を出力します（JSON Lines）。\n--set で long_step_s（区間を始める間隔、既定 600 秒）、long_max_s（区間の最長、既定 900 秒）、long_learn_s（区間を始めるまでの学習の時間、既定 300 秒）、long_truth_guard_s（正しい位置が分からない姿勢のあと、誤差を数えない時間、既定 5 秒）、posture_low_m（low と sit の境、既定 0.8 m）、posture_stand_m（sit と stand の境、既定 1.4 m）を指定できます。--variant 内では指定できません。\n--variant 内では unseen=low（姿勢が low の時刻を学習に使わない）と yaw_drift=度/分（隠したトラッカーの向きを、鉛直の軸まわりに一定の速さで回す。0〜60）を指定できます。";
+pub const LONG_HELP: &str = "--long で、最長 15 分隠した場合の評価を出力します（--together、--cv、--runaways とは併用できません）。10 分ごとに区間を始め、1 台だけ（one）、足首の 2 台（feet）、すべてのトラッカー（all）を別々に隠します。\n部位と姿勢ごとに、誤差が 10 cm 以下だった時間の割合、30 cm を超えた時間の割合、1 m を超えた秒数、隠してからの時間ごとの誤差、区間の終わりの誤差、トラッカーがじっとしているあいだに推定の位置が動いた量を集計します。姿勢は HMD の高さで low、sit、stand に分け、HMD を使えない時間は unknown に入れます。\n--intervals も指定すると、集計表の代わりに、区間で隠したトラッカーごとに 1 行の JSON を出力します（JSON Lines）。\n--set で long_step_s（区間を始める間隔、既定 600 秒）、long_max_s（区間の最長、既定 900 秒）、long_learn_s（区間を始めるまでの学習の時間、既定 300 秒）、long_truth_guard_s（正しい位置が分からない姿勢のあと、誤差を数えない時間、既定 5 秒）、posture_low_m（low と sit の境、既定 0.8 m）、posture_stand_m（sit と stand の境、既定 1.4 m）を指定できます。--variant 内では指定できません。\n--variant 内では unseen=low、unseen=sit、unseen=stand（その姿勢の時刻を学習に使わない）と yaw_drift=度/分（隠したトラッカーの向きを、鉛直の軸まわりに一定の速さで回す。0〜60）を指定できます。";
+pub const DENSE_HELP: &str = "--dense SECONDS で、記録の初めから SECONDS 秒（1〜30）ごとに始まる区間を喪失に見立てて評価します（--long、--cv、--runaways とは併用できません）。区間は重なります。どの方式も同じ区間で比較します。\n--lengths で区間の長さを 0.6、3、10、30、90 秒から選びます。既定は 10,30 です。\n区間ではトラッカーを 1 台ずつ隠します（one）。--together を指定すると、すべてのトラッカーを隠した評価（all）を追加します。--together-feet を指定すると、足首の 2 台を隠した評価（feet）を追加します。胴のトラッカーが決まる前に始まる区間では feet の評価を行わず、数だけを出力します。\n集計表では区間を部位、動き、novel、posture などで分けます。\nnovel は区間の姿勢を区間が始まるまでに学習していたかを表します。学習した姿勢から離れている度合い（てこ比）が novel_lev 以下の時間が 90% 以上なら in、novel_lev を超える時間が 50% 以上なら out、どちらでもなければ edge です。区間の始まりで推定のモデルを使えなければ none です。novel_lev は --set で指定できます（既定 8）。\nposture は区間の中でいちばん長かった姿勢です。HMD の高さで low、sit、stand に分け、HMD を使えない時間は unknown に入れます。--set で posture_low_m（low と sit の境、既定 0.8 m）と posture_stand_m（sit と stand の境、既定 1.4 m）を指定できます。\n--segment NAME=NIGHT:FROM-TO で、記録の範囲に名前を付けます。長さの半分以上がこの範囲に入る区間は、ほかの区間と分けて集計します。\n--skip NIGHT:FROM-TO で、記録された位置が正しくない範囲を指定します。この範囲に重なる区間は集計せず、数だけを出力します。末尾に :SLOT を付けると、そのトラッカーの区間だけを除きます。SLOT は表の tracker の / の前の文字です。\nNIGHT は PATH の順番（1 から）、FROM と TO は記録の始まりからの秒数です。--segment と --skip は繰り返して指定できます。\n集計表には区間の数、区間の始まりがある 5 分の枠の数、区間の終わりの誤差、誤差が 10 cm 以下だった時間と 30 cm を超えた時間の割合、終わりの誤差が位置の固定より 10 cm 以上大きい区間の割合を出力します。\n--intervals も指定すると、集計表の代わりに、区間で隠したトラッカーごとに 1 行の JSON を出力します（JSON Lines）。各行には --dense を付けないときの項目に加えて、set（隠し方）、part（部位）、novel、segment、posture、block（区間の始まりがある 5 分の枠の番号。0 から）があります。位置の固定と各方式には over_30 と within_10（%）を追加します。\n--variant 内では unseen=low、unseen=sit、unseen=stand（その姿勢の時刻を学習に使わない）を指定できます。";
 pub const HELP: &str = "動きの記録を再生し、喪失中の位置推定と位置の固定を比較します。座標は出力せず、入力を書き換えません。PATHにはJSONL、gzipで圧縮した記録、またはセッションのフォルダーを指定します。複数のPATHは別々の記録として再生します。\n--json で集計結果をJSONで出力します。\n--set NAME=VALUE ですべての方式に共通の仮の値を指定します。\n--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]... で比較する方式を指定します。繰り返して指定できます。先頭の NAME には英数字と _ を使い、方式ごとに別の名前を付けます。METHOD は joint または ridge、gate は score または turn です。--variant 内の値を --set より優先します。\n角度は turn_torso_deg（胴、既定 5°）、turn_foot_deg（足首、既定 10°）、turn_undecided_deg（部位未決、既定 10°）で指定します。--set と --variant 内で 0〜180° の値を指定でき、小数も使えます。\nturn_deg は 3 つを同じ角度にする別名です。書いた順に適用し、同じ名前の重複はエラーです。以前の ridge,gate=turn と比較するときは turn_deg=10 を指定してください。\n--intervals で集計表の代わりに区間ごとの JSON Lines を出力します。各方式の turn_deg はその区間で使った角度、turn_s はその角度に届くまでの秒数です。\nswitches は推定に使う組を切り替えた回数です。model_swaps は、推定に使うモデルがリッジ回帰と参照ごとの関節モデルのあいだで切り替わった回数です。swap_cm は、model_swaps で数えた切り替わりの時点で、直前に出力した位置と新しいモデルの予測位置がどれだけ離れていたかの最大値（cm）です。model_swaps が 0 の区間では swap_cm は null です。比較表の「行き来」は model_swaps の回数です。\n--together で他の OpenUT トラッカーも同時に隠した評価を追加します。\n--cv で夜ごとの交差検証を行います。1つの PATH を1夜として扱います。PATH が3つ以上、--variant が2つ以上必要です。\nリッジ回帰の評価では、--prior chain で各 PATH を1夜として渡した順に並べ、部位ごとに保存条件を満たす過去の夜から最新の学習記録を使います。最初の夜は記録なしです。\n--prior cyclic は過去に条件を満たす夜がない部位で、最後の夜から逆順に記録を選びます。未来の夜の記録を使うため、実際のランタイムより良い結果になる場合があります。夜が3つ以上あるときは chain を使ってください。\n--prior-swap は --prior と一緒に指定し、学習記録の左足と右足を入れ替えます。\n--variant ridge_np=ridge,gate=turn,prior=0 で、学習記録を使わない方式を比較に追加できます。\n--prior を指定した場合だけ、夜・方式ごとの部位が決まるまでの秒数、未決の理由、変更回数と、トラッカーごとの記録の使用状況を表示します。確認で拒否した記録は誤差 r_p（cm）も表示します。--intervals も指定すると、part（区間の始まりの部位）、prior（used の組で学習記録を使用）、hip（同じ組で腰の座標の特徴を使用）を追加します。prior と hip は区間で最初に推定に使った組の値です。used が ridge でない区間では途中でリッジ回帰を使っても両方 false です。座標は出力しません。\n--variant を付けない評価の既定は joint,gate=score です。ランタイムの既定 ridge,gate=turn とは異なります。";
 const READ_ERROR: &str = "動きの記録を読めませんでした。";
 const WRITE_ERROR: &str = "評価結果を表示できませんでした。";
@@ -59,7 +62,9 @@ pub struct Options {
     pub runaways: bool,
     pub runaway_label_far_m: f64,
     pub long: bool,
+    /// Its posture bounds also apply to `--dense`.
     pub long_settings: LongSettings,
+    pub dense: Option<DenseSettings>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,12 +132,8 @@ fn parse_variant(value: &str, options: &Options) -> Result<Variant, String> {
         }
         match name {
             "runaway_label_far_m" => return Err(error()),
-            "unseen" if options.long => {
-                variant.unseen = match value {
-                    "none" => Unseen::None,
-                    "low" => Unseen::Low,
-                    _ => return Err(error()),
-                };
+            "unseen" if options.long || options.dense.is_some() => {
+                variant.unseen = Unseen::parse(value).ok_or_else(error)?;
             }
             "yaw_drift" if options.long => {
                 variant.yaw_drift = value
@@ -179,6 +180,7 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
         runaway_label_far_m: 3.0,
         long: false,
         long_settings: LongSettings::default(),
+        dense: None,
     };
     let args: Vec<_> = args.collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -188,6 +190,7 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
     let mut operands = false;
     let mut variants = Vec::new();
     let mut set_names = BTreeSet::new();
+    let mut dense = dense::Arguments::default();
     let setting_error = || "推定の設定名または設定値を確認できませんでした。".to_owned();
     while let Some(arg) = args.next() {
         if operands {
@@ -203,6 +206,8 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
             options.runaways = true;
         } else if arg == "--long" && !options.long {
             options.long = true;
+        } else if dense::Arguments::has(&arg) {
+            dense.take(&arg, &mut args)?;
         } else if arg == "--intervals" && !options.intervals {
             options.intervals = true;
         } else if arg == "--together" && !options.together {
@@ -240,6 +245,8 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
                     .long_settings
                     .set(name, value)
                     .ok_or_else(setting_error)?;
+            } else if name == "novel_lev" {
+                dense.set_novel_lev(value).ok_or_else(setting_error)?;
             } else if name == "runaway" {
                 options.runaway = match value {
                     "true" => true,
@@ -271,11 +278,19 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
     if options.long && (options.together || options.cv || options.runaways) {
         return Err(USAGE.to_owned());
     }
+    options.dense = dense.finish(options.paths.len())?;
+    let dense = options.dense.is_some();
+    if dense && (options.long || options.cv || options.runaways) {
+        return Err(USAGE.to_owned());
+    }
     // These values have no effect on the other evaluations, so they stay
     // unknown names there.
-    if (!options.long && set_names.iter().any(|name| LongSettings::has(name)))
-        || !options.long_settings.valid()
-    {
+    let used = |name: &String| match name.as_str() {
+        "novel_lev" => dense,
+        "posture_low_m" | "posture_stand_m" => dense || options.long,
+        name => options.long || !LongSettings::has(name),
+    };
+    if !set_names.iter().all(used) || !options.long_settings.valid() {
         return Err(setting_error());
     }
     for value in variants {
@@ -305,8 +320,11 @@ pub fn run_with_diagnostics(
     diagnostics: &mut impl Write,
 ) -> Result<(), String> {
     let Some(options) = parse_args(args)? else {
-        return writeln!(out, "{USAGE}\n{HELP}\n{RUNAWAYS_HELP}\n{LONG_HELP}")
-            .map_err(|_| WRITE_ERROR.to_owned());
+        return writeln!(
+            out,
+            "{USAGE}\n{HELP}\n{RUNAWAYS_HELP}\n{LONG_HELP}\n{DENSE_HELP}"
+        )
+        .map_err(|_| WRITE_ERROR.to_owned());
     };
     if options.runaways {
         let report = runaways::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
@@ -341,6 +359,25 @@ pub fn run_with_diagnostics(
             long::report::write_json(&report, out)
         } else {
             long::report::write_text(&report, out)
+        }
+        .map_err(|_| WRITE_ERROR.to_owned());
+    }
+    if let Some(dense) = &options.dense {
+        let report = dense::evaluate(&options, dense).map_err(|_| READ_ERROR.to_owned())?;
+        if report.skipped.unjoined_segments != 0 {
+            writeln!(
+                diagnostics,
+                "{}",
+                crate::motion_record::ReadError::HeaderMismatch
+            )
+            .map_err(|_| WRITE_ERROR.to_owned())?;
+        }
+        return if options.intervals {
+            dense::report::write_intervals(&report, out)
+        } else if options.json {
+            dense::report::write_json(&report, out)
+        } else {
+            dense::report::write_text(&report, out)
         }
         .map_err(|_| WRITE_ERROR.to_owned());
     }

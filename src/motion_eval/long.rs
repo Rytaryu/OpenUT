@@ -21,12 +21,12 @@ use report::LongReport;
 
 const SECOND: u64 = 1_000_000;
 /// One error sample stands for this much time.
-const CELL: u64 = 100_000;
+pub(super) const CELL: u64 = 100_000;
 const CELLS_PER_S: u64 = SECOND / CELL;
 /// Shorter intervals are counted but not measured.
 const SHORTEST: u64 = 60 * SECOND;
 /// A tracker without a pose for this long is not connected.
-const POSE_GAP: u64 = SECOND;
+pub(super) const POSE_GAP: u64 = SECOND;
 
 /// Values of the evaluation itself. They apply to every variant, because a
 /// variant with its own values would be measured over other intervals.
@@ -84,7 +84,7 @@ impl LongSettings {
     }
 
     /// Recorded heights are f32, so the bounds tolerate their rounding.
-    fn posture(&self, hmd: Option<Reference>) -> Posture {
+    pub(super) fn posture(&self, hmd: Option<Reference>) -> Posture {
         match hmd {
             None => Posture::Unknown,
             Some(hmd) if exceeds(self.posture_low_m, hmd.position.y) => Posture::Low,
@@ -95,11 +95,14 @@ impl LongSettings {
 
     /// Whether a pose at this HMD height may train the variant's models.
     pub(super) fn teaches(&self, variant: &Variant, hmd: Option<Reference>) -> bool {
-        variant.unseen != Unseen::Low || self.posture(hmd) != Posture::Low
+        variant
+            .unseen
+            .posture()
+            .is_none_or(|unseen| unseen != self.posture(hmd))
     }
 }
 
-fn micros(seconds: f64) -> u64 {
+pub(super) fn micros(seconds: f64) -> u64 {
     (seconds * SECOND as f64).round() as u64
 }
 
@@ -109,10 +112,33 @@ pub enum Unseen {
     #[default]
     None,
     Low,
+    Sit,
+    Stand,
+}
+
+impl Unseen {
+    pub(super) fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "none" => Self::None,
+            "low" => Self::Low,
+            "sit" => Self::Sit,
+            "stand" => Self::Stand,
+            _ => return None,
+        })
+    }
+
+    fn posture(self) -> Option<Posture> {
+        Some(match self {
+            Self::None => return None,
+            Self::Low => Posture::Low,
+            Self::Sit => Posture::Sit,
+            Self::Stand => Posture::Stand,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Posture {
+pub(super) enum Posture {
     Low,
     Sit,
     Stand,
@@ -120,9 +146,9 @@ enum Posture {
 }
 
 impl Posture {
-    const ALL: [Self; 4] = [Self::Low, Self::Sit, Self::Stand, Self::Unknown];
+    pub(super) const ALL: [Self; 4] = [Self::Low, Self::Sit, Self::Stand, Self::Unknown];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Low => "low",
             Self::Sit => "sit",
@@ -134,16 +160,16 @@ impl Posture {
 
 /// Which trackers one replay hides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum HiddenSet {
+pub(super) enum HiddenSet {
     One,
     Feet,
     All,
 }
 
 impl HiddenSet {
-    const ALL: [Self; 3] = [Self::One, Self::Feet, Self::All];
+    pub(super) const ALL: [Self; 3] = [Self::One, Self::Feet, Self::All];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::One => "one",
             Self::Feet => "feet",
@@ -153,16 +179,16 @@ impl HiddenSet {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum BodyPart {
+pub(super) enum BodyPart {
     Torso,
     Foot,
     Unknown,
 }
 
 impl BodyPart {
-    const ALL: [Self; 3] = [Self::Torso, Self::Foot, Self::Unknown];
+    pub(super) const ALL: [Self; 3] = [Self::Torso, Self::Foot, Self::Unknown];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Torso => "torso",
             Self::Foot => "foot",
@@ -262,4 +288,4 @@ pub(super) fn evaluate(options: &Options) -> Result<LongReport, ReadError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -102,7 +102,7 @@ fn long_rejects_other_modes_and_misplaced_or_invalid_values() {
         assert!(parsed(&["night", "--set", &setting(inside)]).is_err());
     }
     for value in [
-        "unseen=sit",
+        "unseen=unknown",
         "unseen=",
         "yaw_drift=-0.1",
         "yaw_drift=60.1",
@@ -110,7 +110,7 @@ fn long_rejects_other_modes_and_misplaced_or_invalid_values() {
     ] {
         assert!(variant(value).is_err(), "{value}");
     }
-    for value in ["unseen=low", "yaw_drift=1"] {
+    for value in ["unseen=low", "unseen=sit", "unseen=stand", "yaw_drift=1"] {
         assert!(variant(value).is_ok(), "{value}");
         assert!(set(value).is_err(), "{value}");
         let variant = format!("v=ridge,{value}");
