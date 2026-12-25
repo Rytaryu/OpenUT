@@ -6,7 +6,8 @@ use super::ridge::{self, Candidate, Frame, Ridge};
 use super::{
     EstimateOutput, Event, EventKind, Gate, Method, Offset, Params, Part, PartEvent, PartEventKind,
     PartStatus, Phase, PriorError, PriorEvent, PriorSnapshot, PriorStatus, Reason, Reference,
-    ReferenceId, RidgeStatus, RoleRestart, TrackerSample, base_status, finite, seconds,
+    ReferenceId, RidgeLearned, RidgeStatus, RoleRestart, TrackerSample, base_status, finite,
+    seconds,
 };
 use crate::{Quat, Vec3};
 
@@ -461,6 +462,27 @@ impl Estimator {
         )
     }
 
+    /// A copy of what `dev`'s ridge models have learned; `None` until one of
+    /// them is ready. Only the offline evaluation uses it.
+    pub fn ridge_learned(&self, dev: u32) -> Option<RidgeLearned> {
+        self.trackers
+            .get(&dev)?
+            .ridge
+            .as_ref()?
+            .learned(&self.params)
+    }
+    /// The leverage of an input in `learned`, usually taken from this estimator
+    /// earlier. The references are the ones the models could use now.
+    pub fn ridge_leverage(
+        &self,
+        learned: &RidgeLearned,
+        sample: &TrackerSample,
+        references: &[Reference],
+    ) -> Option<f64> {
+        let (refs, _) = available(references, sample.at_us, sample.dev, &self.params);
+        let refs = guarded(&refs, &self.guards, sample.at_us);
+        learned.leverage(sample, &refs, &self.params)
+    }
     pub fn diagnostics(&self, dev: u32) -> Option<Diagnostics> {
         let tracker = self.trackers.get(&dev)?;
         Some(Diagnostics {
