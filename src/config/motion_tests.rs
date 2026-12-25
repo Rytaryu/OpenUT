@@ -89,7 +89,7 @@ fn estimate_settings_default_and_invalid_values_are_private_and_independent() {
     assert_eq!(held.estimate.mode, EstimateMode::Hold);
     assert_eq!(warning, None);
     let (config, warning) = RunConfig::parse_with_warning(
-        "[estimate]\nmode='estimate'\nreport='tracked'\nrunaway=true",
+        "[estimate]\nmode='estimate'\nreport='tracked'\nrunaway=false",
     )
     .unwrap();
     assert_eq!(
@@ -97,7 +97,7 @@ fn estimate_settings_default_and_invalid_values_are_private_and_independent() {
         EstimateSettings {
             mode: EstimateMode::Estimate,
             report: EstimateReport::Tracked,
-            runaway: true,
+            runaway: false,
             ..EstimateSettings::default()
         }
     );
@@ -121,11 +121,11 @@ fn estimate_settings_default_and_invalid_values_are_private_and_independent() {
         );
     }
     let (config, warning) =
-        RunConfig::parse_with_warning("[estimate]\nmode='estimate'\nreport=42\nrunaway=true")
+        RunConfig::parse_with_warning("[estimate]\nmode='estimate'\nreport=42\nrunaway=false")
             .unwrap();
     assert_eq!(config.estimate.mode, EstimateMode::Estimate);
     assert_eq!(config.estimate.report, EstimateReport::Tracked);
-    assert!(config.estimate.runaway);
+    assert!(!config.estimate.runaway);
     assert_eq!(warning, Some(ConfigWarning::Estimate));
 }
 
@@ -178,19 +178,19 @@ fn missing_report_uses_the_application_default_without_changing_other_settings()
     for config in [RunConfig::read(None).0, RunConfig::read(Some(&path)).0] {
         assert_eq!(config.estimate.report, EstimateReport::Tracked);
         assert_eq!(config.estimate.mode, EstimateMode::Estimate);
-        assert!(!config.estimate.runaway);
+        assert!(config.estimate.runaway);
     }
-    for text in [
-        "",
-        "[bridge]\nport=12345",
-        "[estimate]\n",
-        "[estimate]\nmode='estimate'\nrunaway=false",
+    for (text, runaway) in [
+        ("", true),
+        ("[bridge]\nport=12345", true),
+        ("[estimate]\n", true),
+        ("[estimate]\nmode='estimate'\nrunaway=false", false),
     ] {
         fs::write(&path, text)?;
         let (config, warning) = RunConfig::read(Some(&path));
         assert_eq!(config.estimate.report, EstimateReport::Tracked);
         assert_eq!(config.estimate.mode, EstimateMode::Estimate);
-        assert!(!config.estimate.runaway);
+        assert_eq!(config.estimate.runaway, runaway);
         assert_eq!(warning, None);
         assert_eq!(fs::read_to_string(&path)?, text);
     }
@@ -199,14 +199,48 @@ fn missing_report_uses_the_application_default_without_changing_other_settings()
         ("report='rotation_only'", EstimateReport::RotationOnly),
         ("report='tracked'", EstimateReport::Tracked),
     ] {
-        let text = format!("[estimate]\nmode='hold'\nrunaway=true\n{report}");
+        let text = format!("[estimate]\nmode='hold'\nrunaway=false\n{report}");
         let (config, warning) = RunConfig::parse_with_warning(&text).unwrap();
         assert_eq!(config.estimate.report, expected);
         assert_eq!(config.estimate.mode, EstimateMode::Hold);
-        assert!(config.estimate.runaway);
+        assert!(!config.estimate.runaway);
         assert_eq!(warning, None);
     }
     Ok(())
+}
+
+#[test]
+fn runaway_is_on_unless_the_file_turns_only_it_off() {
+    for text in [
+        "",
+        "[estimate]",
+        "[estimate]\nmode='estimate'",
+        "[estimate]\nmethod='joint'\ngate='score'",
+        "[estimate]\nmode='hold'",
+    ] {
+        let (config, warning) = RunConfig::parse_with_warning(text).unwrap();
+        assert!(config.estimate.runaway, "{text}");
+        assert_eq!(warning, None);
+    }
+    let (config, warning) = RunConfig::parse_with_warning("[estimate]\nrunaway=false").unwrap();
+    assert_eq!(
+        config.estimate,
+        EstimateSettings {
+            runaway: false,
+            ..EstimateSettings::default()
+        }
+    );
+    assert_eq!(warning, None);
+    // A value that is not a boolean is the default, as for the other settings.
+    for value in ["'false'", "0", "[]", "{}"] {
+        let (config, warning) = RunConfig::parse_with_warning(&format!(
+            "[estimate]\nrunaway={value}\nreport='rotation_only'"
+        ))
+        .unwrap();
+        assert!(config.estimate.runaway, "{value}");
+        assert_eq!(config.estimate.report, EstimateReport::RotationOnly);
+        assert_eq!(warning, Some(ConfigWarning::Estimate));
+    }
 }
 
 #[test]
@@ -219,12 +253,12 @@ fn invalid_report_falls_back_to_tracked_with_one_private_warning() {
         "{ private = 'hidden' }",
     ] {
         let text =
-            format!("[bridge]\nport=12345\n[estimate]\nmode='hold'\nrunaway=true\nreport={value}");
+            format!("[bridge]\nport=12345\n[estimate]\nmode='hold'\nrunaway=false\nreport={value}");
         let (config, warning) = RunConfig::parse_with_warning(&text).unwrap();
         assert_eq!(config.port, 12345);
         assert_eq!(config.estimate.mode, EstimateMode::Hold);
         assert_eq!(config.estimate.report, EstimateReport::Tracked);
-        assert!(config.estimate.runaway);
+        assert!(!config.estimate.runaway);
         assert_eq!(warning, Some(ConfigWarning::Estimate));
         assert!(
             !warning

@@ -21,11 +21,18 @@ struct Trace {
     rotation_only_poses: usize,
     /// Packet index and received orientation of every report in state 3.
     state_three: Vec<(usize, [f32; 4])>,
+    /// Device, frame, and what was sent for it.
+    poses: Vec<(u8, u64, openut_bridge::Pose)>,
 }
 
 // This replay deliberately uses only pre-LE12 APIs. The same helper can be run
 // against the parent revision to compare every encoded outgoing packet byte.
-fn replay(mut config: RunConfig) -> Trace {
+fn replay(config: RunConfig) -> Trace {
+    replay_moved(config, |_, _| None)
+}
+
+/// `moved` is how far a device's position is off along x in a frame.
+fn replay_moved(mut config: RunConfig, moved: fn(u8, u64) -> Option<f32>) -> Trace {
     config.body_rotation = BodyRotation::IDENTITY;
     config.body_origin = BodyOrigin::Dongle;
     config.bridge.identify_wait_ms = 0;
@@ -39,6 +46,7 @@ fn replay(mut config: RunConfig) -> Trace {
         tracked_poses: 0,
         rotation_only_poses: 0,
         state_three: Vec::new(),
+        poses: Vec::new(),
     };
     for frame in 0..1_400_u64 {
         let at = 1_000_000 + frame * 100_000;
@@ -64,7 +72,7 @@ fn replay(mut config: RunConfig) -> Trace {
                 (1, 1_200..1_204) => 0,
                 _ => 2,
             };
-            let sample = PoseSample {
+            let mut sample = PoseSample {
                 sequence: frame as u8,
                 buttons_raw: 0,
                 position_m: [
@@ -85,6 +93,9 @@ fn replay(mut config: RunConfig) -> Trace {
                 tracking_flags: 0,
                 extra: Vec::new(),
             };
+            if let Some(moved) = moved(device, frame) {
+                sample.position_m[0] += moved;
+            }
             let rotation = sample.rotation_wxyz;
             let received = at + u64::from(device) * 1_000;
             let event = DongleEvent::Pose {
@@ -95,6 +106,7 @@ fn replay(mut config: RunConfig) -> Trace {
                 // Encoding is the exact boundary the datagram sink receives.
                 trace.packets.push(openut_bridge::encode(&packet).unwrap());
                 if let Payload::Pose(pose) = packet.payload {
+                    trace.poses.push((device, frame, pose));
                     if status == 3 {
                         trace.state_three.push((trace.packets.len() - 1, rotation));
                     }
@@ -271,5 +283,104 @@ fn hold_mode_ignores_every_experimental_method_and_gate_combination() {
             assert!(actual.events.is_empty());
             assert_eq!(actual.ready_before_reset, 0);
         }
+    }
+}
+
+const RUNAWAY: std::ops::Range<u64> = 900..960;
+const RUNAWAY_INTO_LOSS: std::ops::Range<u64> = 1_060..1_100;
+
+/// Both devices run away at 1 m/s while tracked: the second one comes back by
+/// itself, and the first one is lost where it ended.
+fn runaways(device: u8, frame: u64) -> Option<f32> {
+    let from = match device {
+        0 => RUNAWAY_INTO_LOSS,
+        _ => RUNAWAY,
+    };
+    from.contains(&frame)
+        .then(|| (frame - from.start) as f32 * 0.1)
+}
+
+/// The farthest position sent from the HMD of `replay` in these frames.
+fn farthest_m(trace: &Trace, device: u8, frames: std::ops::Range<u64>) -> f32 {
+    trace
+        .poses
+        .iter()
+        .filter(|(sent, frame, _)| *sent == device && frames.contains(frame))
+        .map(|(_, _, pose)| {
+            let [x, y, z] = pose.position;
+            (x * x + (y - 1.7).powi(2) + z * z).sqrt()
+        })
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn a_file_without_runaway_keeps_a_runaway_near_the_body() {
+    let expected = replay_moved(parsed("[estimate]\nrunaway=true\n"), runaways);
+    let directory = crate::paths::TestDirectory::new().unwrap();
+    for config in [
+        RunConfig::read(None).0,
+        RunConfig::read(Some(&directory.0.join("missing.toml"))).0,
+        parsed(""),
+        parsed("[estimate]\n"),
+        parsed("[estimate]\nmode='estimate'\n"),
+    ] {
+        let actual = replay_moved(config, runaways);
+        assert_eq!(actual.packets, expected.packets);
+        assert_eq!(actual.events, expected.events);
+    }
+    let stops = |reason: &str| {
+        let stopped = expected
+            .events
+            .iter()
+            .filter(|event| event.event == "runaway" && event.reason.as_deref() == Some(reason));
+        stopped.map(|event| event.dev).collect::<Vec<_>>()
+    };
+    assert_eq!(stops("far"), [1, 0]);
+    // The loss that follows does not end the stop of the first device.
+    assert_eq!(stops("continued"), [0]);
+    let off = replay_moved(parsed("[estimate]\nrunaway=false\n"), runaways);
+    assert!(off.events.iter().all(|event| event.event != "runaway"));
+    for (device, frames) in [(1, RUNAWAY), (0, RUNAWAY_INTO_LOSS)] {
+        let stopped = farthest_m(&expected, device, frames.clone());
+        let followed = farthest_m(&off, device, frames);
+        assert!(stopped < 2.7, "{device}: {stopped}");
+        assert!(followed > 3.5, "{device}: {followed}");
+    }
+}
+
+#[test]
+fn turning_only_runaway_off_restores_the_output_of_the_previous_default() {
+    // The defaults of main 6734f51, before runaway was turned on.
+    let previous = RunConfig {
+        estimate: crate::config::EstimateSettings {
+            mode: crate::config::EstimateMode::Estimate,
+            report: crate::config::EstimateReport::Tracked,
+            runaway: false,
+            method: crate::config::EstimateMethod::Ridge,
+            gate: crate::config::EstimateGate::Turn,
+            history: true,
+            turn_torso_deg: 5,
+            turn_foot_deg: 10,
+            turn_undecided_deg: 10,
+        },
+        ..RunConfig::default()
+    };
+    let expected = replay_moved(previous, runaways);
+    let actual = replay_moved(parsed("[estimate]\nrunaway=false\n"), runaways);
+    assert_eq!(actual.packets, expected.packets);
+    assert_eq!(actual.events, expected.events);
+}
+
+#[test]
+fn hold_mode_never_stops_a_runaway() {
+    let expected = replay_moved(parsed("[estimate]\nmode='hold'\nrunaway=false\n"), runaways);
+    for text in [
+        "[estimate]\nmode='hold'\n",
+        "[estimate]\nmode='hold'\nrunaway=true\n",
+    ] {
+        let actual = replay_moved(parsed(text), runaways);
+        assert_eq!(actual.packets, expected.packets, "{text}");
+        assert!(actual.events.is_empty());
+        assert!(farthest_m(&actual, 1, RUNAWAY) > 5.0);
     }
 }
