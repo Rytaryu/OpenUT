@@ -8,8 +8,9 @@ mod masked;
 mod plan;
 pub(super) mod report;
 
+pub(super) use masked::Source;
 use openut_space::Vec3;
-use openut_space::estimate::Reference;
+use openut_space::estimate::{Estimator, Reference};
 use serde::Serialize;
 
 use crate::motion_record::ReadError;
@@ -83,8 +84,14 @@ impl LongSettings {
         self.posture_low_m < self.posture_stand_m
     }
 
+    /// Whether `name` is one of the bounds between postures, which `--losses`
+    /// uses as well.
+    pub(super) fn is_posture_bound(name: &str) -> bool {
+        matches!(name, "posture_low_m" | "posture_stand_m")
+    }
+
     /// Recorded heights are f32, so the bounds tolerate their rounding.
-    fn posture(&self, hmd: Option<Reference>) -> Posture {
+    pub(super) fn posture(&self, hmd: Option<Reference>) -> Posture {
         match hmd {
             None => Posture::Unknown,
             Some(hmd) if exceeds(self.posture_low_m, hmd.position.y) => Posture::Low,
@@ -99,7 +106,7 @@ impl LongSettings {
     }
 }
 
-fn micros(seconds: f64) -> u64 {
+pub(super) fn micros(seconds: f64) -> u64 {
     (seconds * SECOND as f64).round() as u64
 }
 
@@ -112,7 +119,7 @@ pub enum Unseen {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Posture {
+pub(super) enum Posture {
     Low,
     Sit,
     Stand,
@@ -153,7 +160,7 @@ impl HiddenSet {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum BodyPart {
+pub(super) enum BodyPart {
     Torso,
     Foot,
     Unknown,
@@ -162,7 +169,15 @@ enum BodyPart {
 impl BodyPart {
     const ALL: [Self; 3] = [Self::Torso, Self::Foot, Self::Unknown];
 
-    fn name(self) -> &'static str {
+    pub(super) fn of(estimator: &Estimator, dev: u32) -> Self {
+        match estimator.parts_status().torso {
+            None => Self::Unknown,
+            Some(torso) if torso == dev => Self::Torso,
+            Some(_) => Self::Foot,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Torso => "torso",
             Self::Foot => "foot",
@@ -233,18 +248,7 @@ pub(super) fn evaluate(options: &Options) -> Result<LongReport, ReadError> {
     } else {
         options.variants.clone()
     };
-    let priors = variants
-        .iter()
-        .map(|variant| {
-            options
-                .prior
-                .map(|mode| {
-                    prior::recordings(options, variant)
-                        .map(|records| prior::inputs(&records, mode, options.prior_swap))
-                })
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let priors = prior::nights(options, &variants)?;
     let mut nights = Vec::new();
     for (index, path) in options.paths.iter().enumerate() {
         let plan = plan::plan(path, &options.long_settings)?;
@@ -262,4 +266,4 @@ pub(super) fn evaluate(options: &Options) -> Result<LongReport, ReadError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

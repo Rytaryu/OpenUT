@@ -24,7 +24,7 @@ const STILL_DEG: f64 = 3.0;
 
 /// How the output position was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Source {
+pub(in crate::motion_eval) enum Source {
     Ridge,
     Joint,
     Still,
@@ -45,7 +45,7 @@ impl Source {
         }
     }
 
-    fn of(estimator: &Estimator, dev: u32, output: &EstimateOutput) -> Self {
+    pub fn of(estimator: &Estimator, dev: u32, output: &EstimateOutput) -> Self {
         let state = estimator.diagnostics(dev).unwrap_or_default();
         if output.phase == Phase::Estimating {
             return if state.ridge_active_mask.is_some() {

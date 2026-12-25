@@ -153,7 +153,7 @@ pub struct PostureTimes {
 }
 
 impl PostureTimes {
-    fn new(value: impl Fn(Posture) -> f64) -> Self {
+    pub(in crate::motion_eval) fn new(value: impl Fn(Posture) -> f64) -> Self {
         Self {
             low: value(Posture::Low),
             sit: value(Posture::Sit),
@@ -608,12 +608,7 @@ pub(super) fn assemble(
     let mut intervals = Vec::new();
     let mut skipped = ReadCounts::default();
     for (night, (plan, variants)) in nights.iter().enumerate() {
-        skipped.malformed_lines += plan.skipped.malformed_lines;
-        skipped.unknown_types += plan.skipped.unknown_types;
-        skipped.unknown_fields += plan.skipped.unknown_fields;
-        skipped.order_late += plan.skipped.order_late;
-        skipped.unjoined_segments += plan.skipped.unjoined_segments;
-        skipped.unknown_transform_poses += plan.skipped.unknown_transform_poses;
+        skipped += &plan.skipped;
         let measured = plan
             .runs
             .iter()

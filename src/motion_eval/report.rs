@@ -156,6 +156,30 @@ pub struct ReadCounts {
     pub unknown_transform_poses: u64,
 }
 
+impl From<&crate::motion_record::ReadStats> for ReadCounts {
+    fn from(stats: &crate::motion_record::ReadStats) -> Self {
+        Self {
+            malformed_lines: stats.malformed_lines,
+            unknown_types: stats.unknown_types,
+            unknown_fields: stats.unknown_fields,
+            order_late: stats.order_late,
+            unjoined_segments: stats.unjoined_segments,
+            unknown_transform_poses: stats.unknown_transform_poses,
+        }
+    }
+}
+
+impl std::ops::AddAssign<&Self> for ReadCounts {
+    fn add_assign(&mut self, other: &Self) {
+        self.malformed_lines += other.malformed_lines;
+        self.unknown_types += other.unknown_types;
+        self.unknown_fields += other.unknown_fields;
+        self.order_late += other.order_late;
+        self.unjoined_segments += other.unjoined_segments;
+        self.unknown_transform_poses += other.unknown_transform_poses;
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
     pub recordings: u64,

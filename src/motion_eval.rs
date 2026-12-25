@@ -2,6 +2,7 @@
 
 mod comparison;
 mod long;
+mod losses;
 mod prior;
 mod prior_diagnostics;
 mod replay;
@@ -20,10 +21,11 @@ pub use long::{LongSettings, Unseen};
 pub use report::Report;
 pub use select::{GridWindow, Rejected, select_windows};
 
-pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap] [--runaways] [--long]";
+pub const USAGE: &str = "openut motion eval PATH... [--json] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap] [--runaways] [--long] [--losses]";
 pub const RUNAWAYS_HELP: &str = "--runaways で走り出しと止めへの入りの一覧、方式ごとの検知と取り違えの見込みを出力します（--intervals、--together、--cv とは併用できません）。\n正解の距離は --set runaway_label_far_m=3.0 で指定でき、--variant 内では指定できません。";
-pub const LONG_HELP: &str = "--long で、最長 15 分隠した場合の評価を出力します（--together、--cv、--runaways とは併用できません）。10 分ごとに区間を始め、1 台だけ（one）、足首の 2 台（feet）、すべてのトラッカー（all）を別々に隠します。\n部位と姿勢ごとに、誤差が 10 cm 以下だった時間の割合、30 cm を超えた時間の割合、1 m を超えた秒数、隠してからの時間ごとの誤差、区間の終わりの誤差、トラッカーがじっとしているあいだに推定の位置が動いた量を集計します。姿勢は HMD の高さで low、sit、stand に分け、HMD を使えない時間は unknown に入れます。\n--intervals も指定すると、集計表の代わりに、区間で隠したトラッカーごとに 1 行の JSON を出力します（JSON Lines）。\n--set で long_step_s（区間を始める間隔、既定 600 秒）、long_max_s（区間の最長、既定 900 秒）、long_learn_s（区間を始めるまでの学習の時間、既定 300 秒）、long_truth_guard_s（正しい位置が分からない姿勢のあと、誤差を数えない時間、既定 5 秒）、posture_low_m（low と sit の境、既定 0.8 m）、posture_stand_m（sit と stand の境、既定 1.4 m）を指定できます。--variant 内では指定できません。\n--variant 内では unseen=low（姿勢が low の時刻を学習に使わない）と yaw_drift=度/分（隠したトラッカーの向きを、鉛直の軸まわりに一定の速さで回す。0〜60）を指定できます。";
+pub const LONG_HELP: &str = "--long で、最長 15 分隠した場合の評価を出力します（--together、--cv、--runaways、--losses とは併用できません）。10 分ごとに区間を始め、1 台だけ（one）、足首の 2 台（feet）、すべてのトラッカー（all）を別々に隠します。\n部位と姿勢ごとに、誤差が 10 cm 以下だった時間の割合、30 cm を超えた時間の割合、1 m を超えた秒数、隠してからの時間ごとの誤差、区間の終わりの誤差、トラッカーがじっとしているあいだに推定の位置が動いた量を集計します。姿勢は HMD の高さで low、sit、stand に分け、HMD を使えない時間は unknown に入れます。\n--intervals も指定すると、集計表の代わりに、区間で隠したトラッカーごとに 1 行の JSON を出力します（JSON Lines）。\n--set で long_step_s（区間を始める間隔、既定 600 秒）、long_max_s（区間の最長、既定 900 秒）、long_learn_s（区間を始めるまでの学習の時間、既定 300 秒）、long_truth_guard_s（正しい位置が分からない姿勢のあと、誤差を数えない時間、既定 5 秒）、posture_low_m（low と sit の境、既定 0.8 m）、posture_stand_m（sit と stand の境、既定 1.4 m）を指定できます。--variant 内では指定できません。\n--variant 内では unseen=low（姿勢が low の時刻を学習に使わない）と yaw_drift=度/分（隠したトラッカーの向きを、鉛直の軸まわりに一定の速さで回す。0〜60）を指定できます。";
 pub const HELP: &str = "動きの記録を再生し、喪失中の位置推定と位置の固定を比較します。座標は出力せず、入力を書き換えません。PATHにはJSONL、gzipで圧縮した記録、またはセッションのフォルダーを指定します。複数のPATHは別々の記録として再生します。\n--json で集計結果をJSONで出力します。\n--set NAME=VALUE ですべての方式に共通の仮の値を指定します。\n--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]... で比較する方式を指定します。繰り返して指定できます。先頭の NAME には英数字と _ を使い、方式ごとに別の名前を付けます。METHOD は joint または ridge、gate は score または turn です。--variant 内の値を --set より優先します。\n角度は turn_torso_deg（胴、既定 5°）、turn_foot_deg（足首、既定 10°）、turn_undecided_deg（部位未決、既定 10°）で指定します。--set と --variant 内で 0〜180° の値を指定でき、小数も使えます。\nturn_deg は 3 つを同じ角度にする別名です。書いた順に適用し、同じ名前の重複はエラーです。以前の ridge,gate=turn と比較するときは turn_deg=10 を指定してください。\n--intervals で集計表の代わりに区間ごとの JSON Lines を出力します。各方式の turn_deg はその区間で使った角度、turn_s はその角度に届くまでの秒数です。\nswitches は推定に使う組を切り替えた回数です。model_swaps は、推定に使うモデルがリッジ回帰と参照ごとの関節モデルのあいだで切り替わった回数です。swap_cm は、model_swaps で数えた切り替わりの時点で、直前に出力した位置と新しいモデルの予測位置がどれだけ離れていたかの最大値（cm）です。model_swaps が 0 の区間では swap_cm は null です。比較表の「行き来」は model_swaps の回数です。\n--together で他の OpenUT トラッカーも同時に隠した評価を追加します。\n--cv で夜ごとの交差検証を行います。1つの PATH を1夜として扱います。PATH が3つ以上、--variant が2つ以上必要です。\nリッジ回帰の評価では、--prior chain で各 PATH を1夜として渡した順に並べ、部位ごとに保存条件を満たす過去の夜から最新の学習記録を使います。最初の夜は記録なしです。\n--prior cyclic は過去に条件を満たす夜がない部位で、最後の夜から逆順に記録を選びます。未来の夜の記録を使うため、実際のランタイムより良い結果になる場合があります。夜が3つ以上あるときは chain を使ってください。\n--prior-swap は --prior と一緒に指定し、学習記録の左足と右足を入れ替えます。\n--variant ridge_np=ridge,gate=turn,prior=0 で、学習記録を使わない方式を比較に追加できます。\n--prior を指定した場合だけ、夜・方式ごとの部位が決まるまでの秒数、未決の理由、変更回数と、トラッカーごとの記録の使用状況を表示します。確認で拒否した記録は誤差 r_p（cm）も表示します。--intervals も指定すると、part（区間の始まりの部位）、prior（used の組で学習記録を使用）、hip（同じ組で腰の座標の特徴を使用）を追加します。prior と hip は区間で最初に推定に使った組の値です。used が ridge でない区間では途中でリッジ回帰を使っても両方 false です。座標は出力しません。\n--variant を付けない評価の既定は joint,gate=score です。ランタイムの既定 ridge,gate=turn とは異なります。";
+pub const LOSSES_HELP: &str = "--losses で、記録にある実際の喪失を 1 回ずつ一覧にします（--long、--intervals、--together、--cv、--runaways とは併用できません）。対象は追跡中に始まった 10 秒以上の喪失で、追跡に戻らずに終わったものも含みます。\n一覧には、喪失の長さ、終わり方（recovered は追跡への復帰、state3 は状態 3、gap は姿勢の 1 秒以上の途切れか再接続、end は記録の終わり）、ほかのトラッカーも喪失していた時間、姿勢ごとの時間、復帰したときの向きの差（yaw_deg は鉛直の軸まわり、tilt_deg は残りの傾き）、復帰したときの位置の差（hold_cm は位置の固定、recover_cm は各方式の推定）、位置の求め方ごとの時間などを出力します。値が分からない欄は、表では -、JSON では null です。\n復帰したときの向きの差は、喪失の長さごとに中央値と最大を集計します。HMD から 2.5 m を超えた位置に復帰した回と、60 秒未満の喪失で向きが 8° を超えて変わった回は、誤った位置に復帰した見込みとして別に数え、中央値と最大に入れません。\n5 分以上の喪失からは、喪失が 15 分続いた場合の鉛直の軸まわりの向きのずれを、多めと少なめの 2 通りに見積もります。多めの値は、復帰したときの差のすべてが時間に比例して増えると仮定します。少なめの値は、10〜60 秒の喪失の中央値 b を長さによらない差とし、b を超えた分だけが時間に比例して増えると仮定します。\n--set で loss_list_min_s（一覧に出す喪失の最短の長さ、既定 10 秒、0〜900）と、姿勢の境 posture_low_m、posture_stand_m（--long と同じ）を指定できます。loss_list_min_s を変えても、長さごとの集計と見積もりは変わりません。--variant 内では指定できません。";
 const READ_ERROR: &str = "動きの記録を読めませんでした。";
 const WRITE_ERROR: &str = "評価結果を表示できませんでした。";
 const VARIANT_ERROR: &str = "比較する方式の名前、方式、設定値を確認できませんでした。openut motion eval --help で指定方法を確認してください。";
@@ -59,7 +61,9 @@ pub struct Options {
     pub runaways: bool,
     pub runaway_label_far_m: f64,
     pub long: bool,
+    pub losses: bool,
     pub long_settings: LongSettings,
+    pub loss_list_min_s: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,7 +182,9 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
         runaways: false,
         runaway_label_far_m: 3.0,
         long: false,
+        losses: false,
         long_settings: LongSettings::default(),
+        loss_list_min_s: losses::LIST_MIN_DEFAULT_S,
     };
     let args: Vec<_> = args.collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -203,6 +209,8 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
             options.runaways = true;
         } else if arg == "--long" && !options.long {
             options.long = true;
+        } else if arg == "--losses" && !options.losses {
+            options.losses = true;
         } else if arg == "--intervals" && !options.intervals {
             options.intervals = true;
         } else if arg == "--together" && !options.together {
@@ -234,6 +242,12 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
                     .parse::<f64>()
                     .ok()
                     .filter(|value| value.is_finite() && *value > 0.0)
+                    .ok_or_else(setting_error)?;
+            } else if name == losses::LIST_MIN {
+                options.loss_list_min_s = value
+                    .parse()
+                    .ok()
+                    .filter(|value| losses::LIST_MIN_RANGE_S.contains(value))
                     .ok_or_else(setting_error)?;
             } else if LongSettings::has(name) {
                 options
@@ -271,11 +285,23 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
     if options.long && (options.together || options.cv || options.runaways) {
         return Err(USAGE.to_owned());
     }
+    if options.losses
+        && (options.long || options.intervals || options.together || options.cv || options.runaways)
+    {
+        return Err(USAGE.to_owned());
+    }
     // These values have no effect on the other evaluations, so they stay
     // unknown names there.
-    if (!options.long && set_names.iter().any(|name| LongSettings::has(name)))
-        || !options.long_settings.valid()
-    {
+    let unused = |name: &String| {
+        if name == losses::LIST_MIN {
+            !options.losses
+        } else if LongSettings::is_posture_bound(name) {
+            !options.long && !options.losses
+        } else {
+            !options.long && LongSettings::has(name)
+        }
+    };
+    if set_names.iter().any(unused) || !options.long_settings.valid() {
         return Err(setting_error());
     }
     for value in variants {
@@ -305,8 +331,11 @@ pub fn run_with_diagnostics(
     diagnostics: &mut impl Write,
 ) -> Result<(), String> {
     let Some(options) = parse_args(args)? else {
-        return writeln!(out, "{USAGE}\n{HELP}\n{RUNAWAYS_HELP}\n{LONG_HELP}")
-            .map_err(|_| WRITE_ERROR.to_owned());
+        return writeln!(
+            out,
+            "{USAGE}\n{HELP}\n{RUNAWAYS_HELP}\n{LONG_HELP}\n{LOSSES_HELP}"
+        )
+        .map_err(|_| WRITE_ERROR.to_owned());
     };
     if options.runaways {
         let report = runaways::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
@@ -341,6 +370,23 @@ pub fn run_with_diagnostics(
             long::report::write_json(&report, out)
         } else {
             long::report::write_text(&report, out)
+        }
+        .map_err(|_| WRITE_ERROR.to_owned());
+    }
+    if options.losses {
+        let report = losses::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
+        if report.skipped.unjoined_segments != 0 {
+            writeln!(
+                diagnostics,
+                "{}",
+                crate::motion_record::ReadError::HeaderMismatch
+            )
+            .map_err(|_| WRITE_ERROR.to_owned())?;
+        }
+        return if options.json {
+            losses::report::write_json(&report, out)
+        } else {
+            losses::report::write_text(&report, out)
         }
         .map_err(|_| WRITE_ERROR.to_owned());
     }
