@@ -56,6 +56,7 @@ pub enum CalibrationView {
     Unknown,
 }
 
+/// What to tell people whose trackers do not connect. `openut::text` has the words.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectionAdvice {
     PowerOn,
@@ -65,40 +66,6 @@ pub enum ConnectionAdvice {
     FirstPair,
     FirstPairHub,
     UnknownHost,
-}
-
-impl ConnectionAdvice {
-    pub const fn headline(self) -> &'static str {
-        match self {
-            Self::PowerOn => "ペアリング済みの|トラッカーを|待っています",
-            Self::Retry | Self::Reconnect | Self::Pair => "トラッカーが|つながっていません",
-            Self::FirstPair | Self::FirstPairHub => "ペアリング済みの|トラッカーが|ありません",
-            Self::UnknownHost => "OpenUTの|起動前に|つながった|トラッカーが|あります",
-        }
-    }
-
-    pub const fn action(self) -> &'static str {
-        match self {
-            Self::PowerOn => "使う|トラッカーの|電源を|入れてください",
-            Self::Retry => {
-                "電源を|入れ直してください。\nそれでも|つながらないときは、|新規ペアリングを|開いてください"
-            }
-            Self::Reconnect => "トラッカーの|電源を|入れ直してください",
-            Self::Pair | Self::FirstPair => {
-                "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください"
-            }
-            Self::FirstPairHub => "VIVE Hubで|ペアリングしてから、|OpenUTを|起動し直してください",
-            Self::UnknownHost => "すべての|トラッカーの|電源を|入れ直してください",
-        }
-    }
-
-    pub fn message(self) -> String {
-        format!(
-            "{}。{}",
-            self.headline().replace('|', ""),
-            self.action().replace(['|', '\n'], "")
-        )
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

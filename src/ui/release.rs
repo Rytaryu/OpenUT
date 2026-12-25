@@ -5,8 +5,6 @@ use std::time::Duration;
 use openut::config::ReleaseSettings;
 use openut::steamvr_settings::{HubDriverError, HubDriverState};
 
-#[cfg(windows)]
-pub(crate) const UPDATE_BANNER: &str = "新しいバージョンがあります";
 #[cfg(any(windows, test))]
 pub(crate) const ISSUE_URL: &str =
     "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report.yml";

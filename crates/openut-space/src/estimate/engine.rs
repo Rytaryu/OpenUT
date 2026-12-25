@@ -13,6 +13,10 @@ use super::{
 };
 use crate::{Quat, Vec3};
 
+#[path = "standby.rs"]
+mod standby;
+pub use standby::{Standby, StandbyMethod, StandbyPose};
+
 #[cfg(test)]
 #[path = "learn_guard_tests.rs"]
 mod learn_guard_tests;
@@ -466,6 +470,16 @@ impl Estimator {
     fn drop_misplaced(&self, refs: &mut BTreeMap<ReferenceId, Reference>) {
         refs.retain(|id, _| !matches!(id, ReferenceId::Tracker(dev) if self.misplaced(*dev)));
     }
+    /// Leave out the references which an estimate must not use by the learning
+    /// rules: misplaced trackers, and the torso while the HMD is away from it.
+    fn drop_distrusted(&self, refs: &mut BTreeMap<ReferenceId, Reference>, at_us: u64) {
+        self.drop_misplaced(refs);
+        if self.torso_distance.excludes(at_us)
+            && let Some(torso) = self.known_torso()
+        {
+            refs.remove(&ReferenceId::Tracker(torso));
+        }
+    }
     /// Notice a return to a wrong position, and when it is over.
     fn watch_resume(
         &mut self,
@@ -847,12 +861,7 @@ impl Estimator {
                 self.observe_floor(r.position.y);
             }
         }
-        self.drop_misplaced(&mut refs);
-        if self.torso_distance.excludes(sample.at_us)
-            && let Some(torso) = self.known_torso()
-        {
-            refs.remove(&ReferenceId::Tracker(torso));
-        }
+        self.drop_distrusted(&mut refs, sample.at_us);
         let state3_started = base_status(sample.status) == 3
             && finite(sample.position)
             && finite(sample.velocity)

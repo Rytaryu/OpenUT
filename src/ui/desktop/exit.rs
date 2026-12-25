@@ -3,6 +3,7 @@
 use eframe::egui::{
     self, Align2, Color32, FontId, Id, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, vec2,
 };
+use openut::language::Language;
 use openut::run::exit_io::{ExitSnapshot, ExitStage};
 
 use super::shell::{Request, Response, TrialState, WindowVisibility};
@@ -216,7 +217,8 @@ impl Dialog {
 }
 
 fn failure_names(snapshot: &ExitSnapshot) -> Vec<String> {
-    let shown = view::window(&snapshot.display, 60);
+    // The sentences of this dialog are still Japanese in every language.
+    let shown = view::window(Language::Ja, &snapshot.display, 60);
     shown
         .devices
         .iter()

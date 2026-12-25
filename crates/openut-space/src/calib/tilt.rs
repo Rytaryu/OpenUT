@@ -131,7 +131,7 @@ fn matrix_change(a: Mat3, b: Mat3) -> f64 {
 
 /// Orthogonal Procrustes via the singular vectors of the 3x3 mean matrix.
 /// Flip only the least singular direction when its polar factor is a reflection.
-fn proper_rotation(matrix: Mat3) -> Option<Mat3> {
+pub(crate) fn proper_rotation(matrix: Mat3) -> Option<Mat3> {
     if !matrix.rows.iter().flatten().all(|value| value.is_finite()) {
         return None;
     }

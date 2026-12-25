@@ -15,15 +15,20 @@ use super::{
 };
 #[cfg(test)]
 use crate::Quat;
+use crate::calib::proper_rotation;
 use crate::{Mat3, Vec3};
 
 const BASE: usize = 20;
+/// Where the features hold the tracker's own rotation in the HMD frame.
+const OWN: std::ops::Range<usize> = 11..BASE;
 const SLOT: usize = 12;
 const MAX_SLOTS: usize = 4;
 pub(super) const HIP_MASK: u8 = 1 << MAX_SLOTS;
 const SLOT_MASK: u8 = HIP_MASK - 1;
 const HIP: usize = 21;
 const HIP_START: usize = BASE + MAX_SLOTS * SLOT;
+/// The hip features from here on contain the tracker's own rotation as well.
+const HIP_OWN: usize = HIP_START + 3;
 const FEATURES: usize = HIP_START + HIP;
 
 /// The most recent frozen-model score comparison. Coordinates stay in memory.
@@ -108,6 +113,43 @@ impl Frozen {
         }
         let result = frame.origin + frame.yaw * Vec3::new(sum[0], sum[1], sum[2]);
         finite(result).then_some(result)
+    }
+}
+
+/// The position and rotation of a tracker whose own pose no longer arrives,
+/// from the HMD and the other trackers in `mask`. Only `Standby` uses it, which
+/// belongs to the offline evaluation.
+#[derive(Clone, Debug)]
+pub(super) struct OthersModel {
+    mask: u8,
+    pub(super) sigma: f64,
+    /// Targets: the position in the HMD frame, then the rotation by rows.
+    coefficients: Vec<[f64; 12]>,
+    range: ([f64; FEATURES], [f64; FEATURES]),
+}
+impl OthersModel {
+    pub(super) fn in_range(&self, frame: &Frame, params: &Params) -> bool {
+        self.mask & frame.mask == self.mask
+            && others(self.mask).filter(|&i| i != 0).all(|i| {
+                frame.values[i] >= self.range.0[i] - params.ridge_range_margin
+                    && frame.values[i] <= self.range.1[i] + params.ridge_range_margin
+            })
+    }
+    pub(super) fn predict(&self, frame: &Frame) -> Option<(Vec3, Mat3)> {
+        if self.mask & frame.mask != self.mask {
+            return None;
+        }
+        let mut sum = [0.0; 12];
+        for (i, coefficient) in others(self.mask).zip(&self.coefficients) {
+            for (sum, coefficient) in sum.iter_mut().zip(coefficient) {
+                *sum += frame.values[i] * coefficient;
+            }
+        }
+        let [x, y, z, xx, xy, xz, yx, yy, yz, zx, zy, zz] = sum;
+        let position = frame.origin + frame.yaw * Vec3::new(x, y, z);
+        // The regression ignores that the nine values form a rotation.
+        let rotation = proper_rotation(Mat3::new([[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]]))?;
+        finite(position).then_some((position, frame.yaw * rotation))
     }
 }
 
@@ -358,8 +400,8 @@ impl Subset {
             }
         }
     }
-    fn solve(&mut self, at_us: u64, params: &Params, prior: Option<&PriorModel>) -> bool {
-        self.solve_us = Some(at_us);
+    /// The regularized sums, with the previous nights' share.
+    fn equations(&self, params: &Params, prior: Option<&PriorModel>) -> (Vec<f64>, Vec<[f64; 3]>) {
         let mut matrix = self.gram.clone();
         let mut rhs = self.rhs.clone();
         let mut weight = self.weight;
@@ -377,6 +419,11 @@ impl Subset {
         for i in 1..rhs.len() {
             matrix[packed(i, i)] += params.ridge_mu * weight;
         }
+        (matrix, rhs)
+    }
+    fn solve(&mut self, at_us: u64, params: &Params, prior: Option<&PriorModel>) -> bool {
+        self.solve_us = Some(at_us);
+        let (matrix, rhs) = self.equations(params, prior);
         let Some(coefficients) = solve(&matrix, &rhs) else {
             return false;
         };
@@ -1105,6 +1152,12 @@ impl Ridge {
         });
         usable
     }
+    pub(super) fn usable_masks(&self, frame: &Frame, turn: bool, params: &Params) -> Vec<u8> {
+        self.usable(frame.mask, turn, params)
+            .into_iter()
+            .map(|i| self.subsets[i].mask)
+            .collect()
+    }
     /// The best usable subset, whether or not the pose is within its range.
     pub(super) fn best(&self, frame: &Frame, turn: bool, params: &Params) -> Option<Frozen> {
         let best = *self.usable(frame.mask, turn, params).first()?;
@@ -1124,6 +1177,43 @@ impl Ridge {
         } else {
             Candidate::OutOfRange
         }
+    }
+    /// Solves one subset again without the inputs that contain the tracker's own
+    /// rotation. That rotation is an input of the ordinary fit, so the sums
+    /// already hold its products with every other input, and it can be a target.
+    pub(super) fn others_model(&self, mask: u8, params: &Params) -> Option<OthersModel> {
+        let subset = self.subsets.iter().find(|subset| subset.mask == mask)?;
+        let prior = self
+            .prior_models
+            .get(&mask)
+            .filter(|_| self.mixes(mask, params));
+        let (gram, rhs) = subset.equations(params, prior);
+        let product = |i: usize, j: usize| gram[packed(i.max(j), i.min(j))];
+        // Positions in the subset's sums. The own rotation keeps its features'
+        // places, because the base features come first in every subset.
+        let kept: Vec<_> = indices(mask)
+            .enumerate()
+            .filter_map(|(position, feature)| (!is_own(feature)).then_some(position))
+            .collect();
+        let mut matrix = Vec::with_capacity(kept.len() * (kept.len() + 1) / 2);
+        for (count, &i) in kept.iter().enumerate() {
+            matrix.extend(kept[..=count].iter().map(|&j| product(i, j)));
+        }
+        let targets: Vec<[f64; 12]> = kept
+            .iter()
+            .map(|&i| {
+                std::array::from_fn(|k| match k.checked_sub(3) {
+                    None => rhs[i][k],
+                    Some(own) => product(i, OWN.start + own),
+                })
+            })
+            .collect();
+        Some(OthersModel {
+            mask,
+            sigma: subset.sigma(),
+            coefficients: solve(&matrix, &targets)?,
+            range: self.range(mask, params),
+        })
     }
     pub(super) fn in_range(&self, frame: &Frame, mask: u8, params: &Params) -> bool {
         let (min, max) = self.range(mask, params);
@@ -1228,6 +1318,13 @@ fn indices(mask: u8) -> impl Iterator<Item = usize> {
         )
         .chain((HIP_START..FEATURES).filter(move |_| mask & HIP_MASK != 0))
 }
+fn is_own(feature: usize) -> bool {
+    OWN.contains(&feature) || feature >= HIP_OWN
+}
+/// The features of a subset that do not need the tracker's own rotation.
+fn others(mask: u8) -> impl Iterator<Item = usize> {
+    indices(mask).filter(|&i| !is_own(i))
+}
 fn dimension(mask: u8) -> usize {
     BASE + SLOT * (mask & SLOT_MASK).count_ones() as usize + HIP * usize::from(mask & HIP_MASK != 0)
 }
@@ -1251,8 +1348,8 @@ fn micros(seconds: f64) -> u64 {
     (seconds * 1_000_000.0) as u64
 }
 
-/// Cholesky of a packed symmetric matrix, with three right-hand sides.
-fn solve(matrix: &[f64], rhs: &[[f64; 3]]) -> Option<Vec<[f64; 3]>> {
+/// Cholesky of a packed symmetric matrix, with `N` right-hand sides.
+fn solve<const N: usize>(matrix: &[f64], rhs: &[[f64; N]]) -> Option<Vec<[f64; N]>> {
     let d = rhs.len();
     if matrix.len() != d * (d + 1) / 2 {
         return None;
@@ -1278,8 +1375,8 @@ fn solve(matrix: &[f64], rhs: &[[f64; 3]]) -> Option<Vec<[f64; 3]>> {
             lower[packed(i, j)] = value;
         }
     }
-    let mut solution = vec![[0.0; 3]; d];
-    for k in 0..3 {
+    let mut solution = vec![[0.0; N]; d];
+    for k in 0..N {
         for i in 0..d {
             solution[i][k] = (rhs[i][k]
                 - (0..i)
@@ -1307,6 +1404,8 @@ mod le17_tests;
 #[cfg(test)]
 #[path = "../../tests/common/loss_ridge_body.rs"]
 pub(super) mod leg_body;
+#[cfg(test)]
+mod others_tests;
 #[cfg(test)]
 mod prior_tests;
 #[cfg(test)]

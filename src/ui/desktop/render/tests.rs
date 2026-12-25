@@ -1,4 +1,5 @@
 use super::*;
+use openut::text::connection_advice;
 use openut_core::tracker::Serial;
 use openut_runtime::pairing::UnpairKind;
 use openut_runtime::{Slot, SlotRev};
@@ -8,6 +9,7 @@ fn fixture() -> (WindowView<'static>, Vec<Option<PairingAction>>) {
     use openut_core::display::Overall;
 
     let mut view = WindowView {
+        language: Language::Ja,
         integrated: true,
         overall: Overall::Ok,
         line: None,
@@ -104,7 +106,7 @@ fn advice_shapes(
     fonts.families.insert(super::fonts::bold_family(), regular);
     context.set_fonts(fonts);
     context.set_visuals(visuals());
-    let view = view::window(display, 60);
+    let view = view::window(Language::Ja, display, 60);
     let mut shapes = Vec::new();
     for frame in 0..2 {
         let mut output = context.run_ui(
@@ -395,14 +397,14 @@ fn connection_advice_uses_the_panel_and_only_approved_breakpoints_at_supported_s
         for (width, height) in [(1000.0, 600.0), (1120.0, 640.0)] {
             let mut display = view::waiting();
             display.connection_advice = Some(advice);
-            let view = view::window(&display, 60);
+            let view = view::window(Language::Ja, &display, 60);
             assert!(view.line.is_some());
             assert!(view.notices.is_empty());
             let shapes = advice_shapes(&display, width, height);
-            let headline = advice_text(&shapes, advice.headline());
-            let action = advice_text(&shapes, advice.action());
-            assert_advice_breakpoints(headline, advice.headline());
-            assert_advice_breakpoints(action, advice.action());
+            let headline = advice_text(&shapes, connection_advice(Language::Ja, advice).0);
+            let action = advice_text(&shapes, connection_advice(Language::Ja, advice).1);
+            assert_advice_breakpoints(headline, connection_advice(Language::Ja, advice).0);
+            assert_advice_breakpoints(action, connection_advice(Language::Ja, advice).1);
             let headline_bounds = Rect::from_min_size(headline.pos, headline.galley.size());
             let action_bounds = Rect::from_min_size(action.pos, action.galley.size());
             assert!(headline_bounds.bottom() < action_bounds.top());
@@ -449,8 +451,14 @@ fn retry_notice_keeps_both_action_lines_inside_its_card() {
         display.faults = vec![fault];
         display.connection_advice = Some(ConnectionAdvice::Retry);
         let shapes = advice_shapes(&display, width, height);
-        let headline = advice_text(&shapes, ConnectionAdvice::Retry.headline());
-        let action = advice_text(&shapes, ConnectionAdvice::Retry.action());
+        let headline = advice_text(
+            &shapes,
+            connection_advice(Language::Ja, ConnectionAdvice::Retry).0,
+        );
+        let action = advice_text(
+            &shapes,
+            connection_advice(Language::Ja, ConnectionAdvice::Retry).1,
+        );
         assert!(action.galley.rows.len() >= 2);
         let bounds = Rect::from_min_size(headline.pos, headline.galley.size())
             .union(Rect::from_min_size(action.pos, action.galley.size()));
@@ -461,7 +469,10 @@ fn retry_notice_keeps_both_action_lines_inside_its_card() {
             )),
             "the complete retry instruction must fit inside its notice card"
         );
-        assert_advice_breakpoints(action, ConnectionAdvice::Retry.action());
+        assert_advice_breakpoints(
+            action,
+            connection_advice(Language::Ja, ConnectionAdvice::Retry).1,
+        );
     }
 }
 
@@ -485,13 +496,19 @@ fn connection_advice_with_r4_keeps_the_fault_panel_and_one_last_waiting_notice()
         display.line = Some(Line::Fault(fault.clone()));
         display.faults = vec![fault];
         display.connection_advice = Some(ConnectionAdvice::UnknownHost);
-        let view = view::window(&display, 60);
+        let view = view::window(Language::Ja, &display, 60);
         assert_eq!(view.notices.len(), 1);
         assert_eq!(view.notices[0].tone, Some(Overall::Waiting));
         let shapes = advice_shapes(&display, width, height);
         let fault = text_bounds(&shapes, &view.line.as_ref().unwrap().headline);
-        let headline = advice_text(&shapes, ConnectionAdvice::UnknownHost.headline());
-        let action = advice_text(&shapes, ConnectionAdvice::UnknownHost.action());
+        let headline = advice_text(
+            &shapes,
+            connection_advice(Language::Ja, ConnectionAdvice::UnknownHost).0,
+        );
+        let action = advice_text(
+            &shapes,
+            connection_advice(Language::Ja, ConnectionAdvice::UnknownHost).1,
+        );
         let headline_bounds = Rect::from_min_size(headline.pos, headline.galley.size());
         let action_bounds = Rect::from_min_size(action.pos, action.galley.size());
         assert!(fault.bottom() < headline_bounds.top());
@@ -504,8 +521,14 @@ fn connection_advice_with_r4_keeps_the_fault_panel_and_one_last_waiting_notice()
             style::notice(view.notices[0].tone, false).0,
             DeviceTone::Waiting
         );
-        assert_advice_breakpoints(headline, ConnectionAdvice::UnknownHost.headline());
-        assert_advice_breakpoints(action, ConnectionAdvice::UnknownHost.action());
+        assert_advice_breakpoints(
+            headline,
+            connection_advice(Language::Ja, ConnectionAdvice::UnknownHost).0,
+        );
+        assert_advice_breakpoints(
+            action,
+            connection_advice(Language::Ja, ConnectionAdvice::UnknownHost).1,
+        );
     }
 }
 
@@ -616,9 +639,9 @@ fn integrated_action_column_stays_96_pixels_without_actions_or_trackers_and_log_
             let actions = vec![None; usize::from(count)];
             for integrated in [false, true] {
                 let view = if integrated {
-                    view::trial_window_with_tail_length(&display, 60, 4)
+                    view::trial_window_with_tail_length(Language::Ja, &display, 60, 4)
                 } else {
-                    view::window(&display, 60)
+                    view::window(Language::Ja, &display, 60)
                 };
                 for pairing_visible in [false, true] {
                     if !integrated && pairing_visible {
@@ -1166,7 +1189,7 @@ fn native_estimated_position_keeps_the_waiting_marker_columns_and_row_height() {
         let render = |display: &openut_core::display::DisplayModel| {
             let context = egui::Context::default();
             context.set_fonts(super::fonts::load().expect("Windows Japanese UI fonts"));
-            let window = view::trial_window_with_tail_length(display, 60, 4);
+            let window = view::trial_window_with_tail_length(Language::Ja, display, 60, 4);
             let mut rows = [Rect::NOTHING; 2];
             let mut output = context.run_ui(
                 egui::RawInput {

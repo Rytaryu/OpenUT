@@ -16,6 +16,7 @@ mod counting;
 mod intervals;
 mod learning;
 mod output;
+mod standby;
 
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 
@@ -49,6 +50,7 @@ impl Drop for Recording {
 #[derive(Clone)]
 struct Hmd {
     p: [f32; 3],
+    q: [f32; 4],
     ok: bool,
     worn: bool,
 }
@@ -116,7 +118,35 @@ fn reconnected(t: u64, dev: u32) -> Row {
     })
 }
 
-/// A standing body: a torso tracker (1) and two feet (2 and 3). `edit` changes
+/// A standing body: a torso tracker (1) and two feet (2 and 3).
+fn standing() -> Frame {
+    Frame {
+        hmd: Some(Hmd {
+            p: [0.0, 1.65, 0.0],
+            q: IDENTITY,
+            ok: true,
+            worn: true,
+        }),
+        trackers: [
+            ('A', [0.0, 1.0, 0.0]),
+            ('B', [-0.2, 0.15, 0.0]),
+            ('C', [0.2, 0.15, 0.0]),
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|((slot, p), dev)| Tracked {
+            slot,
+            dev,
+            p,
+            q: IDENTITY,
+            st: 2,
+        })
+        .collect(),
+        extra: Vec::new(),
+    }
+}
+
+/// A recording of the standing body. `edit` changes
 /// the frame at each time, in seconds. The first twenty seconds always have ten
 /// frames per second, because the parts are told apart only from poses that are
 /// at most a tenth of a second old.
@@ -140,29 +170,7 @@ fn rows(seconds: f64, step_ms: u64, edit: impl Fn(f64, &mut Frame)) -> Vec<Row> 
     let (end, step) = (us(seconds), step_ms * 1000);
     let dense = (0..us(20.0)).step_by(us(0.1) as usize);
     for t in dense.chain((us(20.0)..=end).step_by(step as usize)) {
-        let mut frame = Frame {
-            hmd: Some(Hmd {
-                p: [0.0, 1.65, 0.0],
-                ok: true,
-                worn: true,
-            }),
-            trackers: [
-                ('A', [0.0, 1.0, 0.0]),
-                ('B', [-0.2, 0.15, 0.0]),
-                ('C', [0.2, 0.15, 0.0]),
-            ]
-            .into_iter()
-            .zip(1..)
-            .map(|((slot, p), dev)| Tracked {
-                slot,
-                dev,
-                p,
-                q: IDENTITY,
-                st: 2,
-            })
-            .collect(),
-            extra: Vec::new(),
-        };
+        let mut frame = standing();
         edit(t as f64 / 1e6, &mut frame);
         rows.append(&mut frame.extra);
         rows.push(Row::Vr(mr::Vr {
@@ -179,7 +187,7 @@ fn rows(seconds: f64, step_ms: u64, edit: impl Fn(f64, &mut Frame)) -> Vec<Row> 
                         hmd.ok,
                         if hmd.ok { 200 } else { 201 },
                     )
-                    .with_pose(hmd.p, IDENTITY);
+                    .with_pose(hmd.p, hmd.q);
                     dev.worn = Some(hmd.worn);
                     dev
                 })
@@ -374,17 +382,18 @@ fn replayed_only(
                 Seen::Hidden {
                     run,
                     key,
-                    sample,
+                    at_us,
                     references,
-                    output,
+                    position,
+                    rotation,
                     usable,
                 } => poses.push(HiddenPose {
                     set: run.set,
                     start_us: run.start_us,
                     key,
-                    at_us: sample.at_us,
-                    rotation: sample.rotation,
-                    position: output.position,
+                    at_us,
+                    rotation,
+                    position,
                     usable,
                     references: references
                         .iter()
