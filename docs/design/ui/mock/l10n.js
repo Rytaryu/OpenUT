@@ -100,8 +100,9 @@
           page: "Open download page", cancel: "Stop", preparing: "Getting ready", restarting: "Restarting",
           beta: { name: "Get beta versions", desc: "You can try new features early, but some problems may remain",
                   stay: "You'll be notified when the next stable version is available", stable: "Open stable version page" },
-          why: { steamvr: "Close SteamVR, then select the button again", notInstalled: "Install the new version from the download page" },
-          fail: { verify: "The downloaded file isn't valid", place: "Couldn't update. Install the new version from the download page." },
+          why: { steamvr: "Close SteamVR, then select the button again", notInstalled: "Install the new version from the download page",
+                 clock: "Set your PC's date and time, then select the button again" },
+          fail: { verify: "Couldn't confirm that the downloaded file is genuine", place: "Couldn't update. Install the new version from the download page." },
           vr: {
             openut: "OpenUT driver", registered: "Registered", unregistered: "Not registered", noVr: "SteamVR not found", checking: "Checking",
             register: "Register", unregister: "Unregister", hub: "VIVE Hub driver", enabled: "On", disabled: "Off", none: "None",

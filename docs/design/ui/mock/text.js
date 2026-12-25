@@ -457,13 +457,18 @@
       // #1129: the installation could no longer be found while the installer was downloaded (UpdateFailure::NotInstalled).
       // 更新して再起動 is not shown when OpenUT is not installed (design 4.8.1), so this is the only line for it.
       notInstalled: "ダウンロードページからインストールしてください",
+      // #1219 (design 9 (13)(a), 16.7): the PC's clock is behind the time the installer was signed. The time is checked
+      // against a signed record, so the clock is wrong whenever this shows: "set it", not "check it".
+      clock: "PCの日付と時刻を合わせてから、もう一度押してください",
       // The folder of the zip form (before #667). Kept for release-ver-f.png only; the installer form has no such case.
       exists: (v) => `新しいバージョンのフォルダー（OpenUT-${v}）が、もうあります。\nそのOpenUT.exeを開くか、フォルダーを消してから、もう一度押してください`,
     },
     // The update did not work (design 4.8.8): the fault mark. OpenUT goes on with the version it runs.
     fail: {
       download: "ダウンロードできませんでした",
-      verify: "ダウンロードしたファイルが正しくありません",
+      // SHA-256 (design 4.8.3) and every other reason of design 16.7. #1219: was ダウンロードしたファイルが正しくありません, which
+      // is false when the file is genuine and this OpenUT is too old to check it.
+      verify: "ダウンロードしたファイルが正規のものか確認できませんでした",
       // The zip form (before #667) only; kept for the older images.
       extract: "新しいバージョンを展開できませんでした",
       // #1129: the folder for the installer could not be made (UpdateFailure::Location). Was the zip form's place.
