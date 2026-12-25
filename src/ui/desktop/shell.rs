@@ -146,10 +146,11 @@ impl<F: FnMut(&mut egui::Ui, u32)> eframe::App for WindowApp<F> {
             }
             self.frame.reserve(ui);
             (self.draw)(ui, openings);
-            if self
-                .frame
-                .show(ui, self.window.overall.get().unwrap_or(Overall::Waiting))
-                && self.send.send(Request::Quit).is_ok()
+            if self.frame.show(
+                ui,
+                openut::language::current(),
+                self.window.overall.get().unwrap_or(Overall::Waiting),
+            ) && self.send.send(Request::Quit).is_ok()
             {
                 let _ = self.proxy.send_event(UserEvent::RequestRepaint {
                     viewport_id: shell_wake_id(),

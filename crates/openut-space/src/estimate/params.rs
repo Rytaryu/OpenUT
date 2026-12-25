@@ -59,6 +59,8 @@ pub struct Params {
     pub ref_guard_jump_m: f64,
     pub ref_guard_s: f64,
     pub learn_guard: f64,
+    /// 0 discards the learning in every state 3, as before.
+    pub role_restart_s: f64,
     pub part_torso_gap_m: f64,
     pub part_torso_below_m: f64,
     pub part_foot_max_m: f64,
@@ -135,6 +137,7 @@ impl Default for Params {
             ref_guard_jump_m: 0.2,
             ref_guard_s: 5.0,
             learn_guard: 1.0,
+            role_restart_s: 20.0,
             part_torso_gap_m: 0.25,
             part_torso_below_m: 0.10,
             part_foot_max_m: 0.45,
@@ -214,6 +217,7 @@ impl Params {
             self.turn_undecided_deg,
             self.ref_guard_hmd_m,
             self.ref_guard_jump_m,
+            self.role_restart_s,
             self.part_torso_gap_m,
             self.part_torso_below_m,
             self.part_foot_max_m,
@@ -362,6 +366,7 @@ impl Params {
                 "ref_guard_jump_m" => next.ref_guard_jump_m = v,
                 "ref_guard_s" => next.ref_guard_s = v,
                 "learn_guard" => next.learn_guard = v,
+                "role_restart_s" => next.role_restart_s = v,
                 "part_torso_gap_m" => next.part_torso_gap_m = v,
                 "part_torso_below_m" => next.part_torso_below_m = v,
                 "part_foot_max_m" => next.part_foot_max_m = v,
@@ -512,6 +517,21 @@ mod tests {
                 }
                 assert!(direct.validate().is_err(), "{name}={invalid}");
             }
+        }
+    }
+
+    #[test]
+    fn the_role_restart_window_accepts_zero_and_rejects_invalid_values() {
+        let mut params = Params::default();
+        assert_eq!(params.role_restart_s, 20.0);
+        for (value, seconds) in [("0", 0.0), ("7.5", 7.5), ("20", 20.0)] {
+            params.set("role_restart_s", value).unwrap();
+            assert_eq!(params.role_restart_s, seconds);
+        }
+        for value in ["-1", "NaN", "inf", "-inf", "soon"] {
+            let before = params.clone();
+            assert!(params.set("role_restart_s", value).is_err(), "{value}");
+            assert_eq!(params, before, "{value}");
         }
     }
 

@@ -6,6 +6,8 @@ use eframe::egui::{
 };
 
 use eframe::egui::{InnerResponse, UiBuilder};
+use openut::language::Language;
+use openut::text::main_window;
 use openut_core::display::Overall;
 
 use crate::ui::window_frame::{
@@ -54,7 +56,7 @@ pub(super) fn take_release_open(context: &Context) -> bool {
         .unwrap_or(false)
 }
 
-fn update_banner(ui: &mut Ui, strip: Rect, scale: f32) -> Option<Rect> {
+fn update_banner(ui: &mut Ui, language: Language, strip: Rect, scale: f32) -> Option<Rect> {
     let (shown, modal) = ui
         .ctx()
         .data(|data| data.get_temp::<(bool, bool)>(Id::unique("release-banner")))
@@ -62,7 +64,7 @@ fn update_banner(ui: &mut Ui, strip: Rect, scale: f32) -> Option<Rect> {
     if !shown {
         return None;
     }
-    let text = crate::ui::release::UPDATE_BANNER;
+    let text = main_window::new_version(language);
     let galley =
         ui.painter()
             .layout_no_wrap(text.to_owned(), FontId::proportional(13.0 * scale), INK_2);
@@ -144,7 +146,7 @@ impl Frame {
     }
 
     /// Draw after the content so the strip remains above any modal dialog.
-    pub(super) fn show(&mut self, ui: &mut Ui, overall: Overall) -> bool {
+    pub(super) fn show(&mut self, ui: &mut Ui, language: Language, overall: Overall) -> bool {
         let ctx = ui.ctx();
         let zoom = ctx.zoom_factor();
         let scale = zoom.recip();
@@ -203,7 +205,7 @@ impl Frame {
                     FontId::proportional(12.0 * scale),
                     INK_2,
                 );
-                let update_rect = update_banner(ui, strip, scale);
+                let update_rect = update_banner(ui, language, strip, scale);
                 let drag_rect = Rect::from_min_max(
                     strip.min,
                     pos2(
@@ -221,16 +223,16 @@ impl Frame {
                 input.double_clicked = response.double_clicked_by(egui::PointerButton::Primary);
                 input.drag_started = response.drag_started_by(egui::PointerButton::Primary);
                 for (index, (name, glyph)) in [
-                    ("最小化", Glyph::Minimize),
+                    (main_window::minimize(language), Glyph::Minimize),
                     (
                         if input.maximized {
-                            "元に戻す"
+                            main_window::restore(language)
                         } else {
-                            "最大化"
+                            main_window::maximize(language)
                         },
                         Glyph::Maximize(input.maximized),
                     ),
-                    ("終了", Glyph::Close),
+                    (main_window::close(language), Glyph::Close),
                 ]
                 .into_iter()
                 .enumerate()

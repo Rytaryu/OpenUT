@@ -162,7 +162,11 @@ fn run_inner(
             }
             let clicked = {
                 let current = window_display.borrow();
-                let view = view::window(&current.model, window_session.tracking_wait_s());
+                let view = view::window(
+                    openut::language::current(),
+                    &current.model,
+                    window_session.tracking_wait_s(),
+                );
                 render::draw(
                     ui,
                     &view,
@@ -201,15 +205,11 @@ fn run_inner(
             let mut settings = refresh_settings.borrow_mut();
             let changed = refresh_release.borrow_mut().poll(&mut settings.release);
             let mut display = display.borrow_mut();
-            let refreshed = display.refresh(
-                session.display(),
-                session.error(),
-                session.tracking_wait_s(),
-            );
+            let refreshed = display.refresh(session.display(), session.error());
             if changed {
                 refreshed.or_else(|| {
                     Some(shell::Refresh {
-                        overall: view::window(&display.model, session.tracking_wait_s()).overall,
+                        overall: view::visible_overall(&display.model),
                     })
                 })
             } else {
@@ -239,7 +239,6 @@ impl Display {
         &mut self,
         model: Option<DisplayModel>,
         error: Option<String>,
-        tracking_wait_s: u64,
     ) -> Option<shell::Refresh> {
         let mut changed = false;
         if let Some(model) = model
@@ -253,7 +252,7 @@ impl Display {
             changed = true;
         }
         changed.then(|| shell::Refresh {
-            overall: view::window(&self.model, tracking_wait_s).overall,
+            overall: view::visible_overall(&self.model),
         })
     }
 }
@@ -267,12 +266,12 @@ mod tests {
         let mut state = Display::new();
         let mut missing = view::waiting();
         missing.pick_folder = true;
-        assert!(state.refresh(None, None, 60).is_none());
-        assert!(state.refresh(Some(missing.clone()), None, 60).is_some());
-        assert!(state.refresh(Some(missing), None, 60).is_none());
+        assert!(state.refresh(None, None).is_none());
+        assert!(state.refresh(Some(missing.clone()), None).is_some());
+        assert!(state.refresh(Some(missing), None).is_none());
         let error = Some("テストのエラー".to_owned());
-        assert!(state.refresh(None, error.clone(), 60).is_some());
-        assert!(state.refresh(None, error, 60).is_none());
+        assert!(state.refresh(None, error.clone()).is_some());
+        assert!(state.refresh(None, error).is_none());
     }
 }
 

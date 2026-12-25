@@ -340,7 +340,8 @@ mod tests {
         for width in [1_000.0, 1_109.0] {
             let context = egui::Context::default();
             let display = crate::ui::view::waiting();
-            let mut window = crate::ui::view::trial_window(&display, 10);
+            let mut window =
+                crate::ui::view::trial_window(openut::language::Language::Ja, &display, 10);
             window.devices.push(device());
             window.count = Some("1台が接続されています（全1台）".to_owned());
             let mut view = view();
@@ -413,7 +414,8 @@ mod tests {
             let positions = |state| {
                 let context = egui::Context::default();
                 let display = crate::ui::view::waiting();
-                let mut window = crate::ui::view::trial_window(&display, 10);
+                let mut window =
+                    crate::ui::view::trial_window(openut::language::Language::Ja, &display, 10);
                 let mut second = device();
                 second.name = "VIVE Ultimate Tracker 4".to_owned();
                 second.serial = Some(("SYNTHETIC-", "0004"));

@@ -1269,6 +1269,9 @@ mod beta_tests {
                 .any(|shape| matches!(&shape.shape, Shape::Text(text)
             if text.galley.text().contains("（ベータ版）")))
         );
-        assert_eq!(release::UPDATE_BANNER, "新しいバージョンがあります");
+        assert_eq!(
+            openut::text::main_window::new_version(openut::language::Language::Ja),
+            "新しいバージョンがあります"
+        );
     }
 }

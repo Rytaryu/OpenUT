@@ -154,7 +154,7 @@ mod tests {
             guidance.update(30_000, facts);
             assert_eq!(guidance.advice, Some(expected));
             if !pairing {
-                let message = guidance.advice.unwrap().message();
+                let message = crate::run::display::advice_line(guidance.advice.unwrap());
                 assert_eq!(
                     message,
                     "ペアリング済みのトラッカーがありません。VIVE Hubでペアリングしてから、OpenUTを起動し直してください"

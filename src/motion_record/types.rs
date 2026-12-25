@@ -15,6 +15,7 @@ pub enum Row {
     Vr(Vr),
     Est(Est),
     Setting(Setting),
+    Host(Host),
     Space(Space),
     #[serde(rename = "steamvr")]
     SteamVr(SteamVr),
@@ -31,6 +32,7 @@ impl Row {
             Self::Vr(row) => Some(row.t),
             Self::Est(row) => Some(row.t),
             Self::Setting(row) => Some(row.t),
+            Self::Host(row) => Some(row.t),
             Self::Space(row) => Some(row.t),
             Self::SteamVr(row) => Some(row.t),
             Self::Gap(row) => Some(row.t),
@@ -45,6 +47,14 @@ impl Row {
 pub struct Setting {
     pub t: u64,
     pub estimate_mode: crate::config::EstimateMode,
+}
+
+/// OpenUT made this connected, already tracked device the host, stamped at the
+/// input it was handled with. A replay needs it to keep the same learning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    pub t: u64,
+    pub dev: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -263,6 +263,7 @@ impl Context {
                 estimator.reset_all(Reason::SpaceChange, t);
                 reset = true;
             }
+            Row::Host(host) => estimator.host_changed(u32::from(host.dev), t),
             _ => {}
         }
         discarded.sort_unstable();
@@ -367,6 +368,13 @@ impl Context {
 
     pub(super) fn refs(&self) -> Vec<Reference> {
         self.references.values().copied().collect()
+    }
+
+    /// The pose that the replay last gave for a tracker.
+    pub(super) fn given(&self, key: Key) -> Option<Reference> {
+        self.references
+            .get(&ReferenceId::Tracker(key.id()))
+            .copied()
     }
 
     fn fork(&self, together: bool) -> Self {

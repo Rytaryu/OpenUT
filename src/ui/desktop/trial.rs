@@ -419,7 +419,7 @@ impl Window {
             .as_mut()
             .is_some_and(SettingsWindow::poll_changed);
         (changed || settings_changed).then(|| shell::Refresh {
-            overall: view::window(self.display(), TRACKING_WAIT_S).overall,
+            overall: view::visible_overall(self.display()),
         })
     }
 
@@ -470,6 +470,7 @@ impl Window {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, openings: u32, session: &TrialUiSession) {
+        let language = openut::language::current();
         self.observe(session);
         if let Some(settings) = &mut self.settings {
             settings.observe_openings(openings);
@@ -498,7 +499,7 @@ impl Window {
         );
         if stage_open && let Some(snapshot) = &self.setup {
             let host = self.host.as_ref().map(|host| {
-                let mut shown = view::trial_device(host, serial_tail_length);
+                let mut shown = view::trial_device(language, host, serial_tail_length);
                 shown.notice_tail = view::trial_notice_tail(
                     shown.notice_tail,
                     self.display(),
@@ -572,8 +573,12 @@ impl Window {
             .pairing
             .as_ref()
             .is_some_and(|snapshot| snapshot.open_available);
-        let mut window =
-            view::trial_window_with_tail_length(display, TRACKING_WAIT_S, serial_tail_length);
+        let mut window = view::trial_window_with_tail_length(
+            language,
+            display,
+            TRACKING_WAIT_S,
+            serial_tail_length,
+        );
         for device in &mut window.devices {
             device.notice_tail = view::trial_notice_tail(device.notice_tail, display, pairing);
         }

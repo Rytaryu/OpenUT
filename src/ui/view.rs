@@ -1,9 +1,11 @@
 //! Presents only the data in the supplied display model.
 
+use openut::language::Language;
 use openut::notify::{NoticeText, fault_text};
+use openut::text::{self, common, main_window};
 use openut_core::display::{
-    CalibrationView, ConnectionAdvice, DeviceRow, DisplayModel, FaultRow, Line, MapView, Overall,
-    UserState, WatchHealth,
+    CalibrationView, DeviceRow, DisplayModel, FaultRow, Line, MapView, Overall, UserState,
+    WatchHealth,
 };
 use openut_core::event::Battery;
 use openut_core::rules::{RuleId, Step};
@@ -16,6 +18,8 @@ mod tests;
 pub(super) mod settings;
 
 pub(super) struct WindowView<'a> {
+    /// The language of every text in this view and around it.
+    pub(super) language: Language,
     pub(super) integrated: bool,
     pub(super) overall: Overall,
     pub(super) line: Option<ActionText>,
@@ -94,21 +98,32 @@ pub(super) fn waiting() -> DisplayModel {
 }
 
 #[cfg(windows)]
-pub(super) fn overall_name(overall: Overall) -> &'static str {
+pub(super) fn overall_name(language: Language, overall: Overall) -> &'static str {
     match overall {
-        Overall::Ok => "正常",
-        Overall::Waiting => "待機中",
-        Overall::Fault => "異常",
+        Overall::Ok => main_window::overall_ok(language),
+        Overall::Waiting => main_window::overall_waiting(language),
+        Overall::Fault => main_window::overall_fault(language),
     }
 }
 
-pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
-    window_with_devices(display, tracking_wait_s, false, device)
+pub(super) fn window(
+    language: Language,
+    display: &DisplayModel,
+    tracking_wait_s: u64,
+) -> WindowView<'_> {
+    window_with_devices(language, display, tracking_wait_s, false, |row| {
+        device(language, row)
+    })
 }
 
 #[cfg(test)]
-pub(super) fn trial_window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
+pub(super) fn trial_window(
+    language: Language,
+    display: &DisplayModel,
+    tracking_wait_s: u64,
+) -> WindowView<'_> {
     trial_window_with_tail_length(
+        language,
         display,
         tracking_wait_s,
         trial_serial_tail_length(display, None),
@@ -117,12 +132,13 @@ pub(super) fn trial_window(display: &DisplayModel, tracking_wait_s: u64) -> Wind
 
 #[cfg(any(test, windows))]
 pub(super) fn trial_window_with_tail_length(
+    language: Language,
     display: &DisplayModel,
     tracking_wait_s: u64,
     tail_length: usize,
 ) -> WindowView<'_> {
-    window_with_devices(display, tracking_wait_s, true, |row| {
-        trial_device(row, tail_length)
+    window_with_devices(language, display, tracking_wait_s, true, |row| {
+        trial_device(language, row, tail_length)
     })
 }
 
@@ -160,6 +176,7 @@ pub(super) fn serial_parts(serial: &Serial, tail_length: usize) -> (&str, &str) 
 }
 
 fn window_with_devices<'a>(
+    language: Language,
     display: &'a DisplayModel,
     tracking_wait_s: u64,
     integrated: bool,
@@ -172,7 +189,7 @@ fn window_with_devices<'a>(
     let mut line = if let Some(row) = selected {
         format_fault(row, tracking_wait_s)
     } else {
-        status_action(display.line.as_ref()).map(|headline| ActionText {
+        status_action(language, display.line.as_ref()).map(|headline| ActionText {
             headline: headline.to_owned(),
             action: None,
             tone: None,
@@ -190,7 +207,15 @@ fn window_with_devices<'a>(
         .filter_map(|(_, row)| format_fault(row, tracking_wait_s))
         .collect();
     for target in &display.client_wifi_failures {
-        let failure = client_wifi_text(target, display);
+        let (headline, action) = text::tracker_not_linked(
+            language,
+            safe_notice_tail(target.serial_tail.as_deref(), display),
+        );
+        let failure = ActionText {
+            headline,
+            action: Some(action.to_owned()),
+            tone: Some(Overall::Fault),
+        };
         if line.is_none() {
             line = Some(failure);
         } else {
@@ -198,7 +223,12 @@ fn window_with_devices<'a>(
         }
     }
     if let Some(advice) = display.connection_advice {
-        let advice = format_advice(advice);
+        let (headline, action) = text::connection_advice(language, advice);
+        let advice = ActionText {
+            headline: headline.to_owned(),
+            action: Some(action.to_owned()),
+            tone: Some(Overall::Waiting),
+        };
         if line.is_none() {
             line = Some(advice);
         } else {
@@ -207,27 +237,44 @@ fn window_with_devices<'a>(
     }
 
     WindowView {
+        language,
         integrated,
         overall: visible_overall(display),
         line,
         notices,
         dongle: match display.dongle {
-            DongleState::Connected => StatusValue::known("接続済み", DeviceTone::Ok),
-            DongleState::Disconnected => StatusValue::known("未接続", DeviceTone::Disconnected),
+            DongleState::Connected => {
+                StatusValue::known(main_window::dongle_connected(language), DeviceTone::Ok)
+            }
+            DongleState::Disconnected => StatusValue::known(
+                main_window::dongle_disconnected(language),
+                DeviceTone::Disconnected,
+            ),
             DongleState::Unknown => StatusValue::UNKNOWN,
         },
         map: match display.map {
-            MapView::Ready => StatusValue::known("準備完了", DeviceTone::Ok),
-            MapView::Needed => StatusValue::known("未作成", DeviceTone::Fault),
-            MapView::Creating => StatusValue::known("作成中", DeviceTone::Waiting),
-            MapView::Unconfirmed => StatusValue::known("確認中", DeviceTone::Waiting),
+            MapView::Ready => StatusValue::known(main_window::map_ready(language), DeviceTone::Ok),
+            MapView::Needed => {
+                StatusValue::known(main_window::map_needed(language), DeviceTone::Fault)
+            }
+            MapView::Creating => {
+                StatusValue::known(main_window::map_creating(language), DeviceTone::Waiting)
+            }
+            MapView::Unconfirmed => {
+                StatusValue::known(main_window::map_unconfirmed(language), DeviceTone::Waiting)
+            }
             MapView::Unknown => StatusValue::UNKNOWN,
         },
         calibration: match display.calibration {
-            CalibrationView::Done => StatusValue::known("校正完了", DeviceTone::Ok),
-            CalibrationView::Calibrating => StatusValue::known("校正中", DeviceTone::Waiting),
+            CalibrationView::Done => {
+                StatusValue::known(main_window::calibration_done(language), DeviceTone::Ok)
+            }
+            CalibrationView::Calibrating => StatusValue::known(
+                main_window::calibration_running(language),
+                DeviceTone::Waiting,
+            ),
             CalibrationView::Needed | CalibrationView::NeedsMap => {
-                StatusValue::known("必要", DeviceTone::Fault)
+                StatusValue::known(main_window::calibration_needed(language), DeviceTone::Fault)
             }
             CalibrationView::Unknown => StatusValue::UNKNOWN,
         },
@@ -241,54 +288,21 @@ fn window_with_devices<'a>(
             })
             .collect(),
         count: (counts_available(display) && !display.devices.is_empty()).then(|| {
-            format!(
-                "現在トラッキング中：{} / {}",
-                tracking_count(display),
-                display.devices.len()
-            )
+            main_window::tracking_count(language, tracking_count(display), display.devices.len())
         }),
         greyed: display.greyed,
         pick_folder: display.pick_folder,
     }
 }
 
-fn client_wifi_name(target: &openut_core::tracker::TrackerLabel, display: &DisplayModel) -> String {
-    safe_notice_tail(target.serial_tail.as_deref(), display).map_or_else(
-        || "トラッカー".to_owned(),
-        |tail| format!("トラッカー（…{tail}）"),
-    )
-}
-
-fn client_wifi_text(
-    target: &openut_core::tracker::TrackerLabel,
-    display: &DisplayModel,
-) -> ActionText {
-    ActionText {
-        headline: format!(
-            "{}が|ほかの|トラッカーと|つながりません",
-            client_wifi_name(target, display)
-        ),
-        action: Some("電源を|入れ直してください".to_owned()),
-        tone: Some(Overall::Fault),
-    }
-}
-
-fn format_advice(advice: ConnectionAdvice) -> ActionText {
-    ActionText {
-        headline: advice.headline().to_owned(),
-        action: Some(advice.action().to_owned()),
-        tone: Some(Overall::Waiting),
-    }
-}
-
-fn status_action(line: Option<&Line>) -> Option<&'static str> {
+fn status_action(language: Language, line: Option<&Line>) -> Option<&'static str> {
     match line? {
         Line::HubStopped | Line::Health(WatchHealth::NotFound) => {
-            Some("VIVE Hubを起動してください")
+            Some(main_window::start_hub(language))
         }
-        Line::Health(WatchHealth::Unreadable) => Some("OpenUTを再起動してください"),
-        Line::Health(WatchHealth::Stalled) => Some("VIVE Hubを再起動してください"),
-        Line::Health(WatchHealth::FormatMismatch) => Some("OpenUTを新しいバージョンにしてください"),
+        Line::Health(WatchHealth::Unreadable) => Some(main_window::restart_openut(language)),
+        Line::Health(WatchHealth::Stalled) => Some(main_window::restart_hub(language)),
+        Line::Health(WatchHealth::FormatMismatch) => Some(main_window::update_openut(language)),
         Line::Health(WatchHealth::Ok) | Line::Fault(_) => None,
     }
 }
@@ -310,7 +324,7 @@ fn format_fault(row: &FaultRow, tracking_wait_s: u64) -> Option<ActionText> {
     })
 }
 
-fn visible_overall(display: &DisplayModel) -> Overall {
+pub(super) fn visible_overall(display: &DisplayModel) -> Overall {
     if !display.client_wifi_failures.is_empty() {
         Overall::Fault
     } else if display.greyed || matches!(display.line, Some(Line::HubStopped | Line::Health(_))) {
@@ -332,7 +346,7 @@ fn tracking_count(display: &DisplayModel) -> usize {
         .count()
 }
 
-fn device(row: &DeviceRow) -> DeviceView<'_> {
+fn device(language: Language, row: &DeviceRow) -> DeviceView<'_> {
     let serial = row.serial.as_ref().map(|serial| {
         let value = serial.0.as_str();
         row.label
@@ -346,38 +360,43 @@ fn device(row: &DeviceRow) -> DeviceView<'_> {
             })
             .unwrap_or((value, ""))
     });
-    device_with_serial(row, serial)
+    device_with_serial(language, row, serial)
 }
 
 #[cfg(any(test, windows))]
-pub(super) fn trial_device(row: &DeviceRow, tail_length: usize) -> DeviceView<'_> {
+pub(super) fn trial_device(
+    language: Language,
+    row: &DeviceRow,
+    tail_length: usize,
+) -> DeviceView<'_> {
     let serial = row
         .serial
         .as_ref()
         .map(|serial| serial_parts(serial, tail_length));
-    device_with_serial(row, serial)
+    device_with_serial(language, row, serial)
 }
 
 fn device_with_serial<'a>(
+    language: Language,
     row: &'a DeviceRow,
     serial: Option<(&'a str, &'a str)>,
 ) -> DeviceView<'a> {
     let name = match row.label.hub_number {
-        Some(HubNumber(number)) => format!("VIVE Ultimate Tracker {number}"),
-        None => "VIVE Ultimate Tracker".into(),
+        Some(HubNumber(number)) => main_window::tracker_name(language, number),
+        None => main_window::tracker_name_only(language).to_owned(),
     };
     let preparing = row.identify_stalled && row.connection != Connection::Disconnected;
     let (status, tone) = if row.standby {
-        ("電源オフ", DeviceTone::Standby)
+        (main_window::state_off(language), DeviceTone::Standby)
     } else if preparing {
-        ("準備中", DeviceTone::Waiting)
+        (main_window::state_preparing(language), DeviceTone::Waiting)
     } else if row.position_estimated
         && row.connection != Connection::Disconnected
         && row.state == Some(UserState::Waiting)
     {
-        ("位置を推定中", DeviceTone::Waiting)
+        (main_window::state_estimating(language), DeviceTone::Waiting)
     } else {
-        device_status(row.connection, row.state)
+        device_status(language, row.connection, row.state)
     };
     DeviceView {
         name,
@@ -395,23 +414,24 @@ fn device_with_serial<'a>(
         row_advice: if row.standby {
             Some(ActionText {
                 headline: String::new(),
-                action: Some("トラッカーの|電源ボタンを押して、|電源を入れてください".into()),
+                action: Some(main_window::turn_on_tracker(language).to_owned()),
                 tone: None,
             })
         } else if preparing {
             Some(ActionText {
                 headline: String::new(),
-                action: Some("しばらく|待っても|準備中の|ままなら、|トラッカーの|電源ボタンで|入れ直してください".into()),
+                action: Some(main_window::still_preparing(language).to_owned()),
                 tone: None,
             })
         } else if row.connection != Connection::Disconnected {
             row.tracking_loss_ms
                 .filter(|elapsed| *elapsed >= 60_000)
                 .map(|elapsed| ActionText {
-                    headline: format!("トラッキングが|{}|止まっています", loss_duration(elapsed)),
-                    action: Some(
-                        "カメラが|隠れていないか、|周りが|暗くないかを|確認してください".into(),
+                    headline: main_window::tracking_stopped(
+                        language,
+                        loss_duration(language, elapsed),
                     ),
+                    action: Some(main_window::check_camera(language).to_owned()),
                     tone: None,
                 })
         } else {
@@ -420,12 +440,12 @@ fn device_with_serial<'a>(
     }
 }
 
-fn loss_duration(elapsed_ms: u64) -> String {
+fn loss_duration(language: Language, elapsed_ms: u64) -> String {
     let minutes = elapsed_ms / 60_000;
     match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes}分"),
-        (hours, 0) => format!("{hours}時間"),
-        (hours, minutes) => format!("{hours}時間{minutes}分"),
+        (0, minutes) => common::duration_minutes(language, minutes),
+        (hours, 0) => common::duration_hours(language, hours),
+        (hours, minutes) => common::duration_hours_minutes(language, hours, minutes),
     }
 }
 
@@ -467,13 +487,26 @@ pub(super) fn trial_notice_tail<'a>(
     })
 }
 
-fn device_status(connection: Connection, state: Option<UserState>) -> (&'static str, DeviceTone) {
+fn device_status(
+    language: Language,
+    connection: Connection,
+    state: Option<UserState>,
+) -> (&'static str, DeviceTone) {
     match (connection, state) {
-        (Connection::Disconnected, Some(UserState::Fault)) => ("未接続", DeviceTone::Fault),
-        (Connection::Disconnected, _) => ("未接続", DeviceTone::Disconnected),
-        (_, Some(UserState::Fault)) => ("異常", DeviceTone::Fault),
-        (Connection::Dongle, Some(UserState::Ok)) => ("接続済み", DeviceTone::Ok),
-        (Connection::Usb, Some(UserState::Ok)) => ("USB接続", DeviceTone::Ok),
-        (_, _) => ("同期中", DeviceTone::Waiting),
+        (Connection::Disconnected, Some(UserState::Fault)) => {
+            (main_window::state_disconnected(language), DeviceTone::Fault)
+        }
+        (Connection::Disconnected, _) => (
+            main_window::state_disconnected(language),
+            DeviceTone::Disconnected,
+        ),
+        (_, Some(UserState::Fault)) => (main_window::state_fault(language), DeviceTone::Fault),
+        (Connection::Dongle, Some(UserState::Ok)) => {
+            (main_window::state_connected(language), DeviceTone::Ok)
+        }
+        (Connection::Usb, Some(UserState::Ok)) => {
+            (main_window::state_usb(language), DeviceTone::Ok)
+        }
+        (_, _) => (main_window::state_syncing(language), DeviceTone::Waiting),
     }
 }

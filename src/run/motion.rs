@@ -13,7 +13,7 @@ use openut_dongle::run::Stamp;
 use super::recording::budget::Limits;
 use super::recording::worker::{Config, Input, Message, MotionConfig, Notice};
 use super::recording::{Recording, SessionName};
-use crate::motion_record::{Gap, Pose, Row, Settings, Space};
+use crate::motion_record::{Gap, Host, Pose, Row, Settings, Space};
 
 pub(crate) const PRIVATE_MOTION_NOTICE: &str =
     "動きの記録を取っています。部屋の中の位置が入るので、人に渡さないでください。";
@@ -103,6 +103,7 @@ impl MotionRecording {
             pending_space: Some(self.initial_space.clone()),
             pending_gap: 0,
             pending_settings: VecDeque::new(),
+            pending_hosts: Vec::new(),
         }
     }
     pub(crate) fn client(&self) -> ClientProducer {
@@ -297,14 +298,22 @@ pub(crate) struct MainProducer {
     pending_space: Option<Space>,
     pending_gap: u64,
     pending_settings: VecDeque<crate::config::EstimateMode>,
+    pending_hosts: Vec<u8>,
 }
 impl MainProducer {
     pub(crate) fn mark_estimate_mode(&mut self, mode: crate::config::EstimateMode) {
         self.pending_settings.push_back(mode);
     }
+    /// The next flush records the change at its own stamp, with or without a
+    /// pose, so it must follow before any later input is routed.
+    pub(crate) fn mark_host(&mut self, dev: u8) {
+        self.pending_hosts.push(dev);
+    }
+    /// Drops what only the routed input of this iteration could have dated.
     pub(crate) fn discard_settings(&mut self) {
-        let pending = self.pending_settings.len() as u64;
+        let pending = (self.pending_settings.len() + self.pending_hosts.len()) as u64;
         self.pending_settings.clear();
+        self.pending_hosts.clear();
         self.lose(pending);
     }
     pub(crate) fn mark_space(&mut self, space: Space) {
@@ -341,7 +350,8 @@ impl MainProducer {
         } else {
             VecDeque::new()
         };
-        let setting_count = settings.len() as u64;
+        let hosts = std::mem::take(&mut self.pending_hosts);
+        let marks = (settings.len() + hosts.len()) as u64;
         let t = self.output.t(at.mono_us);
         if self.pending_gap > 0 {
             let row = Row::Gap(Gap::main_queue(
@@ -354,7 +364,7 @@ impl MainProducer {
                     self.lose(1);
                 }
                 self.lose(event_count);
-                self.lose(setting_count);
+                self.lose(marks);
                 return;
             }
             self.pending_gap = 0;
@@ -366,10 +376,15 @@ impl MainProducer {
                     self.lose(1);
                 }
                 self.lose(event_count);
-                self.lose(setting_count);
+                self.lose(marks);
                 return;
             }
             self.pending_space = None;
+        }
+        for dev in hosts {
+            if !self.output.send(Row::Host(Host { t, dev }), at) {
+                self.lose(1);
+            }
         }
         if let Some(mut pose) = pose {
             for mode in settings {
@@ -398,6 +413,27 @@ impl MainProducer {
             self.lose(event_count);
             self.output.heartbeat(at);
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn test_channel(capacity: usize) -> (Self, std::sync::mpsc::Receiver<Row>) {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(capacity);
+        (
+            Self {
+                output: Output {
+                    sender: Some(Transport::Test(sender)),
+                    dropped: Arc::new(AtomicU64::new(0)),
+                    at: Stamp {
+                        mono_us: 0,
+                        wall_ms: 0,
+                    },
+                },
+                pending_space: None,
+                pending_gap: 0,
+                pending_settings: VecDeque::new(),
+                pending_hosts: Vec::new(),
+            },
+            receiver,
+        )
     }
 }
 
