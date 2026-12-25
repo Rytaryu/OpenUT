@@ -747,7 +747,12 @@ mod tests {
             openut_space::estimate::Method::Joint,
             openut_space::estimate::Method::Ridge,
         ] {
-            let mut adapter = RuntimeEstimate::new(EstimateSettings::default());
+            // A runaway stop does not learn from the pose, so the guard alone
+            // is only seen without it.
+            let mut adapter = RuntimeEstimate::new(EstimateSettings {
+                runaway: false,
+                ..EstimateSettings::default()
+            });
             adapter.engine.set_method(method);
             adapter.calibrated(true, 0);
             for at_us in (0..=8_000_000).step_by(100_000) {
