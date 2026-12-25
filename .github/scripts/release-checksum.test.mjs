@@ -23,7 +23,7 @@ const digest = createHash('sha256').update(binary).digest('hex');
 const checksum = `${digest} *${installer}\n`;
 const textChecksum = `${digest}  ${installer}\n`;
 const versionOutput = `OpenUT ${version}\nコミット abc1234\n種類 リリース\n使える機能 なし（読むだけ）\n`;
-const notesTemplate = 'OpenUT {version}\n\n{changelog}\n\n'
+const notesTemplate = 'OpenUT {manual_update_through}\n\nOpenUT {version}\n\n{changelog}\n\n'
   + '| Tracker Firmware | {firmware} |\n| VIVE Hub Runtime | {vive_hub} |\n'
   + '| SteamVR | {steamvr} |\n| HMD | {headset} |\n';
 
@@ -40,7 +40,8 @@ function fixture(run) {
       tested: { vive_hub: 'synthetic-runtime', steamvr: 'synthetic-steamvr', headset: 'synthetic-headset' },
     },
   });
-  writeFileSync(plan, JSON.stringify(data));
+  // release.yml runs `earlier-releases` between the checksum and the notes.
+  writeFileSync(plan, JSON.stringify({ ...data, manual_update_through: null }));
   writeFileSync(file, binary);
   const cli = (...args) => spawnSync(process.execPath, [script, ...args], {
     cwd: directory, encoding: 'utf8',
