@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use openut_space::Quat;
 use openut_space::estimate::{
-    EstimateOutput, Estimator, EventKind, Phase, Reason, Reference, ReferenceId, TrackerSample,
+    EstimateOutput, Estimator, EventKind, ModelSwapCounter, Phase, Reason, Reference, ReferenceId,
+    TrackerSample,
 };
 
 use crate::motion_record::Row;
@@ -32,6 +33,7 @@ pub(super) struct IntervalDetails {
     ood_us: u64,
     guard_start: u64,
     guard: u64,
+    swaps: ModelSwapCounter,
     prior_enabled: bool,
     part: Option<String>,
     prior: bool,
@@ -67,6 +69,7 @@ impl IntervalDetails {
             ood_us: 0,
             guard_start,
             guard: 0,
+            swaps: ModelSwapCounter::default(),
             prior_enabled: false,
             part: None,
             prior: false,
@@ -163,6 +166,7 @@ impl IntervalDetails {
             .guarded_references
             .saturating_sub(self.guard_start);
         for event in &output.events {
+            self.swaps.observe(event);
             if matches!(
                 event.kind,
                 EventKind::Start | EventKind::Resume | EventKind::Switch
@@ -245,6 +249,8 @@ impl IntervalDetails {
             max_m: values.maximum,
         };
         let estimate = measurements(&interval.estimate);
+        // The masked tracker stays lost, so the interval is a single loss.
+        let swaps = self.swaps.loss(key.id());
         IntervalSample {
             tracker: key.name(),
             length_us: self.length_us,
@@ -267,6 +273,9 @@ impl IntervalDetails {
                 fixing: self.fixing,
                 turn_s: self.turn_s,
                 turn_deg: self.turn_deg,
+                switches: swaps.switches,
+                model_swaps: swaps.model_swaps,
+                swap_m: swaps.swap_mm.map(|mm| mm as f64 / 1000.0),
                 ood_s: self.ood_us as f64 / SECOND as f64,
                 guard: self.guard,
                 part: self.prior_enabled.then(|| self.part.clone()),
