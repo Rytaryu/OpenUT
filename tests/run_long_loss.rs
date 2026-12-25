@@ -486,3 +486,89 @@ fn endings_one_millisecond_below_the_threshold_stay_unlogged_in_either_order() {
         }
     }
 }
+
+fn event_of(tracker: char, status: i8) -> DongleEvent {
+    let DongleEvent::Pose { sample, .. } = event(status) else {
+        unreachable!("event builds a pose");
+    };
+    DongleEvent::Pose {
+        tracker: TrackerLabel(tracker),
+        sample,
+    }
+}
+
+#[test]
+fn setup_closes_every_active_loss_and_covers_trackers_that_connect_during_it() {
+    let mut pipeline = pipeline();
+    for tracker in ['A', 'B'] {
+        at(&mut pipeline, 0, &event_of(tracker, 2));
+        at(&mut pipeline, 1_000, &event_of(tracker, 3));
+    }
+    at(&mut pipeline, 61_000, &event_of('A', 3));
+    at(&mut pipeline, 61_000, &event_of('B', 3));
+    assert_eq!(pipeline.take_long_loss_logs().len(), 2);
+    pipeline.set_long_loss_excluded(91_000, true);
+    let logs = pipeline.take_long_loss_logs();
+    assert_eq!(
+        logs.iter()
+            .map(|log| (log.tracker.0, log.kind, log.elapsed_ms))
+            .collect::<Vec<_>>(),
+        ['A', 'B'].map(|label| (label, RecordKind::Ended(EndReason::Setup), 90_000))
+    );
+    pipeline.set_long_loss_excluded(91_500, true);
+    assert!(pipeline.take_long_loss_logs().is_empty());
+
+    // C connects, and B reconnects, while setup is still running.
+    at(
+        &mut pipeline,
+        92_000,
+        &DongleEvent::Pair {
+            tracker: TrackerLabel('B'),
+            unpaired: false,
+        },
+    );
+    for tracker in ['A', 'B', 'C'] {
+        at(&mut pipeline, 93_000, &event_of(tracker, 2));
+        for second in 94..=300 {
+            at(&mut pipeline, second * 1_000, &event_of(tracker, 3));
+        }
+    }
+    pipeline.advance_to(300_500_000);
+    assert!(pipeline.take_long_loss_logs().is_empty());
+
+    pipeline.set_long_loss_excluded(301_000, false);
+    pipeline.advance_to(301_500_000);
+    for tracker in ['A', 'B', 'C'] {
+        at(&mut pipeline, 302_000, &event_of(tracker, 3));
+    }
+    pipeline.advance_to(361_999_000);
+    assert!(pipeline.take_long_loss_logs().is_empty());
+    pipeline.advance_to(362_000_000);
+    let logs = pipeline.take_long_loss_logs();
+    assert_eq!(
+        logs.iter()
+            .map(|log| (log.tracker.0, log.kind, log.elapsed_ms))
+            .collect::<Vec<_>>(),
+        ['A', 'B', 'C'].map(|label| (label, RecordKind::Started, 60_000))
+    );
+}
+
+#[test]
+fn excluding_the_saved_loss_changes_the_log_but_not_one_bridge_packet() {
+    let mut reader = RecordReader::new(Cursor::new(SAVED_LOSS)).unwrap();
+    let mut setup = pipeline();
+    let mut control = pipeline();
+    setup.set_long_loss_excluded(0, true);
+    let mut logged = 0;
+    while let Some(record) = reader.read_record().unwrap() {
+        if let Record::Input(report) = record {
+            assert_eq!(
+                setup.report(&report, report.mono_us),
+                control.report(&report, report.mono_us)
+            );
+            assert!(setup.take_long_loss_logs().is_empty());
+            logged += control.take_long_loss_logs().len();
+        }
+    }
+    assert_eq!(logged, 2, "the same recording is a long loss without setup");
+}
