@@ -8,6 +8,8 @@ use openut_space::{Quat, Vec3};
 pub const LOSS_HINT_MS: u64 = 60_000;
 pub const STILL_WINDOW_MS: u64 = 10_000;
 pub const STILL_DEG: f64 = 5.0;
+/// Code of a tracker's own status text when it enters standby.
+pub(super) const STANDBY_CODE: u16 = 11;
 // Above the expected pose rate, but bounded even if a replay clock stalls.
 const MAX_WINDOW_SAMPLES: usize = 4_096;
 
@@ -26,6 +28,19 @@ pub enum EndReason {
     Disconnected,
     Shutdown,
     Setup,
+}
+
+impl fmt::Display for EndReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Recovered => f.write_str("復帰"),
+            Self::NonTracking(status) => write!(f, "追跡でない状態（状態 {status}）"),
+            Self::Standby => f.write_str("スタンバイ"),
+            Self::Disconnected => f.write_str("切断"),
+            Self::Shutdown => f.write_str("終了"),
+            Self::Setup => f.write_str("セットアップ"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,16 +121,7 @@ impl fmt::Display for Record {
             },
         )?;
         if let RecordKind::Ended(reason) = self.kind {
-            match reason {
-                EndReason::Recovered => f.write_str("　終わり方 復帰")?,
-                EndReason::NonTracking(status) => {
-                    write!(f, "　終わり方 追跡でない状態（状態 {status}）")?;
-                }
-                EndReason::Standby => f.write_str("　終わり方 スタンバイ")?,
-                EndReason::Disconnected => f.write_str("　終わり方 切断")?,
-                EndReason::Shutdown => f.write_str("　終わり方 終了")?,
-                EndReason::Setup => f.write_str("　終わり方 セットアップ")?,
-            }
+            write!(f, "　終わり方 {reason}")?;
         }
         if let Some(distance) = self.distance_m {
             write!(f, "　復帰時の位置の距離 {distance:.2} m")?;
@@ -292,7 +298,7 @@ impl Detector {
         if !own {
             return Vec::new();
         }
-        if code == 11 {
+        if code == STANDBY_CODE {
             return self.finish(self.now_ms, EndReason::Standby);
         }
         if code == 0

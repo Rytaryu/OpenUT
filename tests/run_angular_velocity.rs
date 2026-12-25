@@ -107,7 +107,8 @@ fn body_velocity_is_sent_on_first_tracking_and_current_orientation_only_but_neve
         [0.0; 3],
         "rotation-only without a tracked position is invalid",
     );
-    for (index, status) in [2, 3, 4, 0, 2].into_iter().enumerate() {
+    // State 3 continues from the orientation that state 4 passed on.
+    for (index, status) in [2, 4, 3, 4, 0, 2].into_iter().enumerate() {
         let mut input = sample(status, [1.0, 2.0, 3.0]);
         if matches!(status, 3 | 4) {
             input.rotation_wxyz = [0.5; 4];

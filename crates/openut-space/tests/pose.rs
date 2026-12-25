@@ -13,6 +13,15 @@ fn assert_vec(actual: Vec3, expected: Vec3) {
     );
 }
 
+fn assert_rotation_only(actual: HeldPose, position: Vec3, rotation: Quat) {
+    let HeldPose::RotationOnly(actual) = actual else {
+        panic!("expected a rotation-only pose, got {actual:?}");
+    };
+    assert_eq!(actual.position, position);
+    let turn = rotation.conjugate() * actual.rotation;
+    assert_vec(Vec3::new(turn.x, turn.y, turn.z), Vec3::ZERO);
+}
+
 #[test]
 fn calibration_identity_preserves_position_and_rotation() {
     let original = pose(Vec3::new(1.0, 2.0, 3.0), Quat::yaw(FRAC_PI_2));
@@ -70,12 +79,17 @@ fn loss_holds_the_last_tracked_position_and_recovery_replaces_it() {
 
     let next_rotation = Quat::yaw(FRAC_PI_2);
     let loss = pose(Vec3::new(50.0, 60.0, 70.0), next_rotation);
-    for status in [3, 4, 19, 20] {
+    for status in [4, 20] {
         let result = hold.apply(status, loss);
         assert_eq!(
             result,
             HeldPose::RotationOnly(pose(initial.position, next_rotation))
         );
+        assert_eq!(result.state(), 1);
+    }
+    for status in [3, 19] {
+        let result = hold.apply(status, loss);
+        assert_rotation_only(result, initial.position, next_rotation);
         assert_eq!(result.state(), 1);
     }
     assert_eq!(hold.apply(1, loss), HeldPose::Invalid);
@@ -87,9 +101,6 @@ fn loss_holds_the_last_tracked_position_and_recovery_replaces_it() {
         hold.apply(all_upper_flags, recovered),
         HeldPose::Tracked(recovered)
     );
-    assert_eq!(
-        hold.apply(19, loss),
-        HeldPose::RotationOnly(pose(recovered.position, next_rotation))
-    );
+    assert_rotation_only(hold.apply(19, loss), recovered.position, next_rotation);
     assert_eq!(PoseHold::default().apply(19, loss), HeldPose::Invalid);
 }

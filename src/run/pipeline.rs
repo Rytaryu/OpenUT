@@ -14,13 +14,13 @@ use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_dongle::tracker::{Link, TrackerTable, Transition};
 use openut_space::calib::TimedSample;
 use openut_space::{
-    AxisMap, BodyOrigin, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3,
-    body_angular_velocity, local_angular_velocity,
+    AxisMap, BodyOrigin, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat,
+    RotationOnlyLoss, Vec3, body_angular_velocity, local_angular_velocity,
 };
 
 use super::long_loss::{
     Detector as LongLossDetector, EndReason as LongLossEnd, Record as LongLossRecord,
-    Role as LongLossRole,
+    Role as LongLossRole, STANDBY_CODE,
 };
 
 use crate::calib_flow::devices::TrackerDevice;
@@ -147,11 +147,60 @@ impl DeviceReservation {
 }
 
 impl Device {
-    fn reset_pose(&mut self) {
+    /// Forgets the pose of a connection that ended.
+    #[must_use = "an unfinished loss still needs its log line"]
+    fn reset_pose(&mut self) -> Option<RotationOnlyRecord> {
+        let record = self.end_rotation_only_loss(LongLossEnd::Disconnected);
         self.hold = PoseHold::default();
         self.last_bridge_state = TrackingState::Invalid;
         self.last_delivered = None;
         self.switched_hold = None;
+        record
+    }
+
+    fn end_rotation_only_loss(&mut self, end: LongLossEnd) -> Option<RotationOnlyRecord> {
+        let loss = self.hold.take_open_loss()?;
+        Some(RotationOnlyRecord {
+            tracker: self.last_tracker,
+            loss,
+            end,
+        })
+    }
+}
+
+/// One finished loss that passed through tracking state 3, for the app log.
+/// It has no position and no serial number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotationOnlyRecord {
+    pub tracker: TrackerLabel,
+    pub loss: RotationOnlyLoss,
+    pub end: LongLossEnd,
+}
+
+impl fmt::Display for RotationOnlyRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let loss = &self.loss;
+        write!(
+            f,
+            "状態 3 の向き: トラッカー {}　状態 3 の合計 {:.1} 秒　始まりの差 {:.1}°　続く報告の差の最大 ",
+            safe_label(self.tracker),
+            loss.total_us as f64 / 1_000_000.0,
+            loss.start_rad.to_degrees(),
+        )?;
+        match loss.max_step_rad {
+            Some(step) => write!(f, "{:.1}°", step.to_degrees())?,
+            // A single report in state 3 has no neighbour to compare with.
+            None => f.write_str("なし")?,
+        }
+        match loss.returned {
+            Some(returned) => write!(
+                f,
+                "　戻りの差 つないだ向き {:.1}° 届いた向き {:.1}°",
+                returned.linked_rad.to_degrees(),
+                returned.received_rad.to_degrees(),
+            ),
+            None => write!(f, "　終わり方 {}", self.end),
+        }
     }
 }
 
@@ -276,6 +325,7 @@ pub struct Pipeline {
     long_loss_host_slot: Option<u8>,
     long_loss_excluded: bool,
     long_loss_logs: Vec<LongLossRecord>,
+    rotation_only_logs: Vec<RotationOnlyRecord>,
     motion_recording: bool,
     motion_pose: Option<crate::motion_record::Pose>,
     motion_space: Option<crate::motion_record::SpaceCause>,
@@ -341,6 +391,7 @@ impl Pipeline {
             long_loss_host_slot: None,
             long_loss_excluded: false,
             long_loss_logs: Vec::new(),
+            rotation_only_logs: Vec::new(),
             motion_recording: false,
             motion_pose: None,
             motion_space: None,
@@ -1155,7 +1206,8 @@ impl Pipeline {
     fn end_connection(&mut self, tracker: TrackerLabel) {
         self.end_long_loss(tracker, LongLossEnd::Disconnected);
         if let Some(device) = self.connections.remove(&tracker.0).and_then(|c| c.device) {
-            self.devices[usize::from(device)].reset_pose();
+            self.rotation_only_logs
+                .extend(self.devices[usize::from(device)].reset_pose());
             if let Some(estimate) = &mut self.estimate {
                 estimate.disconnect_tracker(u32::from(device), self.table.now_us());
             }
@@ -1202,6 +1254,20 @@ impl Pipeline {
         }
         self.long_losses.clear();
         self.long_loss_slots.clear();
+    }
+
+    /// Records of losses through state 3 that ended since the last call.
+    pub fn take_rotation_only_logs(&mut self) -> Vec<RotationOnlyRecord> {
+        std::mem::take(&mut self.rotation_only_logs)
+    }
+
+    /// Ends the records of losses still open when the runtime stops.
+    pub fn finish_rotation_only_losses(&mut self, reason: LongLossEnd) {
+        self.rotation_only_logs.extend(
+            self.devices
+                .iter_mut()
+                .filter_map(|device| device.end_rotation_only_loss(reason)),
+        );
     }
 
     fn end_long_loss(&mut self, tracker: TrackerLabel, reason: LongLossEnd) {
@@ -1306,12 +1372,19 @@ impl Pipeline {
                 message: TrackerMessage::TrackerStatus { subject, code },
                 ..
             } => {
+                let own = *subject == openut_dongle::decode::TrackerStatusSubject::ThisTracker;
                 if let Some(detector) = self.long_losses.get_mut(&tracker.0) {
-                    self.long_loss_logs.extend(detector.observe_status(
-                        at_ms,
-                        *subject == openut_dongle::decode::TrackerStatusSubject::ThisTracker,
-                        *code,
-                    ));
+                    self.long_loss_logs
+                        .extend(detector.observe_status(at_ms, own, *code));
+                }
+                if own
+                    && *code == STANDBY_CODE
+                    && let Some(device) = self.connections.get(&tracker.0).and_then(|c| c.device)
+                {
+                    self.rotation_only_logs.extend(
+                        self.devices[usize::from(device)]
+                            .end_rotation_only_loss(LongLossEnd::Standby),
+                    );
                 }
             }
             _ => {}
@@ -1348,7 +1421,8 @@ impl Pipeline {
                             different_serial_noted: false,
                         });
                         if let Some(device) = connection.device.take() {
-                            self.devices[usize::from(device)].reset_pose();
+                            self.rotation_only_logs
+                                .extend(self.devices[usize::from(device)].reset_pose());
                             if let Some(estimate) = &mut self.estimate {
                                 estimate.disconnect_tracker(u32::from(device), self.table.now_us());
                             }
@@ -1486,7 +1560,7 @@ impl Pipeline {
                 .filter(|&owner| owner != &serial)
                 .cloned();
             current.reservation = DeviceReservation::Vacated(owner);
-            current.reset_pose();
+            self.rotation_only_logs.extend(current.reset_pose());
         }
         if let Some(date) = date
             && let Some(names) = &mut self.names
@@ -1549,17 +1623,25 @@ impl Pipeline {
             angular_velocity: [0.0; 3],
         };
         let mut raw_sample = None;
+        let hold = &mut self.devices[usize::from(device)].hold;
+        hold.observe_report(self.table.now_us(), sample.tracking_status);
         if matches!(sample.tracking_status, 2..=4) {
             if let Some(raw) = raw_pose(sample) {
                 raw_sample = Some(raw);
-                // Held positions stay in dongle coordinates so a changed
-                // calibration also applies to the next rotation-only pose.
-                let held = self.devices[usize::from(device)]
-                    .hold
-                    .apply(sample.tracking_status, raw);
+                // Held positions and linked orientations stay in dongle
+                // coordinates so a changed calibration also applies to the
+                // next rotation-only pose.
+                let held = hold.apply(sample.tracking_status, raw);
+                self.rotation_only_logs
+                    .extend(hold.take_returned_loss().map(|loss| RotationOnlyRecord {
+                        tracker,
+                        loss,
+                        end: LongLossEnd::Recovered,
+                    }));
                 match held {
                     HeldPose::Tracked(value) | HeldPose::RotationOnly(value) => {
                         let (map, calibration) = self.mapping;
+                        let rotation = value.rotation;
                         let mut value = calibration.apply(Pose {
                             position: map.apply_position(value.position),
                             rotation: self
@@ -1567,9 +1649,7 @@ impl Pipeline {
                                 .apply_rotation(map.apply_rotation(value.rotation)),
                         });
                         value.position = value.position
-                            + self
-                                .body_origin
-                                .displacement(map, calibration, raw.rotation);
+                            + self.body_origin.displacement(map, calibration, rotation);
                         pose.state = if matches!(held, HeldPose::Tracked(_)) {
                             TrackingState::Tracked
                         } else {
@@ -1590,12 +1670,9 @@ impl Pipeline {
                             let [x, y, z] = sample.angular_velocity_rad_s.map(f64::from);
                             let body_angular = Vec3::new(x, y, z);
                             let angular = match self.angular_velocity {
-                                AngularVelocity::Body => body_angular_velocity(
-                                    map,
-                                    calibration,
-                                    raw.rotation,
-                                    body_angular,
-                                ),
+                                AngularVelocity::Body => {
+                                    body_angular_velocity(map, calibration, rotation, body_angular)
+                                }
                                 AngularVelocity::Local => {
                                     local_angular_velocity(map, self.body_rotation, body_angular)
                                 }
@@ -1733,9 +1810,9 @@ impl Pipeline {
                 });
             }
             let entry = &mut self.devices[usize::from(device)];
+            self.rotation_only_logs.extend(entry.reset_pose());
             entry.last_tracker = tracker;
             entry.reservation = DeviceReservation::Available;
-            entry.reset_pose();
             if entry.serial.is_none() {
                 entry.serial = serial;
             }
@@ -2233,3 +2310,6 @@ mod part_log_tests {
         assert!(pipeline.take_estimate_part_logs().is_empty());
     }
 }
+
+#[cfg(test)]
+mod rotation_only_tests;

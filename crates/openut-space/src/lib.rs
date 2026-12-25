@@ -14,7 +14,7 @@ mod transform;
 
 pub use axis::{AxisGroup, AxisMap, BodyRotation, Handedness, ParseAxisError, SignedAxis};
 pub use eigen::symmetric_eigen;
-pub use hold::{HeldPose, PoseHold};
+pub use hold::{HeldPose, PoseHold, RotationOnlyLoss, RotationReturn};
 pub use math::{Mat3, Quat, Vec3};
 pub use origin::{BodyOrigin, ParseBodyOriginError, VIVE_HUB_BODY_ORIGIN_M};
 pub use transform::Calibration;
