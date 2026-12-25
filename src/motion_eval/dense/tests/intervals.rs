@@ -12,7 +12,7 @@ use super::*;
 use crate::motion_record::{Gap, Reader, Row};
 
 /// A body that sways and turns its feet, so that every model has an answer.
-fn moving(t: f64, frame: &mut Frame) {
+pub(super) fn moving(t: f64, frame: &mut Frame) {
     sway(t, frame);
     frame.tracker(1).q = yawed(12.0 * (t * 0.23).sin());
     frame.tracker(2).q = yawed(40.0 * (t * 0.31).sin());

@@ -8,7 +8,9 @@ use super::super::super::long::{BodyPart, Posture};
 use super::super::super::replay::record_prior;
 use super::super::masked::{Seen, replay};
 use super::super::plan::Window;
+use super::intervals::moving;
 use super::*;
+use crate::motion_record::{Host, Row};
 
 #[path = "../../../../crates/openut-space/tests/common/loss_ridge_body.rs"]
 #[allow(dead_code)] // Only the body itself is needed here.
@@ -245,5 +247,46 @@ fn an_unseen_posture_teaches_neither_tonight_nor_the_next_nights() {
         for (part, all) in snapshot.parts.iter().zip(&prior.parts) {
             assert_eq!(all.samples - part.samples, unseen, "{}", variant.name);
         }
+    }
+}
+
+/// A moving body whose second tracker loses tracking after 90 seconds and starts
+/// again through state 3, as a tracker does when it becomes the host.
+fn restarted(host: bool) -> Recording {
+    record(131.0, 100, |t, frame| {
+        moving(t, frame);
+        if host && (t - 90.0).abs() < 0.01 {
+            frame.extra.push(Row::Host(Host { t: us(t), dev: 2 }));
+        }
+        if (90.05..95.95).contains(&t) {
+            frame.drop_pose(2);
+        } else if (95.95..97.05).contains(&t) {
+            frame.tracker(2).st = 3;
+        }
+    })
+}
+
+#[test]
+fn a_host_change_keeps_the_models_that_divide_and_estimate_an_interval() {
+    let args = [
+        "--dense",
+        "30",
+        "--lengths",
+        "10",
+        "--variant",
+        "keep=ridge,gate=turn",
+        "--variant",
+        "drop=ridge,gate=turn,role_restart_s=0",
+    ];
+    // Without the host row, the restart discards the models of every variant,
+    // and the 23 seconds before the start are too short to learn new ones.
+    for (host, novel) in [(true, "in"), (false, "none")] {
+        let output = evaluated(&[&restarted(host)], &args);
+        let row = of(&output.lines, "one", 2)
+            .find(|row| row["start_s"] == 120.0)
+            .unwrap();
+        assert_eq!(row["novel"], novel);
+        assert_eq!(row["variants"]["keep"]["model"], host);
+        assert_eq!(row["variants"]["drop"]["model"], false);
     }
 }
