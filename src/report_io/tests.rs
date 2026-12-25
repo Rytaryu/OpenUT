@@ -494,6 +494,72 @@ fn a_raw_file_compressed_after_listing_is_read_from_its_gzip_replacement() -> io
     Ok(())
 }
 
+/// Cleanup can be deleting the raw segment at any point after the report listed
+/// it. Windows keeps the name for a moment and refuses to open it.
+#[cfg(windows)]
+#[test]
+fn a_raw_file_being_deleted_after_listing_is_read_from_its_gzip_replacement() -> io::Result<()> {
+    // The calls are: measure 2, measure 1, join 1, join 2.
+    for deleting_at in [2, 3] {
+        let directory = TestDirectory::new()?;
+        let dongle = directory.0.join("dongle");
+        let session = "20261206-120000";
+        let closed = segment_bytes(NOW - 1000, NOW - 200, 1, true);
+        let path = write_session(&dongle, session, 1, &closed)?;
+        write_session(
+            &dongle,
+            session,
+            2,
+            &segment_bytes(NOW - 1000, NOW - 100, 1, false),
+        )?;
+        let mut calls = 0;
+        let mut pending = None;
+        let (recordings, omissions) =
+            select_recordings(&dongle, NOW, report::RECORD_BYTES, |segment| {
+                calls += 1;
+                if calls == deleting_at {
+                    assert_eq!(segment.number, 1);
+                    gzip_file(&path, &closed, NOW)?;
+                    pending = Some(crate::paths::hold_pending_deletion(&path)?);
+                }
+                session::open_snapshot(&segment.path)
+            });
+        assert_eq!(omissions, [], "deleting at call {deleting_at}");
+        let bundle = report::prepare(
+            &Environment::default(),
+            None,
+            Vec::new(),
+            recordings,
+            KnownValues::default(),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(exported_ticks(&bundle), [NOW - 200, NOW - 100]);
+        assert_eq!(calls, 4);
+        drop(pending);
+        assert!(!path.exists());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn the_end_of_a_raw_file_being_deleted_comes_from_its_gzip_replacement() -> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let raw = segment_bytes(NOW - 1000, NOW - 100, 1, true);
+    let path = write_session(&directory.0, "20261206-120000", 1, &raw)?;
+    let segment = Segment {
+        number: 1,
+        path: path.clone(),
+        compressed: false,
+    };
+    gzip_file(&path, &raw, NOW - 50)?;
+    let pending = crate::paths::hold_pending_deletion(&path)?;
+    assert_eq!(segment_end(&segment), Some(NOW - 50));
+    drop(pending);
+    Ok(())
+}
+
 #[test]
 fn the_open_snapshot_remains_readable_after_another_handle_deletes_its_file() -> io::Result<()> {
     let directory = TestDirectory::new()?;

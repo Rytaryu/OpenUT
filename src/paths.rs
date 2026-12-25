@@ -279,6 +279,27 @@ impl Drop for TestDirectory {
     }
 }
 
+/// Leaves `path` in the state in which its deletion has begun but its name is
+/// still listed. Every open then fails with `PermissionDenied`, until the
+/// returned handle is dropped and the deletion completes.
+#[cfg(all(test, windows))]
+pub(crate) fn hold_pending_deletion(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let delete_on_close = OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path)?;
+    // A separate open, not try_clone, keeps the file alive past the deletion.
+    let held = File::open(path)?;
+    drop(delete_on_close);
+    let error = File::open(path).expect_err("the deletion must be pending");
+    assert_eq!(error.raw_os_error(), Some(5));
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    Ok(held)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
