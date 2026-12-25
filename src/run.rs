@@ -43,6 +43,8 @@ mod estimate_config_tests;
 mod estimate_prior;
 #[cfg(test)]
 mod estimate_prior_tests;
+#[cfg(test)]
+mod host_change_tests;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod motion;
@@ -94,6 +96,30 @@ fn record_estimate_part_logs(pipeline: &mut pipeline::Pipeline, mut record: impl
     }
     for line in pipeline.take_estimate_prior_logs() {
         record(&line);
+    }
+    for line in pipeline.take_role_restart_logs() {
+        record(&line);
+    }
+}
+
+/// Tells the estimator and the motion record which trackers became the host,
+/// at the time of the captured input which is routed next.
+#[cfg(any(windows, test))]
+fn observe_host_changes(
+    transport: &mut k4::K4Transport,
+    pipeline: &mut pipeline::Pipeline,
+    motion: Option<&mut motion::MainProducer>,
+    at: openut_dongle::run::Stamp,
+) {
+    let devices: Vec<_> = transport
+        .take_host_changes()
+        .into_iter()
+        .filter_map(|target| pipeline.host_changed(target.label, at.mono_us))
+        .collect();
+    if let Some(motion) = motion {
+        for device in devices {
+            motion.mark_host(device);
+        }
     }
 }
 
@@ -1327,6 +1353,14 @@ mod windows {
                             &mut console,
                             log,
                         )?;
+                    }
+                    if let Some(at) = motion_at {
+                        super::observe_host_changes(
+                            &mut transport,
+                            &mut pipeline,
+                            motion_main.as_mut(),
+                            at,
+                        );
                     }
                     let role_view = tracking.connection_runtime_view();
                     pipeline.set_long_loss_host_slot(

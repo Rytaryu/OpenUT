@@ -1,0 +1,612 @@
+# OpenUT の用語（#1179。設計は docs/design/localization.md の 9.2）。
+#
+# 画面、通知、インストーラー、文書の訳は、この一覧の呼び名を使う。書き方（丁寧さ、記号、空白）は style.md。
+#
+# 1 つの用語が 1 つの表。
+#   ja       日本語の用語。言い方が 2 つ以上あれば並べる。
+#   en、zh-Hans、ko   使う呼び名。
+#   also     使ってよい、ほかの形（活用、語順の違い、品詞の違い）。
+#   avoid    使わない言い方。
+#   source   出どころ。[_sources] の名前。"openut" は、合う語が見つからず OpenUT で決めたもの。
+#   note     使い分けと、選んだ理由。
+#   draft    true は、仮の訳。理由は note に書く。訳すとき、または指摘が届いたときに見直す。
+#   test     false は、訳文に呼び名があるかの検査から外す用語（文によって形が変わるもの）。avoid の検査はする。
+#
+# 訳文の検査（openut-text）:
+#   1. 日本語の文から、用語を長いものから順に探す。見つけた所は、短い用語でもう一度数えない
+#      （「トラッカーマップ」は [tracking_map] だけに当たり、[tracker] には当たらない）。
+#   2. 訳文に、見つけた用語の呼び名か also のどれかが入っていることを見る。test = false の用語は見ない。
+#   3. 日本語の文に関わらず、すべての訳文に、どの用語の avoid も入っていないことを見る。
+#   英語は大文字と小文字を区別しない。U+00A0（改行しない空白）は、ふつうの空白と同じに扱う。
+#   合わせられない項目は、項目の側に glossary_skip と理由を書いて外す（localization.md の 9.2）。
+
+[_sources]
+vive-map = "https://www.vive.com/us/support/ultimate-tracker/category_howto/creating-a-tracking-map.html"
+vive-pair = "https://www.vive.com/us/support/ultimate-tracker/category_howto/pairing-ultimate-tracker-with-the-dongle.html"
+vive-calib = "https://www.vive.com/us/support/ultimate-tracker/category_howto/calibrating-the-trackers.html"
+vive-power = "https://www.vive.com/us/support/ultimate-tracker/category_howto/turning-on-and-off-tracker.html"
+vive-frequency = "https://www.vive.com/us/support/ultimate-tracker/category_howto/setting-power-frequency-and-auto-sleep-options.html"
+vive-led = "https://www.vive.com/us/support/ultimate-tracker/category_howto/status-led.html"
+steamvr-store = "https://store.steampowered.com/app/250820/SteamVR/"
+steamvr-news = "https://store.steampowered.com/news/app/250820"
+ms-terms = "https://learn.microsoft.com/en-us/globalization/reference/microsoft-terminology"
+ms-style = "https://learn.microsoft.com/en-us/style-guide/welcome/"
+inno = "https://github.com/jrsoftware/issrc/tree/is-7_1_1/Files/Languages"
+# VIVE のページは us を cn、kr、jp に、Steam のページは末尾の ?l= を schinese、koreana に替えて、言語ごとに見た。
+# 読んだ日は 2026-12-25。文は写さず、語だけを使う。
+
+# ---- 製品と機器 ----
+
+[vive_ultimate_tracker]
+ja = ["VIVE Ultimate Tracker"]
+en = "VIVE Ultimate Tracker"
+zh-Hans = "VIVE 自定位追踪器"
+ko = "VIVE 얼티미트 트래커"
+source = ["vive-map"]
+note = "言語ごとの正式な製品名。OpenUT、SteamVR、VIVE Hub、Windows、GitHub はどの言語でも訳さない。"
+
+[tracker]
+ja = ["トラッカー"]
+en = "tracker"
+zh-Hans = "追踪器"
+ko = "트래커"
+avoid = { zh-Hans = ["跟踪器", "定位器"], ko = ["추적기"] }
+source = ["vive-map", "steamvr-news"]
+
+[pc_trackers]
+ja = ["PCトラッカー"]
+en = "PC trackers"
+zh-Hans = "PC 追踪器"
+ko = "PC 트래커"
+source = ["openut"]
+draft = true
+note = "メインウィンドウの表の見出し。日本語は VIVE Hub の画面の語で、ほかの言語の VIVE Hub の画面は見られていない。"
+
+[dongle]
+ja = ["ドングル"]
+en = "dongle"
+zh-Hans = "接收器"
+ko = "동글"
+avoid = { zh-Hans = ["加密狗", "适配器", "硬件保护装置"] }
+source = ["vive-pair"]
+note = "Microsoft の用語集の「硬件保护装置」は、ソフトウェアの不正コピーを防ぐ機器のこと。"
+
+[controller]
+ja = ["コントローラー"]
+en = "controller"
+zh-Hans = "控制器"
+ko = "컨트롤러"
+avoid = { zh-Hans = ["手柄"] }
+source = ["steamvr-store", "steamvr-news", "vive-calib", "ms-terms"]
+note = "中国語は、VIVE のページが「操控手柄」、SteamVR が「控制器」。使うのは SteamVR のダッシュボードの中で、VIVE でないヘッドセットのコントローラーも指すので、SteamVR に合わせた。"
+
+[headset]
+ja = ["ヘッドセット"]
+en = "headset"
+zh-Hans = "头戴式设备"
+ko = "헤드셋"
+source = ["vive-calib"]
+note = "いまの画面にはない。文書で使う。SteamVR の中国語は「头戴式显示器」「头显」。"
+
+[camera]
+ja = ["カメラ"]
+en = "camera"
+zh-Hans = "摄像头"
+ko = "카메라"
+avoid = { zh-Hans = ["照相机", "镜头"] }
+source = ["vive-map", "ms-terms"]
+
+[power_button]
+ja = ["電源ボタン"]
+en = "power button"
+zh-Hans = "电源按钮"
+ko = "전원 버튼"
+avoid = { ko = ["전원 단추"] }
+source = ["vive-map", "vive-power"]
+note = "トラッカーのボタン。Microsoft の用語集の「전원 단추」より、VIVE のページの「전원 버튼」がいまの言い方。"
+
+[battery]
+ja = ["バッテリー", "電池"]
+en = "battery"
+zh-Hans = "电池"
+ko = "배터리"
+also = { zh-Hans = ["电量"] }
+source = ["ms-terms", "steamvr-news"]
+note = "日本語は表の見出しが「バッテリー」、通知が「電池」。訳は同じ語にする。中国語の「電池が少ない」は「电量不足」。"
+
+[firmware]
+ja = ["ファームウェア"]
+en = "firmware"
+zh-Hans = "固件"
+ko = "펌웨어"
+source = ["ms-terms", "vive-led"]
+
+[serial_number]
+ja = ["シリアル番号"]
+en = "serial number"
+zh-Hans = "序列号"
+ko = "일련 번호"
+source = ["ms-terms"]
+
+[computer]
+ja = ["コンピューター", "PC"]
+en = "computer"
+zh-Hans = "电脑"
+ko = "컴퓨터"
+also = { en = ["PC"], ko = ["PC"] }
+avoid = { zh-Hans = ["计算机"] }
+source = ["vive-map"]
+note = "セットアップでトラッカーを向ける相手は「画面」を足してよい（computer screen、电脑屏幕、컴퓨터 화면）。VIVE のページと同じ。インストーラーは Inno Setup の標準の文に合わせて「计算机」でもよい（glossary_skip を付ける）。"
+
+# ---- ペアリング、セットアップ、キャリブレーション ----
+
+[unpair]
+ja = ["ペアリングを解除", "ペアリングの解除"]
+en = "unpair"
+zh-Hans = "取消配对"
+ko = "페어링 해제"
+also = { ko = ["페어링을 해제"] }
+source = ["ms-terms"]
+
+[pairing]
+ja = ["ペアリング"]
+en = "pair"
+zh-Hans = "配对"
+ko = "페어링"
+avoid = { zh-Hans = ["匹配"] }
+source = ["vive-pair"]
+note = "英語の動詞は pair、名詞は pairing（pair が入っているので、検査はどちらも通る）。"
+
+[pair_new]
+ja = ["新規ペアリング"]
+en = "Pair new"
+zh-Hans = "配对新设备"
+ko = "새로 페어링"
+source = ["vive-pair"]
+note = "VIVE Hub の同じボタンの名前。"
+
+[tracker_setup]
+ja = ["トラッカーのセットアップ"]
+en = "tracker setup"
+zh-Hans = "追踪器设置"
+ko = "트래커 설정"
+source = ["vive-map"]
+
+[start_setup]
+ja = ["設定の開始"]
+en = "Start setup"
+zh-Hans = "开始设置"
+ko = "설정 시작"
+source = ["vive-map"]
+note = "VIVE Hub の同じボタンの名前。この「設定」はセットアップのことで、[settings] ではない。"
+
+[setup]
+ja = ["セットアップ"]
+en = "setup"
+zh-Hans = "追踪器设置"
+ko = "트래커 설정"
+also = { en = ["set up"] }
+source = ["vive-map"]
+note = "中国語と韓国語は、[settings] と同じ語になるので、必ず「追踪器」「트래커」を付けて書く（localization.md の 9.2）。英語は、名詞と形容詞が setup、動詞が set up。"
+
+[tracking_map]
+ja = ["トラッカーマップ"]
+en = "tracking map"
+zh-Hans = "追踪地图"
+ko = "트래킹 맵"
+avoid = { en = ["tracker map"] }
+source = ["vive-map"]
+
+[play_area]
+ja = ["プレイエリア"]
+en = "play area"
+zh-Hans = "游玩区"
+ko = "플레이 영역"
+avoid = { en = ["playspace", "play space"], zh-Hans = ["游玩区域", "游玩范围"], ko = ["플레이 구역", "플레이 공간"] }
+source = ["vive-map"]
+note = "SteamVR の更新情報に出る設定の項目の名前は、中国語が「游玩区域」、韓国語が「플레이 구역」。1 字の違いで同じ物と分かるので、トラッカーマップの説明と同じ VIVE の語にそろえた。"
+
+[scan]
+ja = ["スキャン"]
+en = "scan"
+zh-Hans = "扫描"
+ko = "스캔"
+source = ["vive-map"]
+
+[calibration]
+ja = ["キャリブレーション", "校正"]
+en = "calibrat"
+zh-Hans = "校准"
+ko = "보정"
+avoid = { zh-Hans = ["校正", "标定"], ko = ["교정", "캘리브레이션", "조정"] }
+source = ["vive-calib", "ms-terms"]
+note = "英語は calibrate、calibration、calibrated のどれでもよいので、共通の部分を書いた。参考: 繁体字は「校正」（VIVE の台湾のページ）。"
+
+[figure_eight]
+ja = ["八の字"]
+en = "figure eight"
+zh-Hans = "8 字"
+ko = "8자"
+avoid = { en = ["infinity", "figure-8", "figure 8"], zh-Hans = ["无限"], ko = ["무한대"] }
+source = ["openut"]
+note = "VIVE のページは「無限大」（infinity sign、无限图形、무한대 기호）。OpenUT の画面は八の字と呼び（D-68）、絵も八の字なので、訳も八の字にそろえた。"
+
+# ---- トラッキング ----
+
+[tracking_loss]
+ja = ["トラッキング喪失"]
+en = "tracking loss"
+zh-Hans = "丢失追踪"
+ko = "트래킹 끊김"
+also = { en = ["tracking is lost", "lost tracking", "lose tracking", "loses tracking"], zh-Hans = ["追踪丢失"], ko = ["트래킹이 끊"] }
+avoid = { ko = ["트래킹 손실", "트래킹 상실"] }
+source = ["steamvr-news"]
+note = "トラッカーがカメラで位置を追えなくなったこと。SteamVR の更新情報の brief tracking loss は、中国語が「短暂丢失定位」、韓国語が「추적이 잠시 끊길 경우」。動詞（丢失、끊기다）はこれに合わせ、名詞は [tracking] の語にした。"
+
+[tracking]
+ja = ["トラッキング"]
+en = "track"
+zh-Hans = "追踪"
+ko = "트래킹"
+avoid = { zh-Hans = ["跟踪"], ko = ["추적"] }
+source = ["vive-map", "vive-calib"]
+note = "英語は tracking、tracked のどちらでもよい。韓国語の VIVE のページには「추적」も混ざるが、トラッカー（트래커）、トラッキングマップ（트래킹 맵）と音がそろう「트래킹」だけにする。"
+
+[estimating_position]
+ja = ["位置を推定中"]
+en = "Estimating"
+zh-Hans = "正在估算位置"
+ko = "위치 추정 중"
+source = ["openut"]
+draft = true
+note = "メインウィンドウの行の状態。この機能は VIVE Hub と SteamVR にないので、出どころになる語がない。英語は、列の幅（128）に Estimating position が入らないため、短くした（languages.md の 3.1）。"
+
+[estimate]
+ja = ["推定"]
+en = "estimat"
+zh-Hans = "估算"
+ko = "추정"
+avoid = { en = ["predict"], zh-Hans = ["预测", "推测"], ko = ["예측", "추측"] }
+source = ["openut"]
+note = "いまの位置を計算で求めること。これから先のことを当てる語（predict、预测、예측）は使わない。英語は estimate、estimating の共通の部分。"
+
+[connected]
+ja = ["接続済み"]
+en = "Connected"
+zh-Hans = "已连接"
+ko = "연결됨"
+source = ["vive-led"]
+
+[not_connected]
+ja = ["未接続"]
+en = "Not connected"
+zh-Hans = "未连接"
+ko = "연결되지 않음"
+avoid = { zh-Hans = ["脱机", "离线"], ko = ["오프라인"] }
+source = ["vive-led", "ms-style"]
+note = "接続済みの語（VIVE のページ）を打ち消した形。"
+
+[syncing]
+ja = ["同期中"]
+en = "Syncing"
+zh-Hans = "正在同步"
+ko = "동기화 중"
+source = ["vive-led"]
+note = "VIVE のページの、ライトの説明（Synchronizing map data）の語。"
+
+[normal]
+ja = ["正常"]
+en = "Ready"
+zh-Hans = "正常"
+ko = "정상"
+source = ["openut"]
+draft = true
+note = "メインウィンドウの全体の状態。英語の Normal は機器の状態としては不自然。[ready_map] と同じ語になるが、どちらも「使える」の意味で、置き場所が違う。"
+
+[waiting]
+ja = ["待機中"]
+en = "Waiting"
+zh-Hans = "等待中"
+ko = "대기 중"
+avoid = { en = ["Standby"], zh-Hans = ["待机"] }
+source = ["openut"]
+draft = true
+note = "利用者の操作か、トラッカーの準備を待っている状態。電源が切れたスタンバイ（Standby、待机、대기 모드）と読まれない語にする。韓国語は「대기 모드」と書かなければ分かれる。"
+
+[problem_state]
+ja = ["異常"]
+en = "Problem"
+zh-Hans = "异常"
+ko = "이상"
+source = ["openut"]
+draft = true
+note = "メインウィンドウの全体の状態と、行の状態。英語の Abnormal、Error は壊れたように読めるので使わない。"
+
+[ready_map]
+ja = ["準備完了"]
+en = "Ready"
+zh-Hans = "已就绪"
+ko = "준비됨"
+source = ["openut"]
+draft = true
+note = "トラッカーマップの状態。日本語は VIVE Hub の画面の語。ほかの言語の VIVE Hub の画面は見られていない。"
+
+[calibration_done]
+ja = ["校正完了"]
+en = "Done"
+zh-Hans = "已完成"
+ko = "완료"
+source = ["openut"]
+draft = true
+note = "キャリブレーションの状態。日本語は VIVE Hub の画面の語。左に「Calibration」と出ているので、同じ語をくり返さない。"
+
+[calibration_running]
+ja = ["校正中"]
+en = "In progress"
+zh-Hans = "进行中"
+ko = "진행 중"
+source = ["openut"]
+draft = true
+note = "[calibration_done] と同じ考え。"
+
+# ---- SteamVR と OpenUT の画面 ----
+
+[dashboard]
+ja = ["ダッシュボード"]
+en = "dashboard"
+zh-Hans = "主面板"
+ko = "대시보드"
+avoid = { zh-Hans = ["仪表板", "仪表盘", "控制面板", "主控面板"] }
+source = ["steamvr-store", "steamvr-news", "vive-calib"]
+note = "SteamVR の画面の名前なので、SteamVR の語に合わせる。中国語は、SteamVR が「主面板」、VIVE のページが「主控面板」、Microsoft の用語集が「仪表板」。"
+
+[driver]
+ja = ["ドライバー"]
+en = "driver"
+zh-Hans = "驱动程序"
+ko = "드라이버"
+avoid = { zh-Hans = ["驱动器"] }
+source = ["ms-terms", "steamvr-news"]
+
+[main_window]
+ja = ["メインウィンドウ"]
+en = "main window"
+zh-Hans = "主窗口"
+ko = "메인 창"
+source = ["ms-terms"]
+draft = true
+note = "韓国語は、Microsoft の用語集では「주 창」「기본 창」。前者は「주창（主張）」、後者は「既定のウィンドウ」と読めるので、よく使われる「메인 창」にした。"
+
+[settings]
+ja = ["設定"]
+en = "setting"
+zh-Hans = "设置"
+ko = "설정"
+avoid = { zh-Hans = ["設定", "设定"] }
+source = ["ms-terms", "vive-map"]
+note = "セットアップと区別する（[setup]）。"
+
+[general]
+ja = ["全般"]
+en = "General"
+zh-Hans = "常规"
+ko = "일반"
+source = ["ms-terms"]
+
+[about]
+ja = ["バージョン情報"]
+en = "About"
+zh-Hans = "关于"
+ko = "정보"
+source = ["ms-terms"]
+
+[report_problem]
+ja = ["問題の報告", "問題を報告"]
+en = "report a problem"
+zh-Hans = "报告问题"
+ko = "문제 신고"
+also = { en = ["report the problem"], ko = ["문제를 신고"] }
+source = ["steamvr-news"]
+
+[language]
+ja = ["言語"]
+en = "language"
+zh-Hans = "语言"
+ko = "언어"
+source = ["ms-terms"]
+note = "「Windowsの表示言語」は Windows display language、Windows 显示语言、Windows 표시 언어。"
+
+[power_frequency]
+ja = ["電源周波数"]
+en = "power frequency"
+zh-Hans = "电源频率"
+ko = "전원 주파수"
+source = ["vive-frequency"]
+
+[notification]
+ja = ["通知"]
+en = "notif"
+zh-Hans = "通知"
+ko = "알림"
+source = ["ms-terms"]
+note = "英語は notification、notify の共通の部分。"
+
+[help]
+ja = ["ヘルプ"]
+en = "Help"
+zh-Hans = "帮助"
+ko = "도움말"
+source = ["ms-terms"]
+
+[license]
+ja = ["ライセンス"]
+en = "license"
+zh-Hans = "许可证"
+ko = "라이선스"
+source = ["ms-terms"]
+
+[font]
+ja = ["フォント"]
+en = "font"
+zh-Hans = "字体"
+ko = "글꼴"
+source = ["ms-terms"]
+
+[folder]
+ja = ["フォルダー"]
+en = "folder"
+zh-Hans = "文件夹"
+ko = "폴더"
+source = ["ms-terms"]
+
+[log]
+ja = ["ログ"]
+en = "log"
+zh-Hans = "日志"
+ko = "로그"
+test = false
+source = ["ms-terms"]
+note = "「ログ」は「プログラム」「ダイアログ」にも入っていて、検査では分けられない。"
+
+[installer]
+ja = ["インストーラー"]
+en = "installer"
+zh-Hans = "安装程序"
+ko = "설치 프로그램"
+source = ["ms-terms", "inno"]
+note = "インストーラーの画面の中では、Inno Setup の標準の文に合わせて、英語は Setup と書く（style.md）。"
+
+[beta]
+ja = ["ベータ版"]
+en = "beta"
+zh-Hans = "测试版"
+ko = "베타"
+source = ["steamvr-news"]
+
+[stable]
+ja = ["安定版"]
+en = "stable"
+zh-Hans = "稳定版"
+ko = "안정 버전"
+source = ["openut"]
+draft = true
+note = "ベータ版でない、ふつうのバージョン。SteamVR の更新情報と Microsoft の用語集には、合う語がなかった。"
+
+[anonymized]
+ja = ["匿名化"]
+en = "anonymized"
+zh-Hans = "匿名"
+ko = "익명"
+source = ["ms-terms"]
+
+# ---- 操作 ----
+
+[register]
+ja = ["登録"]
+en = "regist"
+zh-Hans = "注册"
+ko = "등록"
+avoid = { zh-Hans = ["登记", "登録"] }
+source = ["ms-terms"]
+note = "SteamVR に OpenUT のドライバーを登録すること。英語は register、registered、registration の共通の部分（Unregister も入る）。「登録を解除」は Unregister、取消注册、등록 해제。"
+
+[restart]
+ja = ["再起動"]
+en = "restart"
+zh-Hans = "重启"
+ko = "다시 시작"
+avoid = { en = ["reboot", "relaunch"], ko = ["재시작", "재부팅"] }
+source = ["ms-terms", "ms-style"]
+
+[start_app]
+ja = ["起動"]
+en = "start"
+zh-Hans = "启动"
+ko = "시작"
+test = false
+source = ["ms-terms"]
+note = "アプリを始めること。「起動しています」は is running、正在运行、실행 중 と書くので、検査しない。トラッカーの電源を入れることには使わない（中国語の VIVE のページは「启动」とも書くが、アプリの起動と区別する）。"
+
+[exit]
+ja = ["終了"]
+en = "exit"
+zh-Hans = "退出"
+ko = "종료"
+also = { en = ["close", "clos"], ko = ["닫"] }
+source = ["ms-terms", "inno"]
+note = "英語は、OpenUT には exit、VIVE Hub と SteamVR には close。韓国語は、Microsoft の用語集の「끝내기」より、Inno Setup の訳と同じ「종료」がいまの言い方。"
+
+[update]
+ja = ["更新"]
+en = "update"
+zh-Hans = "更新"
+ko = "업데이트"
+also = { en = ["updating"] }
+source = ["ms-terms"]
+
+[download]
+ja = ["ダウンロード"]
+en = "download"
+zh-Hans = "下载"
+ko = "다운로드"
+source = ["ms-terms"]
+
+[cancel]
+ja = ["キャンセル", "取り消す"]
+en = "Cancel"
+zh-Hans = "取消"
+ko = "취소"
+source = ["ms-terms"]
+
+[close]
+ja = ["閉じる"]
+en = "Close"
+zh-Hans = "关闭"
+ko = "닫기"
+source = ["ms-terms"]
+note = "ボタンの名前。文の中では形が変わってよい（日本語の「閉じて」は、この用語に当たらない）。"
+
+[back]
+ja = ["戻る"]
+en = "Back"
+zh-Hans = "返回"
+ko = "뒤로"
+source = ["ms-terms"]
+note = "Microsoft の用語集に中国語の画面のボタンの語がなかったので、「返回」はよく使われる語から選んだ。"
+
+[stop]
+ja = ["やめる"]
+en = "Stop"
+zh-Hans = "停止"
+ko = "중지"
+source = ["openut"]
+note = "動いているキャリブレーションと更新を途中で止めるボタン。始める前に戻す「取り消す」（Cancel）と分ける。"
+
+[turn_on]
+ja = ["電源を入れて", "電源を入れる"]
+en = "turn on"
+zh-Hans = "打开电源"
+ko = "전원을 켜"
+test = false
+source = ["vive-power", "ms-style"]
+note = "トラッカーの電源。英語は power on と書かない。語のあいだに目的語が入るので（Turn the tracker on、打开追踪器的电源）、検査しない。"
+
+[turn_off]
+ja = ["電源を切って", "電源を切る", "電源を切れ"]
+en = "turn off"
+zh-Hans = "关闭电源"
+ko = "전원을 끄"
+test = false
+avoid = { en = ["power off", "shut down"], zh-Hans = ["关机"] }
+source = ["vive-power", "ms-style"]
+note = "[turn_on] と同じ。"
+
+[power_cycle]
+ja = ["電源を入れ直", "電源だけを入れ直", "電源ボタンで入れ直"]
+en = "off and on again"
+zh-Hans = "重新打开"
+ko = "껐다가 켜"
+also = { ko = ["껐다가 다시 켜"] }
+avoid = { en = ["power cycle"] }
+source = ["openut"]
+note = "電源を切ってから、もう一度入れること。[restart] は使わない（OpenUT や SteamVR の再起動と読み違えるため）。"

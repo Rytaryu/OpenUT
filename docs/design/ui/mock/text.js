@@ -185,6 +185,12 @@
       // The side bar (release.md 3.1; #583): SteamVR is added between 全般 and 問題の報告, and 問題の報告 is shown in the
       // integrated run (design release.md 2.6, 5.4). The log monitor (--log-watch) shows 全般 and バージョン情報 only.
       nav: { general: "全般", steamvr: "SteamVR", report: "問題の報告", about: "バージョン情報" },
+      // The language of the screen (languages.md 1; localization.md 4; #1179). The other choices are the names of the
+      // languages, as pictures (icons/lang-*.png). languageFailed: the font of the chosen language could not be loaded,
+      // so the screen and the setting stay as they were.
+      language: "言語",
+      languageAuto: "自動（Windowsの表示言語）",
+      languageFailed: "フォントを読み込めないため、言語を変更できませんでした",
       autostart: "Windowsの起動時にOpenUTを起動する",
       notifyVr: "VRの中に通知を表示する",
       notifyDesktop: "デスクトップに通知を表示する",

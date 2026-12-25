@@ -58,6 +58,12 @@ add('設定: スイッチ（オフ）の輪郭とつまみ / 行', '図形', t.i
 add('設定: 2 択の選んだ側の文字 / その地', '文字', t.onInk, t.ink, 4.5);
 add('設定: 2 択の枠 / 行', '図形', t.idle, t.panel, 3);
 add('設定: 行の下の 1 行 / 行', '文字', t.ink2, t.panel, 4.5);
+// #1179 (languages.md 1.4): the language row. Its list has the ground of the other popups.
+add('設定: 言語の部品の文字と名前の画像 / 行', '文字', t.ink, t.panel, 4.5);
+add('設定: 言語の部品の地球と山形 / 行', '図形', t.ink2, t.panel, 3);
+add('　（一覧を開いているとき、指を置いたとき）', '図形', t.ink2, t.panel2, 3);
+add('設定: 言語の一覧の文字、名前の画像、選んだ印 / 一覧', '文字', t.ink, t.panel2, 4.5);
+add('　（指を置いた行）', '文字', t.ink, t.line, 4.5);
 add('設定: 行の下の 1 行の印（待機中）/ 行', '図形', t.wait, t.panel, 3);
 add('設定: 行の下の 1 行の印（異常）/ 行', '図形', t.fault, t.panel, 3);
 add('ダイアログ: 題 / ダイアログ', '文字', t.ink, t.panel, 4.5);
