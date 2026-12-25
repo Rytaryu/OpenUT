@@ -12,6 +12,7 @@ const NAMES = [
   ["ja", "日本語", "Noto Sans CJK JP"],
   ["en", "English", "Noto Sans CJK JP"],
   ["zh-Hans", "简体中文", "Noto Sans CJK SC"],
+  ["zh-Hant", "繁體中文", "Noto Sans CJK TC"],
   ["ko", "한국어", "Noto Sans CJK KR"],
 ];
 const HEIGHTS = [20, 25, 30, 35, 40, 50, 60, 80]; // 100, 125, 150, 175, 200, 250, 300, 400 %
