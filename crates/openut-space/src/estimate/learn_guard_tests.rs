@@ -431,3 +431,99 @@ fn guarded_tracking_packets_remain_bit_identical_to_the_disabled_path() {
         }
     }
 }
+
+#[test]
+fn learn_if_teaching_is_learn_bit_for_bit() {
+    for method in [Method::Joint, Method::Ridge] {
+        let mut plain = estimator(method, Gate::Turn, true);
+        let mut asked = estimator(method, Gate::Turn, true);
+        for i in 0..260 {
+            let (mut sample, hmd) = frame(i * 100_000);
+            // Include a loss, its recovery and a guarded jump.
+            if (120..150).contains(&i) {
+                sample.status = 4;
+                sample.rotation = Quat::yaw(0.4);
+            }
+            if i == 200 {
+                sample.position.x += 0.3;
+            }
+            assert_output_bits(
+                &plain.prepare(sample, &[hmd]),
+                &asked.prepare(sample, &[hmd]),
+            );
+            assert_eq!(
+                plain.learn(sample, &[hmd]),
+                asked.learn_if(sample, &[hmd], true)
+            );
+            // Every private field, with floats printed so that they round-trip.
+            assert_eq!(format!("{plain:?}"), format!("{asked:?}"));
+        }
+    }
+}
+
+#[test]
+fn an_untaught_sample_is_an_ineligible_pose_that_detection_still_observes() {
+    for method in [Method::Joint, Method::Ridge] {
+        let mut untaught = estimator(method, Gate::Turn, true);
+        let mut ineligible = estimator(method, Gate::Turn, true);
+        let mut taught = estimator(method, Gate::Turn, true);
+        for e in [&mut untaught, &mut ineligible, &mut taught] {
+            train(e);
+        }
+        let samples = |e: &Estimator| e.pair_status(1, ReferenceId::Hmd).unwrap().samples;
+        let before = samples(&untaught);
+        for i in 100..160 {
+            let (mut sample, hmd) = frame(i * 100_000);
+            if i == 130 {
+                sample.position.x += 0.3;
+            }
+            untaught.step_if(sample, &[hmd], false);
+            taught.step(sample, &[hmd]);
+            // Learning from any other sample only interrupts the current run.
+            ineligible.prepare(sample, &[hmd]);
+            let other = TrackerSample {
+                at_us: sample.at_us + 1,
+                ..sample
+            };
+            assert!(ineligible.learn(other, &[hmd]).is_empty());
+            assert_eq!(model_state(&untaught), model_state(&ineligible));
+        }
+        assert_eq!(samples(&untaught), before);
+        assert!(samples(&taught) > before);
+        let counts = |e: &Estimator| {
+            let guard = e.learning_guard_statistics(1);
+            (guard.hmd, guard.jump, guard.starts)
+        };
+        assert_eq!(counts(&untaught), counts(&taught));
+        assert_eq!(counts(&untaught), (0, 2, 1));
+        assert_eq!(untaught.parts_status(), taught.parts_status());
+    }
+}
+
+#[test]
+fn diagnostics_name_the_current_hold_reason_only_while_holding() {
+    let mut e = estimator(Method::Ridge, Gate::Turn, true);
+    train(&mut e);
+    let reason = |e: &Estimator| e.diagnostics(1).unwrap().hold_reason;
+    assert_eq!(reason(&e), None);
+    let mut lose = |at: u64, turned: bool, visible: bool| {
+        let (mut sample, mut hmd) = frame(at);
+        sample.status = 4;
+        hmd.valid = visible;
+        if turned {
+            sample.rotation = Quat::yaw(0.4);
+        }
+        let output = e.step(sample, &[hmd]);
+        (output.phase, reason(&e))
+    };
+    assert_eq!(
+        lose(10_000_000, false, true),
+        (Phase::Holding, Some(Reason::Still))
+    );
+    // Without a reference the reason changes, although no event repeats.
+    assert_eq!(
+        lose(10_100_000, false, false),
+        (Phase::Holding, Some(Reason::NoModel))
+    );
+    assert_eq!(lose(10_200_000, true, true), (Phase::Estimating, None));
+}

@@ -60,6 +60,9 @@ pub struct Diagnostics {
     pub turned: bool,
     /// The angle pinned with the first valid state-4 rotation, including score gating.
     pub turn_deg: Option<f64>,
+    /// Why the output is held still. `None` unless the phase is `Holding`.
+    /// `Hold` events do not repeat when only the reason changes.
+    pub hold_reason: Option<Reason>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -456,6 +459,9 @@ impl Estimator {
             ridge_available_mask: tracker.ridge_available_mask,
             turned: tracker.turned,
             turn_deg: tracker.loss_turn_deg,
+            hold_reason: tracker
+                .hold_reason
+                .filter(|_| tracker.phase == Phase::Holding),
         })
     }
 
@@ -1201,6 +1207,20 @@ impl Estimator {
     /// Trains only the exact prepared sample; call after handing the pose to the
     /// bridge. Outliers and all fallback phases leave the fitted sums untouched.
     pub fn learn(&mut self, sample: TrackerSample, references: &[Reference]) -> Vec<Event> {
+        self.learn_if(sample, references, true)
+    }
+
+    /// `learn`, with `teach` choosing whether the sample may train the models.
+    /// A sample that may not is handled like one from an ineligible pose: it
+    /// reaches no sum, score or input range and interrupts the current run.
+    /// Runaway detection and part votes still observe it. Only the offline
+    /// evaluation passes `false` (`motion eval --long`, `unseen=low`).
+    pub fn learn_if(
+        &mut self,
+        sample: TrackerSample,
+        references: &[Reference],
+        teach: bool,
+    ) -> Vec<Event> {
         let (refs, _) = available(references, sample.at_us, sample.dev, &self.params);
         let Some(pending) = self
             .trackers
@@ -1247,7 +1267,7 @@ impl Estimator {
         let Some(t) = self.trackers.get_mut(&sample.dev) else {
             return Vec::new();
         };
-        if pending.sample != sample || !pending.eligible {
+        if pending.sample != sample || !pending.eligible || !teach {
             for pair in t.pairs.values_mut() {
                 pair.interrupt();
             }
@@ -1370,8 +1390,19 @@ impl Estimator {
     }
     /// Offline helper. Runtime callers should use `prepare`, send, then `learn`.
     pub fn step(&mut self, sample: TrackerSample, references: &[Reference]) -> EstimateOutput {
+        self.step_if(sample, references, true)
+    }
+    /// `step`, with the choice described at `learn_if`.
+    pub fn step_if(
+        &mut self,
+        sample: TrackerSample,
+        references: &[Reference],
+        teach: bool,
+    ) -> EstimateOutput {
         let mut output = self.prepare(sample, references);
-        output.events.extend(self.learn(sample, references));
+        output
+            .events
+            .extend(self.learn_if(sample, references, teach));
         output
     }
 }
