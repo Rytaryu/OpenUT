@@ -714,8 +714,8 @@ fn both_formats_list_the_same_new_values_without_coordinates() {
     };
     let (text, json) = (run(false), run(true));
     assert_eq!((&text, &json), (&run(false), &run(true)));
-    for secret in ["234567", "765432", "654321", "rotation", "\"p\"", "\"q\""] {
-        assert!(!text.contains(secret) && !json.contains(secret), "{secret}");
+    for absent in ["234567", "765432", "654321", "rotation", "\"p\"", "\"q\""] {
+        assert!(!text.contains(absent) && !json.contains(absent), "{absent}");
     }
 
     let view: Value = serde_json::from_str(&json).unwrap();
