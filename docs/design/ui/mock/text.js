@@ -558,7 +558,14 @@
   // clause in the headline's style, the thing to do in the action's style, as the battery notice splits state and action.
   const recalib = { headline: "プレイエリアが|変わったので、", action: "キャリブレーションを|やり直してください" };
 
+  // The VR notice right after a tracker went off by itself, 15 minutes into a loss (notify.md 2.9; D-388; #1232). The headline
+  // is that of R4, the thing to do is step 1 of the pairing dialog. more: other trackers that went off, merged into this one.
+  function standby(T, more) {
+    T = (T || "").replace("（", "|（");
+    return { headline: `${T}|の接続が|切れました${more ? `|（ほか${more}件）` : ""}`, action: "電源ボタンを押して、|電源を入れてください" };
+  }
+
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, span, notice, battery, recalib, hubLine, advice, clientWifi, health, cardWord, lossSpan, rowHint, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, battery, recalib, standby, hubLine, advice, clientWifi, health, cardWord, lossSpan, rowHint, tracking, words, plain };
 })();
