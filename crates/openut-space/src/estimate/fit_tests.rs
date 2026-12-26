@@ -193,10 +193,126 @@ fn baseline_validation_and_scatter_thresholds_are_bounded() {
     run(&mut watch, 0, 1100, |_, _, _| {});
     let mut baseline = watch.parts[&Part::Torso].baseline.clone().unwrap();
     assert!(baseline.valid());
-    baseline.scatter = [100.0; 3];
-    assert_eq!(baseline.limits(&params()), [0.06, 30.0, 60.0]);
+    baseline.scatter = [100.0; 4];
+    assert_eq!(baseline.limits(&params()), [0.06, 30.0, 60.0, 0.06]);
+    for value in [-1.0, f64::NAN, f64::INFINITY] {
+        let mut invalid = baseline.clone();
+        invalid.scatter[3] = value;
+        assert!(!invalid.valid());
+    }
     baseline.up.x = f64::NAN;
     assert!(!baseline.valid());
+}
+
+fn coupled_height_samples(torso_moves: bool, hmd_moves: bool) -> FitBaseline {
+    let samples = (0..20)
+        .map(|i| {
+            let movement = if i % 2 == 0 { -0.02 } else { 0.02 };
+            FitBaseline {
+                height_m: 1.0 + if torso_moves { movement } else { 0.0 },
+                hmd_height_m: 1.7 + if hmd_moves { movement } else { 0.0 },
+                up: UP,
+                forward: Vec3::new(0.0, 0.0, -1.0),
+                scatter: [0.0; 4],
+                samples: 1,
+            }
+        })
+        .collect();
+    aggregate(&samples)
+}
+
+#[test]
+fn torso_absolute_scatter_does_not_relax_a_stable_hmd_relative_height() {
+    // Both heights move together: only absolute height has a nonzero MAD.
+    let saved = coupled_height_samples(true, true);
+    assert!((saved.scatter[0] - 0.02).abs() < 1e-12);
+    assert!(saved.scatter[3] < 1e-12);
+    assert_eq!(saved.limits(&params()), [0.06, 15.0, 30.0, 0.03]);
+    let mut now = saved.clone();
+    now.height_m += 0.08;
+    now.hmd_height_m += 0.03;
+    now.scatter = [0.0; 4];
+    // The 3 cm HMD change is comparable. Absolute difference is 8 cm and
+    // relative difference 5 cm; neither meets its own 6/3 cm threshold.
+    assert!(!saved.matches(&now, Part::Torso, &params()));
+
+    // Median(HMD - torso) is not generally median(HMD) - median(torso).
+    // Thirteen of these twenty relative heights are constant at 0.70 m.
+    let samples = (0..20)
+        .map(|i| {
+            let (height_m, hmd_height_m) = match i {
+                0..7 => (1.0, 1.70),
+                7..14 => (1.0, 1.72),
+                _ => (1.02, 1.72),
+            };
+            FitBaseline {
+                height_m,
+                hmd_height_m,
+                scatter: [0.0; 4],
+                samples: 1,
+                ..saved.clone()
+            }
+        })
+        .collect();
+    let asymmetric = aggregate(&samples);
+    assert!((asymmetric.hmd_height_m - asymmetric.height_m - 0.72).abs() < 1e-12);
+    assert!(asymmetric.scatter[0] < 1e-12);
+    assert!(asymmetric.scatter[3] < 1e-12);
+}
+
+#[test]
+fn torso_relative_scatter_has_its_own_twenty_sample_threshold_and_cap() {
+    // Constant torso height and moving HMD give the inverse MAD pattern.
+    let saved = coupled_height_samples(false, true);
+    assert!(saved.scatter[0] < 1e-12);
+    assert!((saved.scatter[3] - 0.02).abs() < 1e-12);
+    assert_eq!(saved.limits(&params()), [0.03, 15.0, 30.0, 0.06]);
+    let mut now = saved.clone();
+    now.height_m += 0.05;
+    now.scatter = [0.0; 4];
+    assert!(saved.matches(&now, Part::Torso, &params()));
+    assert!(!saved.matches(&now, Part::Left, &params()));
+    let mut short = saved.clone();
+    short.samples = 19;
+    assert!(!short.matches(&now, Part::Torso, &params()));
+    now.height_m = saved.height_m + 0.07;
+    assert!(!saved.matches(&now, Part::Torso, &params()));
+}
+
+#[test]
+fn startup_comparison_uses_saved_relative_height_scatter_and_count() {
+    let mut watch = FitWatch::default();
+    run(&mut watch, 0, 1100, |_, _, _| {});
+    let mut saved = watch.signature(Part::Torso, &[]).unwrap();
+    let update_context = |signature: &mut FitSignature| {
+        let target = signature.target.clone();
+        signature
+            .context
+            .iter_mut()
+            .find(|(part, _)| *part == Part::Torso)
+            .unwrap()
+            .1 = target;
+    };
+    saved.target.height_m -= 0.05;
+    saved.target.scatter[3] = 0.02;
+    update_context(&mut saved);
+    assert_eq!(saved.target.samples, 20);
+    assert!(!watch.mismatches(&saved, Part::Torso, &params()));
+    saved.target.samples = 19;
+    update_context(&mut saved);
+    assert!(watch.mismatches(&saved, Part::Torso, &params()));
+    saved.target.samples = 20;
+    saved.target.scatter[3] = 0.0;
+    update_context(&mut saved);
+    watch
+        .parts
+        .get_mut(&Part::Torso)
+        .unwrap()
+        .baseline
+        .as_mut()
+        .unwrap()
+        .scatter[3] = 0.02;
+    assert!(watch.mismatches(&saved, Part::Torso, &params()));
 }
 
 #[test]
@@ -326,7 +442,7 @@ fn stored_three_part_yaw_context_handles_2000_fits_face_turns_and_one_strap_rota
                     hmd_height_m: 1.7,
                     up: q.conjugate().rotate(UP),
                     forward: q.conjugate().rotate(Vec3::new(0.0, 0.0, -1.0)),
-                    scatter: [0.0; 3],
+                    scatter: [0.0; 4],
                     samples: 20,
                 },
             );
@@ -441,7 +557,7 @@ fn initial_and_high_candidates_require_mutually_comparable_hmd_heights() {
         hmd_height_m,
         up: UP,
         forward: Vec3::new(0.0, 0.0, -1.0),
-        scatter: [0.0; 3],
+        scatter: [0.0; 4],
         samples: 5,
     };
     let mut initial = One::default();
@@ -542,7 +658,7 @@ fn normalized_component_medians_are_preserved_even_when_not_orthogonal() {
             hmd_height_m: 1.7,
             up: q.rotate(UP),
             forward: q.rotate(Vec3::new(0.0, 0.0, -1.0)),
-            scatter: [0.0; 3],
+            scatter: [0.0; 4],
             samples: 1,
         })
         .collect();

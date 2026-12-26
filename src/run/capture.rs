@@ -176,6 +176,7 @@ mod tests {
         struct PacedReports {
             prepared: Arc<AtomicBool>,
             reports: Arc<AtomicUsize>,
+            consumed: Receiver<()>,
         }
 
         impl ReportSource for PacedReports {
@@ -184,12 +185,18 @@ mod tests {
                     self.prepared.load(Ordering::Acquire),
                     "read before consumer preparation"
                 );
-                if self.reports.load(Ordering::Relaxed) >= 400 {
+                let reports = self.reports.load(Ordering::Relaxed);
+                if reports >= 400 {
                     thread::sleep(Duration::from_millis(1));
                     return ReadOutcome::Idle;
                 }
-                // 400 reports per second, starting with the first read.
-                thread::sleep(Duration::from_micros(2500));
+                // Wait for reports 1..399 to be consumed; the clock supplies
+                // the 400 Hz cadence independently of thread scheduling.
+                if reports > 0 {
+                    self.consumed
+                        .recv_timeout(TIMEOUT)
+                        .expect("prior report consumed");
+                }
                 self.reports.fetch_add(1, Ordering::Relaxed);
                 ReadOutcome::Report(Vec::new())
             }
@@ -208,9 +215,11 @@ mod tests {
 
         let prepared = Arc::new(AtomicBool::new(false));
         let reports = Arc::new(AtomicUsize::new(0));
+        let (report_consumed, consumed) = mpsc::channel();
         let source = PacedReports {
             prepared: Arc::clone(&prepared),
             reports: Arc::clone(&reports),
+            consumed,
         };
         let stop = AtomicBool::new(false);
         capture_prepared(
@@ -232,6 +241,7 @@ mod tests {
                         panic!("expected a report")
                     };
                     assert_eq!(report.mono_us, index * 2500);
+                    report_consumed.send(()).unwrap();
                 }
                 stop.store(true, Ordering::Relaxed);
                 assert_eq!(dropped.load(Ordering::Relaxed), 0);

@@ -109,7 +109,7 @@ struct SavedBaseline {
     hmd_height_m: f64,
     up: [f64; 3],
     forward: [f64; 3],
-    scatter: [f64; 3],
+    scatter: [f64; 4],
     samples: u64,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -1171,7 +1171,7 @@ mod tests {
                     0.0018246396268941814,
                     -0.9999971845507062,
                 ),
-                scatter: [0.0; 3],
+                scatter: [0.0; 4],
                 samples: 5,
             },
             references: Vec::new(),
@@ -1216,7 +1216,7 @@ mod tests {
             let fit = &mut value["parts"][0]["subsets"][0]["fit"];
             match invalid {
                 "zero_vector" => fit["target"]["up"] = serde_json::json!([0, 0, 0]),
-                "negative_scatter" => fit["target"]["scatter"] = serde_json::json!([-1, 0, 0]),
+                "negative_scatter" => fit["target"]["scatter"] = serde_json::json!([-1, 0, 0, 0]),
                 "nonfinite" => fit["target"]["height_m"] = serde_json::Value::Null,
                 _ => {
                     fit["references"] =
@@ -1226,6 +1226,40 @@ mod tests {
             assert!(
                 SavedPrior::decode_with_fit(&serde_json::to_vec(&value).unwrap(), true).is_err(),
                 "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn fit_v2_preserves_both_height_scatter_values_and_rejects_incomplete_scatter() {
+        let mut expected = fitted_snapshot();
+        let signature = expected.parts[0].subsets[0].fit.as_mut().unwrap();
+        signature.target.scatter = [0.001, 1.0, 2.0, 0.02];
+        signature.target.samples = 20;
+        signature
+            .context
+            .iter_mut()
+            .find(|(part, _)| *part == Part::Torso)
+            .unwrap()
+            .1 = signature.target.clone();
+        let mut fitted = SavedPrior {
+            version: 2,
+            ..SavedPrior::default()
+        };
+        assert!(fitted.replace_parts(expected.clone(), NOW).unwrap());
+        let bytes = json(&fitted);
+        let decoded = SavedPrior::decode_with_fit(&bytes, true).unwrap();
+        assert_eq!(decoded.parts[0].snapshot(), expected.parts[0]);
+        assert!(SavedPrior::decode(&bytes).is_err());
+        for scatter in [
+            serde_json::json!([0.001, 1.0, 2.0]),
+            serde_json::json!([0.001, 1.0, 2.0, -0.01]),
+            serde_json::json!([0.001, 1.0, 2.0, null]),
+        ] {
+            let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            value["parts"][0]["subsets"][0]["fit"]["target"]["scatter"] = scatter;
+            assert!(
+                SavedPrior::decode_with_fit(&serde_json::to_vec(&value).unwrap(), true).is_err()
             );
         }
     }

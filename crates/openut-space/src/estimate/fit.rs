@@ -18,7 +18,8 @@ pub struct FitBaseline {
     pub hmd_height_m: f64,
     pub up: Vec3,
     pub forward: Vec3,
-    pub scatter: [f64; 3],
+    /// MAD of absolute height, tilt, yaw, and HMD-relative height, in that order.
+    pub scatter: [f64; 4],
     pub samples: u64,
 }
 
@@ -34,8 +35,13 @@ impl FitBaseline {
             && (1..=20).contains(&self.samples)
     }
 
-    fn limits(&self, params: &Params) -> [f64; 3] {
-        let base = [params.fit_height_m, params.fit_tilt_deg, params.fit_yaw_deg];
+    fn limits(&self, params: &Params) -> [f64; 4] {
+        let base = [
+            params.fit_height_m,
+            params.fit_tilt_deg,
+            params.fit_yaw_deg,
+            params.fit_height_m,
+        ];
         std::array::from_fn(|i| {
             if self.samples == 20 {
                 base[i].max(4.0 * self.scatter[i]).min(2.0 * base[i])
@@ -48,14 +54,11 @@ impl FitBaseline {
     pub(super) fn matches(&self, next: &Self, part: Part, params: &Params) -> bool {
         let limits = self.limits(params);
         let absolute = (self.height_m - next.height_m).abs();
-        let height = if part == Part::Torso {
-            absolute.min(
-                ((self.hmd_height_m - self.height_m) - (next.hmd_height_m - next.height_m)).abs(),
-            )
-        } else {
-            absolute
-        };
-        height <= limits[0] + 1e-12
+        let relative =
+            ((self.hmd_height_m - self.height_m) - (next.hmd_height_m - next.height_m)).abs();
+        let height_matches =
+            absolute <= limits[0] + 1e-12 || (part == Part::Torso && relative <= limits[3] + 1e-12);
+        height_matches
             && angle(self.up, next.up) <= limits[1] + 1e-10
             && yaw(self, next).abs() <= limits[2] + 1e-10
     }
@@ -180,9 +183,15 @@ fn aggregate(samples: &VecDeque<FitBaseline>) -> FitBaseline {
         hmd_height_m: median(samples.iter().map(|s| s.hmd_height_m).collect()),
         up,
         forward: component(|s| s.forward),
-        scatter: [0.0; 3],
+        scatter: [0.0; 4],
         samples: samples.len() as u64,
     };
+    let relative_height_m = median(
+        samples
+            .iter()
+            .map(|s| s.hmd_height_m - s.height_m)
+            .collect(),
+    );
     baseline.scatter = [
         median(
             samples
@@ -192,6 +201,12 @@ fn aggregate(samples: &VecDeque<FitBaseline>) -> FitBaseline {
         ),
         median(samples.iter().map(|s| angle(baseline.up, s.up)).collect()),
         median(samples.iter().map(|s| yaw(&baseline, s).abs()).collect()),
+        median(
+            samples
+                .iter()
+                .map(|s| ((s.hmd_height_m - s.height_m) - relative_height_m).abs())
+                .collect(),
+        ),
     ];
     baseline
 }
@@ -424,7 +439,7 @@ impl FitWatch {
                     hmd_height_m: hmd.0.y,
                     up: rotation.conjugate().rotate(UP),
                     forward: rotation.conjugate().rotate(unit(horizontal)),
-                    scatter: [0.0; 3],
+                    scatter: [0.0; 4],
                     samples: 5,
                 },
             );

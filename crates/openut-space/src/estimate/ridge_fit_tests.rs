@@ -7,7 +7,7 @@ fn baseline(height: f64) -> FitBaseline {
         hmd_height_m: 1.7,
         up: Vec3::new(0.0, 1.0, 0.0),
         forward: Vec3::new(0.0, 0.0, -1.0),
-        scatter: [0.0; 3],
+        scatter: [0.0; 4],
         samples: 5,
     }
 }
