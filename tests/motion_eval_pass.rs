@@ -108,8 +108,7 @@ fn check_privacy(output: &[u8], root: &Path) {
     }
 }
 
-#[test]
-fn captured_pre_optimization_bytes_are_unchanged_for_default_one_two_and_eight_jobs() {
+fn captured_pre_optimization_bytes(jobs: Option<&str>) {
     let root = root();
     let manifest = manifest();
     assert_eq!(manifest.source_commit, SOURCE);
@@ -121,29 +120,49 @@ fn captured_pre_optimization_bytes_are_unchanged_for_default_one_two_and_eight_j
         assert_eq!(expected.len(), case.stdout_bytes, "{}", case.name);
         assert_eq!(digest(&expected), case.stdout_sha256, "{}", case.name);
         assert!(expected_diagnostics.is_empty(), "{}", case.name);
-        for jobs in [None, Some("1"), Some("2"), Some("8")] {
-            let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
-            let result = run_with_diagnostics(
-                arguments(case, &root, jobs).into_iter(),
-                &mut output,
-                &mut diagnostics,
-            );
-            assert!(result.is_ok(), "{} with jobs {jobs:?}", case.name);
-            // Do not print the captured report on failure: it is deliberately
-            // tested as opaque bytes, without normalizing or reconstructing it.
-            assert!(
-                output == expected,
-                "captured output changed for {} with jobs {jobs:?}",
-                case.name
-            );
-            assert!(
-                diagnostics == expected_diagnostics,
-                "diagnostics changed for {} with jobs {jobs:?}",
-                case.name
-            );
-            check_privacy(&output, &root);
-        }
+        let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
+        let result = run_with_diagnostics(
+            arguments(case, &root, jobs).into_iter(),
+            &mut output,
+            &mut diagnostics,
+        );
+        assert!(result.is_ok(), "{} with jobs {jobs:?}", case.name);
+        // Do not print the captured report on failure: it is deliberately
+        // tested as opaque bytes, without normalizing or reconstructing it.
+        assert!(
+            output == expected,
+            "captured output changed for {} with jobs {jobs:?}",
+            case.name
+        );
+        assert!(
+            diagnostics == expected_diagnostics,
+            "diagnostics changed for {} with jobs {jobs:?}",
+            case.name
+        );
+        check_privacy(&output, &root);
     }
+}
+
+// Independent tests let the standard test harness share CPU time between the
+// four complete corpora; every mode still checks all 26 original cases.
+#[test]
+fn captured_pre_optimization_bytes_with_default_jobs() {
+    captured_pre_optimization_bytes(None);
+}
+
+#[test]
+fn captured_pre_optimization_bytes_with_one_job() {
+    captured_pre_optimization_bytes(Some("1"));
+}
+
+#[test]
+fn captured_pre_optimization_bytes_with_two_jobs() {
+    captured_pre_optimization_bytes(Some("2"));
+}
+
+#[test]
+fn captured_pre_optimization_bytes_with_eight_jobs() {
+    captured_pre_optimization_bytes(Some("8"));
 }
 
 #[test]
