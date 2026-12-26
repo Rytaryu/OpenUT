@@ -832,6 +832,13 @@ pub(super) fn write_intervals(report: &Comparison, out: &mut impl Write) -> io::
             writeln!(out)?;
         }
     }
+    for scenario in &report.scenarios {
+        for actual in &scenario.actual {
+            if let Some(fit) = &actual.report.fit {
+                super::refit::write_metadata(fit, out)?;
+            }
+        }
+    }
     Ok(())
 }
 

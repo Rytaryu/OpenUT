@@ -98,12 +98,24 @@ pub(super) fn evaluate(options: &Options, dense: &DenseSettings) -> Result<Dense
     let priors = prior::nights(options, &variants)?;
     let indices: Vec<_> = (0..options.paths.len()).collect();
     let plans = super::parallel::map_ordered(&indices, options.jobs, |&night| {
-        plan::plan(
-            &options.paths[night],
-            night + 1,
-            &options.long_settings,
-            dense,
-        )
+        let one = super::refit::for_night(options, night);
+        let events = super::refit::events_for_path(&one, &options.paths[night]);
+        if events.is_empty() {
+            plan::plan(
+                &options.paths[night],
+                night + 1,
+                &options.long_settings,
+                dense,
+            )
+        } else {
+            plan::plan_with_refits(
+                &options.paths[night],
+                night + 1,
+                &options.long_settings,
+                dense,
+                &events,
+            )
+        }
     })?;
     let runs: Vec<_> = plans
         .iter()
@@ -117,15 +129,43 @@ pub(super) fn evaluate(options: &Options, dense: &DenseSettings) -> Result<Dense
         let prior = priors[variant]
             .as_ref()
             .and_then(|inputs| inputs.get(night));
-        masked::replay(
+        masked::replay_detailed(
             &options.paths[night],
-            options,
+            &super::refit::for_night(options, night),
             &variants[variant],
             prior,
             &runs[night],
             &mut |_| {},
         )
     })?;
+    let mut fit = None;
+    let results: Vec<_> = results
+        .into_iter()
+        .enumerate()
+        .map(|(index, result)| {
+            let night = index / variants.len();
+            if let Some(captured) = result.fit {
+                let samples: Vec<_> = runs[night]
+                    .iter()
+                    .zip(&result.measured)
+                    .flat_map(|(run, targets)| {
+                        targets.iter().flatten().map(move |m| {
+                            super::refit::metrics::ScopedInterval {
+                                set: run.set.name(),
+                                sample: m.sample.clone(),
+                            }
+                        })
+                    })
+                    .collect();
+                let skipped = plans[night].counts.values().map(|c| c.refit_skipped).sum();
+                super::refit::metrics::append(
+                    &mut fit,
+                    super::refit::metrics::attach(captured, &samples, skipped),
+                );
+            }
+            result.measured
+        })
+        .collect();
     let mut results = results.into_iter();
     let nights = plans
         .into_iter()
@@ -139,12 +179,14 @@ pub(super) fn evaluate(options: &Options, dense: &DenseSettings) -> Result<Dense
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(report::assemble(
+    let mut report = report::assemble(
         options,
         dense,
         variants.iter().map(settings).collect(),
         nights,
-    ))
+    );
+    report.fit = fit;
+    Ok(report)
 }
 
 #[cfg(test)]

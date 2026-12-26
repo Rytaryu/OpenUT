@@ -702,6 +702,7 @@ fn exact_torso_prior() -> PriorSnapshot {
             let mut rhs = vec![[0.0; 3]; d];
             rhs[0] = [0.0, -0.75, 0.0];
             SubsetPrior {
+                fit: None,
                 references,
                 hip: false,
                 samples: 600,

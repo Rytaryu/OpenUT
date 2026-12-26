@@ -7,6 +7,7 @@ mod losses;
 mod parallel;
 mod prior;
 mod prior_diagnostics;
+mod refit;
 mod replay;
 mod report;
 mod runaways;
@@ -24,7 +25,8 @@ pub use long::{LongSettings, Unseen};
 pub use report::Report;
 pub use select::{GridWindow, Rejected, select_windows};
 
-pub const USAGE: &str = "openut motion eval PATH... [--json] [--jobs N] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap] [--runaways] [--long] [--losses] [--dense SECONDS [--lengths SECONDS,...] [--together-feet] [--segment NAME=NIGHT:FROM-TO]... [--skip NIGHT:FROM-TO[:SLOT]]...]";
+pub const USAGE: &str = "openut motion eval PATH... [--json] [--jobs N] [--set NAME=VALUE]... [--variant NAME=METHOD[,gate=VALUE][,NAME=VALUE]...]... [--intervals] [--together] [--cv] [--prior chain|cyclic] [--prior-swap] [--runaways] [--long] [--losses] [--dense SECONDS [--lengths SECONDS,...] [--together-feet] [--segment NAME=NIGHT:FROM-TO]... [--skip NIGHT:FROM-TO[:SLOT]]...] [--refit NIGHT:SECONDS:PART:dx/dy/dz:rx/ry/rz]...";
+pub const REFIT_HELP: &str = "--refit NIGHT:SECONDS:PART:dx/dy/dz:rx/ry/rz で、指定した部位のトラッカーの着け替えを合成します。NIGHT は PATH の順に1から数え、SECONDS は記録の開始からの秒数（0以上）、PART は torso、left、right です。\n位置のずれ dx/dy/dz は cm、回転角 rx/ry/rz は度で、トラッカーの座標で指定します。回転は右ねじの向きで、R = Rz(rz)·Ry(ry)·Rx(rx) とします。\n繰り返し指定できます。時刻の順に適用し、同じ時刻では引数の順に適用します。2回目以降のずれと回転はそれまでの変換後の座標で指定します。\nすべての評価モードで使え、すべての方式へ同じ変換を適用します。--set と --variant の中では指定できません。\n指定時刻に部位が決まっているトラッカーを対象とし、その記録の終わりまで適用します。指定時刻に部位が決まっていなければエラーです。\n開始5秒前から終わりまでに変換時刻が入る評価区間は、集計から外して数だけを出します。\n--intervals と併用した場合、着け方の集計は type=fit の JSONL 行として区間の後ろに出します。\n--losses と --runaways は人工の喪失区間を作らないため、着け方の誤差の一覧は空になります。";
 pub const RUNAWAYS_HELP: &str = "--runaways で走り出しと止めへの入りの一覧、方式ごとの検知と取り違えの見込みを出力します（--intervals、--together、--cv とは併用できません）。\n正解の距離は --set runaway_label_far_m=3.0 で指定でき、--variant 内では指定できません。\n止めごとに、途中の喪失の回数、使えるモデルがなく位置を止めていた秒数とそのあいだの HMD からの距離の中央値、追跡に戻ったときの位置の差、学習を破棄したかも出力します。\n夜、トラッカー、方式ごとに、渡した位置が HMD から 2.0 m、2.5 m を超えていた秒数と、HMD からの距離の最大も出力します。方式が「-」の行（--json では variant が null）は、ドングルの位置です。";
 pub const LONG_HELP: &str = "--long で、最長 15 分隠した場合の評価を出力します（--together、--cv、--runaways、--losses とは併用できません）。10 分ごとに区間を始め、1 台だけ（one）、足首の 2 台（feet）、すべてのトラッカー（all）を別々に隠します。\n部位と姿勢ごとに、誤差が 10 cm 以下だった時間の割合、30 cm を超えた時間の割合、1 m を超えた秒数、隠してからの時間ごとの誤差、区間の終わりの誤差、トラッカーがじっとしているあいだに推定の位置が動いた量を集計します。姿勢は HMD の高さで low、sit、stand に分け、HMD を使えない時間は unknown に入れます。\n--intervals も指定すると、集計表の代わりに、区間で隠したトラッカーごとに 1 行の JSON を出力します（JSON Lines）。\n--set で long_step_s（区間を始める間隔、既定 600 秒）、long_max_s（区間の最長、既定 900 秒）、long_learn_s（区間を始めるまでの学習の時間、既定 300 秒）、long_truth_guard_s（正しい位置が分からない姿勢のあと、誤差を数えない時間、既定 5 秒）、posture_low_m（low と sit の境、既定 0.8 m）、posture_stand_m（sit と stand の境、既定 1.4 m）を指定できます。--variant 内では指定できません。\n--variant 内では unseen=low、unseen=sit、unseen=stand（その姿勢の時刻を学習に使わない）と yaw_drift=度/分（隠したトラッカーの向きを、鉛直の軸まわりに一定の速さで回す。0〜60）を指定できます。\n--variant 内では standby_s=秒（60〜840）も指定できます。隠してからこの秒数がたつとトラッカーがスタンバイに入って切れ、位置だけでなく向きも届かなくなる場合を評価します。既定の 0 では切れません。\nスタンバイのあとの位置と向きの求め方は、standby=hold（直前の値で止める、既定）、standby=follow（HMD の水平の位置と向きに合わせて動かし、高さは胴だけ HMD の高さの変化に合わせる）、standby=ridge（HMD とほかのトラッカーからリッジ回帰で求める）の 3 つです。standby=ridge は METHOD が ridge の方式で指定してください。HMD を使えないとき、使える学習結果がないとき、入力が学習した範囲の外にあるときは、直前の値で止めます。\nstandby_s を指定した方式では、スタンバイのあとの時間だけの誤差と、正しい向きとの差（度）も集計します。スタンバイのあとの時間は位置の求め方の内訳に含めません。";
 pub const DENSE_HELP: &str = "--dense SECONDS で、記録の初めから SECONDS 秒（1〜30）ごとに始まる区間を喪失に見立てて評価します（--long、--cv、--runaways、--losses とは併用できません）。区間は重なります。どの方式も同じ区間で比較します。\n--lengths で区間の長さを 0.6、3、10、30、90 秒から選びます。既定は 10,30 です。\n区間ではトラッカーを 1 台ずつ隠します（one）。--together を指定すると、すべてのトラッカーを隠した評価（all）を追加します。--together-feet を指定すると、足首の 2 台を隠した評価（feet）を追加します。胴のトラッカーが決まる前に始まる区間では feet の評価を行わず、数だけを出力します。\n集計表では区間を部位、動き、novel、posture などで分けます。\nnovel は区間の姿勢を区間が始まるまでに学習していたかを表します。学習した姿勢から離れている度合い（てこ比）が novel_lev 以下の時間が 90% 以上なら in、novel_lev を超える時間が 50% 以上なら out、どちらでもなければ edge です。区間の始まりで推定のモデルを使えなければ none です。novel_lev は --set で指定できます（既定 8）。\nposture は区間の中でいちばん長かった姿勢です。HMD の高さで low、sit、stand に分け、HMD を使えない時間は unknown に入れます。--set で posture_low_m（low と sit の境、既定 0.8 m）と posture_stand_m（sit と stand の境、既定 1.4 m）を指定できます。\n--segment NAME=NIGHT:FROM-TO で、記録の範囲に名前を付けます。長さの半分以上がこの範囲に入る区間は、ほかの区間と分けて集計します。\n--skip NIGHT:FROM-TO で、記録された位置が正しくない範囲を指定します。この範囲に重なる区間は集計せず、数だけを出力します。末尾に :SLOT を付けると、そのトラッカーの区間だけを除きます。SLOT は表の tracker の / の前の文字です。\nNIGHT は PATH の順番（1 から）、FROM と TO は記録の始まりからの秒数です。--segment と --skip は繰り返して指定できます。\n集計表には区間の数、区間の始まりがある 5 分の枠の数、区間の終わりの誤差、誤差が 10 cm 以下だった時間と 30 cm を超えた時間の割合、終わりの誤差が位置の固定より 10 cm 以上大きい区間の割合を出力します。\n--intervals も指定すると、集計表の代わりに、区間で隠したトラッカーごとに 1 行の JSON を出力します（JSON Lines）。各行には --dense を付けないときの項目に加えて、set（隠し方）、part（部位）、novel、segment、posture、block（区間の始まりがある 5 分の枠の番号。0 から）があります。位置の固定と各方式には over_30 と within_10（%）を追加します。\n--variant 内では unseen=low、unseen=sit、unseen=stand（その姿勢の時刻を学習に使わない）を指定できます。";
@@ -76,6 +78,9 @@ pub struct Options {
     pub long_settings: LongSettings,
     pub loss_list_min_s: f64,
     pub dense: Option<DenseSettings>,
+    pub refits: Vec<refit::Spec>,
+    pub(crate) resolved_refits: Vec<refit::Resolved>,
+    pub(crate) evaluation_night: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +217,9 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
         long_settings: LongSettings::default(),
         loss_list_min_s: losses::LIST_MIN_DEFAULT_S,
         dense: None,
+        refits: Vec::new(),
+        resolved_refits: Vec::new(),
+        evaluation_night: None,
     };
     let args: Vec<_> = args.collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -267,6 +275,14 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
             );
         } else if arg == "--prior-swap" && !options.prior_swap {
             options.prior_swap = true;
+        } else if arg == "--refit" {
+            let value = args
+                .next()
+                .ok_or_else(|| refit::arguments::ERROR.to_owned())?;
+            let value = value
+                .to_str()
+                .ok_or_else(|| refit::arguments::ERROR.to_owned())?;
+            options.refits.push(refit::arguments::parse(value)?);
         } else if arg == "--variant" {
             let value = args.next().ok_or_else(|| USAGE.to_owned())?;
             variants.push(value.into_string().map_err(|_| VARIANT_ERROR.to_owned())?);
@@ -317,6 +333,13 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
     }
     if options.paths.is_empty() {
         return Err(USAGE.to_owned());
+    }
+    if options
+        .refits
+        .iter()
+        .any(|spec| spec.night > options.paths.len())
+    {
+        return Err(refit::arguments::ERROR.to_owned());
     }
     if options.prior_swap && options.prior.is_none() {
         return Err(USAGE.to_owned());
@@ -379,15 +402,24 @@ pub fn run_with_diagnostics(
     out: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> Result<(), String> {
-    let Some(options) = parse_args(args)? else {
+    let Some(mut options) = parse_args(args)? else {
         return writeln!(
             out,
-            "{USAGE}\n{HELP}\n{RUNAWAYS_HELP}\n{LONG_HELP}\n{LOSSES_HELP}\n{DENSE_HELP}"
+            "{USAGE}\n{HELP}\n{RUNAWAYS_HELP}\n{LONG_HELP}\n{LOSSES_HELP}\n{DENSE_HELP}\n{REFIT_HELP}"
         )
         .map_err(|_| WRITE_ERROR.to_owned());
     };
+    refit::prepare(&mut options)?;
+    run_options(&options, out, diagnostics)
+}
+
+pub(super) fn run_options(
+    options: &Options,
+    out: &mut impl Write,
+    diagnostics: &mut impl Write,
+) -> Result<(), String> {
     if options.runaways {
-        let report = runaways::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
+        let report = runaways::evaluate(options).map_err(|_| READ_ERROR.to_owned())?;
         if report.skipped.unjoined_segments != 0 {
             writeln!(
                 diagnostics,
@@ -404,7 +436,7 @@ pub fn run_with_diagnostics(
         .map_err(|_| WRITE_ERROR.to_owned());
     }
     if options.long {
-        let report = long::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
+        let report = long::evaluate(options).map_err(|_| READ_ERROR.to_owned())?;
         if report.skipped.unjoined_segments != 0 {
             writeln!(
                 diagnostics,
@@ -423,7 +455,7 @@ pub fn run_with_diagnostics(
         .map_err(|_| WRITE_ERROR.to_owned());
     }
     if options.losses {
-        let report = losses::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
+        let report = losses::evaluate(options).map_err(|_| READ_ERROR.to_owned())?;
         if report.skipped.unjoined_segments != 0 {
             writeln!(
                 diagnostics,
@@ -440,7 +472,7 @@ pub fn run_with_diagnostics(
         .map_err(|_| WRITE_ERROR.to_owned());
     }
     if let Some(dense) = &options.dense {
-        let report = dense::evaluate(&options, dense).map_err(|_| READ_ERROR.to_owned())?;
+        let report = dense::evaluate(options, dense).map_err(|_| READ_ERROR.to_owned())?;
         if report.skipped.unjoined_segments != 0 {
             writeln!(
                 diagnostics,
@@ -459,7 +491,7 @@ pub fn run_with_diagnostics(
         .map_err(|_| WRITE_ERROR.to_owned());
     }
     if options.comparison() {
-        let report = comparison::evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
+        let report = comparison::evaluate(options).map_err(|_| READ_ERROR.to_owned())?;
         if report.skipped.unjoined_segments != 0 {
             writeln!(
                 diagnostics,
@@ -477,7 +509,7 @@ pub fn run_with_diagnostics(
         }
         .map_err(|_| WRITE_ERROR.to_owned());
     }
-    let report = evaluate(&options).map_err(|_| READ_ERROR.to_owned())?;
+    let report = evaluate(options).map_err(|_| READ_ERROR.to_owned())?;
     if report.skipped.unjoined_segments != 0 {
         writeln!(
             diagnostics,

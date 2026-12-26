@@ -189,6 +189,8 @@ struct Values {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DenseReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::motion_eval) fit: Option<super::super::refit::data::Report>,
     settings: Vec<VariantSettings>,
     values: Values,
     recordings: usize,
@@ -440,6 +442,7 @@ pub(super) fn assemble(
         ))
     });
     DenseReport {
+        fit: None,
         settings,
         values,
         recordings,
@@ -496,6 +499,9 @@ pub(in crate::motion_eval) fn write_intervals(
     for item in &report.items {
         serde_json::to_writer(&mut *out, &interval(report, item)).map_err(io::Error::other)?;
         writeln!(out)?;
+    }
+    if let Some(fit) = &report.fit {
+        super::super::refit::write_metadata(fit, out)?;
     }
     Ok(())
 }
@@ -613,6 +619,9 @@ pub(in crate::motion_eval) fn write_text(
             percent(group.over_30),
             percent(group.worse_end_by_10cm)
         )?;
+    }
+    if let Some(fit) = &report.fit {
+        super::super::refit::write_text(fit, out)?;
     }
     Ok(())
 }

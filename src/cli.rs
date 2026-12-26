@@ -234,6 +234,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             println!("{}", openut::motion_eval::USAGE);
             println!("{}", openut::motion_eval::RUNAWAYS_HELP);
             println!("{}", openut::motion_eval::LONG_HELP);
+            println!("{}", openut::motion_eval::REFIT_HELP);
             println!("openut --version");
             Ok(())
         }

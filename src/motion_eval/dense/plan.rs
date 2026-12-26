@@ -52,6 +52,7 @@ pub(super) struct Counts {
     pub used: u64,
     /// Left out by `--skip`, although the truth looked good.
     pub skipped: u64,
+    pub refit_skipped: u64,
     pub rejected: Rejected,
 }
 
@@ -228,6 +229,7 @@ struct Track {
 struct Scan<'a> {
     postures: &'a LongSettings,
     dense: &'a DenseSettings,
+    refits: &'a [super::super::refit::Resolved],
     context: Context,
     estimator: Estimator,
     origin_us: u64,
@@ -416,6 +418,11 @@ impl Scan<'_> {
                         candidate.at_us.saturating_sub(LEAD),
                         candidate.at_us.saturating_add(length_us),
                     );
+                    if super::super::refit::crosses(self.refits, candidate.at_us, to) {
+                        counts.skipped += 1;
+                        counts.refit_skipped += 1;
+                        continue;
+                    }
                     if self.gaps.iter().any(|gap| (from..=to).contains(gap)) {
                         flags |= GAP;
                     }
@@ -483,6 +490,16 @@ pub(super) fn plan(
     postures: &LongSettings,
     dense: &DenseSettings,
 ) -> Result<NightPlan, ReadError> {
+    plan_with_refits(path, night, postures, dense, &[])
+}
+
+pub(super) fn plan_with_refits(
+    path: &Path,
+    night: usize,
+    postures: &LongSettings,
+    dense: &DenseSettings,
+    events: &[super::super::refit::Resolved],
+) -> Result<NightPlan, ReadError> {
     let mut estimator = Estimator::new(Params::default()).map_err(|_| ReadError::InvalidInput)?;
     // Parts and leverages always come from the ridge method with its default
     // values, so that every variant gets the same intervals and divisions.
@@ -490,7 +507,8 @@ pub(super) fn plan(
     let mut scan = Scan {
         postures,
         dense,
-        context: Context::default(),
+        context: Context::with_refits(events),
+        refits: events,
         estimator,
         origin_us: 0,
         next: 0,

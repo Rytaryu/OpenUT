@@ -76,6 +76,7 @@ pub(crate) struct Selection {
     pub windows: BTreeMap<Key, Vec<GridWindow>>,
     pub rejected: BTreeMap<Key, Rejected>,
     pub stats: ReadStats,
+    pub refit_skipped: u64,
 }
 
 /// Two streaming passes avoid retaining a night's coordinates: selection keeps
@@ -96,6 +97,14 @@ pub(crate) fn select(path: &Path, length_us: u64) -> Result<Selection, ReadError
 
 /// All horizons share conversion and truth checks; each keeps its exact grid.
 pub(crate) fn select_many(path: &Path, lengths: &[u64]) -> Result<Vec<Selection>, ReadError> {
+    select_many_with_refits(path, lengths, &[])
+}
+
+pub(crate) fn select_many_with_refits(
+    path: &Path,
+    lengths: &[u64],
+    events: &[super::refit::Resolved],
+) -> Result<Vec<Selection>, ReadError> {
     struct Grid {
         length_us: u64,
         spacing: u64,
@@ -112,7 +121,7 @@ pub(crate) fn select_many(path: &Path, lengths: &[u64]) -> Result<Vec<Selection>
         })
         .collect();
     let mut reader = super::parallel::open(path)?;
-    let mut context = Context::default();
+    let mut context = Context::with_refits(events);
     let mut keys = BTreeSet::new();
     let mut previous = BTreeMap::new();
     let mut origin = None;
@@ -206,6 +215,10 @@ pub(crate) fn select_many(path: &Path, lengths: &[u64]) -> Result<Vec<Selection>
                         for index in observed {
                             let start = first.saturating_add(index.saturating_mul(spacing));
                             let finish = start.saturating_add(length_us);
+                            if super::refit::crosses(events, start, finish) {
+                                result.refit_skipped += 1;
+                                continue;
+                            }
                             let mut cell = cells.remove(&(key, index)).unwrap_or_default();
                             if gaps.contains(&index) {
                                 cell.flags |= GAP;

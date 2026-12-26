@@ -39,6 +39,7 @@ pub struct PartPrior {
 /// right-hand sides are divided by `samples`; ranges are not normalized.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubsetPrior {
+    pub fit: Option<super::FitSignature>,
     pub references: Vec<Part>,
     pub hip: bool,
     pub samples: u64,
@@ -86,6 +87,26 @@ impl PriorSnapshot {
                     || !combinations.insert((subset.references.clone(), subset.hip))
                     || subset.samples == 0
                     || subset.samples > part.samples
+                {
+                    return Err(PriorError);
+                }
+                if let Some(fit) = &subset.fit
+                    && (!fit.target.valid()
+                        || fit.references.iter().map(|(p, _)| *p).collect::<Vec<_>>()
+                            != subset.references
+                        || fit.references.iter().any(|(_, b)| !b.valid())
+                        || fit
+                            .context
+                            .iter()
+                            .find(|(p, _)| *p == part.part)
+                            .map(|(_, b)| b)
+                            != Some(&fit.target)
+                        || fit.references.iter().any(|(p, b)| {
+                            fit.context.iter().find(|(q, _)| q == p).map(|(_, v)| v) != Some(b)
+                        })
+                        || fit.context.len() > 3
+                        || !fit.context.windows(2).all(|pair| pair[0].0 < pair[1].0)
+                        || fit.context.iter().any(|(_, b)| !b.valid()))
                 {
                     return Err(PriorError);
                 }
@@ -151,6 +172,7 @@ mod tests {
                 part: Part::Left,
                 samples: 18_000,
                 subsets: vec![SubsetPrior {
+                    fit: None,
                     references: vec![Part::Torso, Part::Right],
                     hip: true,
                     samples: 600,

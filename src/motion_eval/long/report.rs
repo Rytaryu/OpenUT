@@ -242,6 +242,8 @@ pub struct IntervalRow {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LongReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit: Option<super::super::refit::data::Report>,
     pub settings: Vec<VariantSettings>,
     pub values: LongSettings,
     pub recordings: usize,
@@ -720,6 +722,7 @@ pub(super) fn assemble(
         )
     };
     Ok(LongReport {
+        fit: None,
         settings: variants.iter().map(settings).collect(),
         values: options.long_settings,
         recordings: nights.len(),
@@ -758,6 +761,9 @@ pub(in crate::motion_eval) fn write_intervals(
     for row in &report.intervals {
         serde_json::to_writer(&mut *out, row).map_err(io::Error::other)?;
         writeln!(out)?;
+    }
+    if let Some(fit) = &report.fit {
+        super::super::refit::write_metadata(fit, out)?;
     }
     Ok(())
 }
@@ -974,6 +980,9 @@ pub(in crate::motion_eval) fn write_text(
             percent(Percent(row.median_deg)),
             percent(Percent(row.p95_deg))
         )?;
+    }
+    if let Some(fit) = &report.fit {
+        super::super::refit::write_text(fit, out)?;
     }
     Ok(())
 }

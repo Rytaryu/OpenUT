@@ -268,8 +268,15 @@ pub(super) fn evaluate(options: &Options) -> Result<LongReport, ReadError> {
         options.variants.clone()
     };
     let priors = prior::nights(options, &variants)?;
-    let plans = super::parallel::map_ordered(&options.paths, options.jobs, |path| {
-        plan::plan(path, &options.long_settings)
+    let indices: Vec<_> = (0..options.paths.len()).collect();
+    let plans = super::parallel::map_ordered(&indices, options.jobs, |&night| {
+        let one = super::refit::for_night(options, night);
+        let events = super::refit::events_for_path(&one, &options.paths[night]);
+        if events.is_empty() {
+            plan::plan(&options.paths[night], &options.long_settings)
+        } else {
+            plan::plan_with_refits(&options.paths[night], &options.long_settings, &events)
+        }
     })?;
     let tasks: Vec<_> = (0..options.paths.len())
         .flat_map(|night| (0..variants.len()).map(move |variant| (night, variant)))
@@ -278,21 +285,78 @@ pub(super) fn evaluate(options: &Options) -> Result<LongReport, ReadError> {
         let prior = priors[variant]
             .as_ref()
             .and_then(|inputs| inputs.get(night));
-        masked::replay(
+        masked::replay_detailed(
             &options.paths[night],
-            options,
+            &super::refit::for_night(options, night),
             &variants[variant],
             prior,
             &plans[night],
             &mut |_| {},
         )
     })?;
+    let mut fit = None;
+    let results: Vec<_> = results
+        .into_iter()
+        .enumerate()
+        .map(|(index, result)| {
+            let night = index / variants.len();
+            if let Some(captured) = result.fit {
+                let mut samples = Vec::new();
+                for measured in &result.measured {
+                    let run = &plans[night].runs[measured.run];
+                    for (tracker, measured) in run.hidden.iter().zip(&measured.trackers) {
+                        if measured.samples.is_empty() {
+                            continue;
+                        }
+                        let measures = |estimate: bool| {
+                            let values: Vec<_> = measured
+                                .samples
+                                .iter()
+                                .map(|s| f64::from(if estimate { s.estimate } else { s.hold }))
+                                .collect();
+                            super::comparison::Measures {
+                                mean_m: values.iter().sum::<f64>() / values.len() as f64,
+                                end_m: measured.end.map_or(*values.last().unwrap(), |e| {
+                                    f64::from(if estimate { e.estimate } else { e.hold })
+                                }),
+                                max_m: values.into_iter().fold(0.0, f64::max),
+                            }
+                        };
+                        let estimate = measures(true);
+                        samples.push(super::refit::metrics::ScopedInterval {
+                            set: run.set.name(),
+                            sample: super::comparison::IntervalSample {
+                                tracker: tracker.key.name(),
+                                start_us: run.start_us.saturating_sub(plans[night].origin_us),
+                                length_us: run.length_us(),
+                                hold: measures(false),
+                                estimate: super::comparison::VariantInterval {
+                                    mean_m: estimate.mean_m,
+                                    end_m: estimate.end_m,
+                                    max_m: estimate.max_m,
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            },
+                        });
+                    }
+                }
+                super::refit::metrics::append(
+                    &mut fit,
+                    super::refit::metrics::attach(captured, &samples, plans[night].refit_skipped),
+                );
+            }
+            result.measured
+        })
+        .collect();
     let mut results = results.into_iter();
     let nights: Vec<_> = plans
         .into_iter()
         .map(|plan| (plan, results.by_ref().take(variants.len()).collect()))
         .collect();
-    report::assemble(options, &variants, &nights)
+    let mut report = report::assemble(options, &variants, &nights)?;
+    report.fit = fit;
+    Ok(report)
 }
 
 #[cfg(test)]

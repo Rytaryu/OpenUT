@@ -626,6 +626,7 @@ fn undecided_parts_report_distinct_tracker_count_and_vote_reasons() {
 fn swapping_feet_reorders_both_gram_axes_and_every_feature_vector() {
     let d = 44;
     let original = SubsetPrior {
+        fit: None,
         references: vec![Part::Left, Part::Right],
         hip: false,
         samples: 100,

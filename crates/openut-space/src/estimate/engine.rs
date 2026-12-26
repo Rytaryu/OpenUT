@@ -19,6 +19,9 @@ mod standby;
 pub use standby::{Standby, StandbyMethod, StandbyPose};
 
 #[cfg(test)]
+#[path = "engine_fit_tests.rs"]
+mod fit_tests;
+#[cfg(test)]
 #[path = "learn_guard_tests.rs"]
 mod learn_guard_tests;
 #[cfg(test)]
@@ -262,8 +265,10 @@ pub struct Estimator {
     learning_rule_statistics: BTreeMap<u32, LearningRuleStatistics>,
     connected: BTreeSet<u32>,
     parts: Parts,
+    fit: super::fit::FitWatch,
     part_events: Vec<PartEvent>,
     prior: PriorSnapshot,
+    original_prior: PriorSnapshot,
     prior_events: Vec<PriorEvent>,
     role_restarts: Vec<RoleRestart>,
     floor: Option<f64>,
@@ -310,6 +315,29 @@ impl Estimator {
     pub fn take_wrong_resumes(&mut self) -> Vec<WrongResume> {
         std::mem::take(&mut self.wrong_resumes)
     }
+    /// Coordinate-free fit diagnostics, empty in the default mode.
+    pub fn fit_status(&self, part: Part) -> super::FitStatus {
+        self.fit.status(part)
+    }
+    pub fn take_fit_events(&mut self) -> Vec<super::FitEvent> {
+        self.fit.take_events()
+    }
+    /// Confirmed/pending accepted observations for the target-only saved subset.
+    pub fn fit_saved_counts(&self, dev: u32) -> (u64, u64) {
+        if self.params.fit_watch == 0.0 {
+            return (0, 0);
+        }
+        self.trackers
+            .get(&dev)
+            .and_then(|t| t.ridge.as_ref())
+            .map_or((0, 0), Ridge::fit_counts)
+    }
+    pub fn fit_cohort_counts(&self, dev: u32) -> Vec<super::FitCohortCounts> {
+        self.trackers
+            .get(&dev)
+            .and_then(|t| t.ridge.as_ref())
+            .map_or_else(Vec::new, Ridge::fit_cohort_counts)
+    }
     pub fn parts_status(&self) -> PartStatus {
         self.parts.status()
     }
@@ -321,6 +349,9 @@ impl Estimator {
     /// before learning, and never replace it with this session's saved values.
     pub fn set_prior(&mut self, snapshot: PriorSnapshot) -> Result<(), PriorError> {
         snapshot.validate()?;
+        if self.params.fit_watch == 1.0 {
+            self.original_prior = snapshot.clone();
+        }
         self.prior = snapshot;
         let status = self.parts.status();
         for (&dev, tracker) in &mut self.trackers {
@@ -376,7 +407,45 @@ impl Estimator {
     pub fn take_prior_events(&mut self) -> Vec<PriorEvent> {
         std::mem::take(&mut self.prior_events)
     }
-    fn part_event(&mut self, event: PartEvent, previous_torso: Option<u32>) {
+    fn part_event(&mut self, event: PartEvent, previous: PartStatus) {
+        let previous_torso = previous.torso;
+        if self.params.fit_watch == 1.0 && event.kind != PartEventKind::Decided {
+            for (part, old, new) in [
+                (Part::Torso, previous.torso, event.status.torso),
+                (Part::Left, previous.left, event.status.left),
+                (Part::Right, previous.right, event.status.right),
+            ] {
+                if old != new || event.kind == PartEventKind::Reset {
+                    self.fit.reset(part);
+                    self.prior.parts.retain(|prior| prior.part != part);
+                    for prior in &mut self.prior.parts {
+                        prior.subsets.retain(|s| !s.references.contains(&part));
+                    }
+                    self.prior.parts.retain(|prior| !prior.subsets.is_empty());
+                    for (&dev, tracker) in &mut self.trackers {
+                        if old == Some(dev) || new == Some(dev) {
+                            tracker.pairs.clear();
+                            tracker.ridge = tracker.ridge.as_ref().map(|_| Ridge::new());
+                            tracker.ridge_active = None;
+                            tracker.active = None;
+                            tracker.ridge_available_mask = None;
+                        } else {
+                            for changed in [old, new].into_iter().flatten() {
+                                tracker.pairs.remove(&ReferenceId::Tracker(changed));
+                                if tracker.active.as_ref().is_some_and(|active| {
+                                    active.reference == ReferenceId::Tracker(changed)
+                                }) {
+                                    tracker.active = None;
+                                }
+                            }
+                            if let Some(ridge) = &mut tracker.ridge {
+                                ridge.reset_fit_assignment(part);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let invalidate =
             event.kind != PartEventKind::Decided || event.status.torso != previous_torso;
         if event.status.torso != previous_torso {
@@ -401,7 +470,12 @@ impl Estimator {
                             .cloned()
                     })
                     .flatten();
-                ridge.set_parts(part, ids, source, event.kind != PartEventKind::Decided);
+                ridge.set_parts(
+                    part,
+                    ids,
+                    source,
+                    event.kind != PartEventKind::Decided && self.params.fit_watch == 0.0,
+                );
                 if discard_active {
                     tracker.ridge_active = None;
                 }
@@ -418,9 +492,12 @@ impl Estimator {
     }
     fn reset_parts(&mut self, at_us: u64) {
         if self.method == Method::Ridge {
-            let torso = self.parts.status().torso;
+            let previous = self.parts.status();
             let event = self.parts.reset(at_us);
-            self.part_event(event, torso);
+            self.part_event(event, previous);
+            if self.params.fit_watch == 1.0 {
+                self.prior = self.original_prior.clone();
+            }
         }
     }
     fn learn_parts(
@@ -451,7 +528,7 @@ impl Estimator {
                 }
             }
         }
-        let torso = self.parts.status().torso;
+        let previous = self.parts.status();
         // Consume the second even when its first learning call cannot vote.
         if let Some(event) = self.parts.observe(
             sample.at_us,
@@ -459,7 +536,53 @@ impl Estimator {
             refs.get(&ReferenceId::Hmd),
             &self.params,
         ) {
-            self.part_event(event, torso);
+            self.part_event(event, previous);
+        }
+        if self.params.fit_watch == 1.0 && referenceable && !excluded {
+            let safe_refs = guarded(refs, &self.guards, sample.at_us);
+            let changes = self.fit.observe(
+                sample,
+                &safe_refs,
+                self.parts.status(),
+                self.parts.vote_matches(sample.at_us),
+                &self.params,
+            );
+            let compare = !changes.is_empty();
+            for (part, kind) in changes {
+                let refit = kind == super::FitEventKind::Refit;
+                if refit {
+                    self.prior.parts.retain(|prior| prior.part != part);
+                    for prior in &mut self.prior.parts {
+                        prior.subsets.retain(|s| !s.references.contains(&part));
+                    }
+                    self.prior.parts.retain(|prior| !prior.subsets.is_empty());
+                    if part == Part::Torso {
+                        self.torso_distance = TorsoDistance::default();
+                    }
+                }
+                for tracker in self.trackers.values_mut() {
+                    if let Some(ridge) = &mut tracker.ridge {
+                        ridge.fit_change(part, refit, &self.params);
+                    }
+                }
+            }
+            if self.fit.checked(sample.at_us) {
+                for tracker in self.trackers.values_mut() {
+                    if let Some(ridge) = &mut tracker.ridge {
+                        let rejected = ridge.fit_update(&self.fit, &self.params, compare);
+                        if let Some(part) = ridge.prior_status().part {
+                            if let Some(source) =
+                                self.prior.parts.iter_mut().find(|p| p.part == part)
+                            {
+                                source
+                                    .subsets
+                                    .retain(|s| !rejected.contains(&(s.references.clone(), s.hip)));
+                            }
+                            self.prior.parts.retain(|p| !p.subsets.is_empty());
+                        }
+                    }
+                }
+            }
         }
     }
     /// `resume_guard` neither learns this tracker nor uses it as a reference.
