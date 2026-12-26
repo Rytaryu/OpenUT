@@ -923,6 +923,7 @@ impl Session<'_> {
             MotionRow::Est(_) => "est",
             MotionRow::Setting(_) => "setting",
             MotionRow::Host(_) => "host",
+            MotionRow::Restart(_) => "restart",
             MotionRow::Clock(_) => "clock",
             MotionRow::Footer(_) => "footer",
         };

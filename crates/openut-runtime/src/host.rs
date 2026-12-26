@@ -404,14 +404,8 @@ impl<W> Runtime<W> {
         reason: SendReason,
         output: &mut Vec<Output>,
     ) {
-        let handover_clients = (reason == SendReason::HostChanged).then(|| {
-            self.slots.each_ref().map(|state| {
-                state
-                    .as_ref()
-                    .filter(|state| state.ever_wc1 && state.phase.is_client())
-                    .map(|state| state.connection)
-            })
-        });
+        let handover_clients =
+            (reason == SendReason::HostChanged).then(|| self.joined_clients(None));
         let Some(state) = self.slots[slot.index()]
             .as_mut()
             .filter(|state| !matches!(state.phase, SlotPhase::Attached | SlotPhase::Departing))
@@ -448,6 +442,18 @@ impl<W> Runtime<W> {
             );
         }
         self.emit_role(slot, at_ms, reason, output);
+    }
+
+    /// Connections which have joined the host's Wi-Fi. A tracked host is in the
+    /// same phase as its tracked clients, so a caller which keeps it names it.
+    pub(crate) fn joined_clients(&self, host: Option<Slot>) -> [Option<ConnId>; Slot::COUNT] {
+        self.slots.each_ref().map(|state| {
+            state
+                .as_ref()
+                .filter(|state| state.ever_wc1 && state.phase.is_client())
+                .filter(|state| host != Some(state.target.slot))
+                .map(|state| state.connection)
+        })
     }
 
     fn initialize_waiting_clients(&mut self, at_ms: u64, output: &mut Vec<Output>) {
@@ -615,7 +621,8 @@ impl<W> Runtime<W> {
             return;
         }
         state.wifi_requested = true;
-        state.client_waiting = !state.ever_wc1;
+        // A repeated start is never followed by another one for want of WC1.
+        state.client_waiting = !state.ever_wc1 && !state.loss.restarted();
         if !state.ever_wc1 && state.phase != SlotPhase::Tracking {
             state.phase = SlotPhase::WaitingForWifi;
         }
@@ -905,7 +912,10 @@ impl<W> Runtime<W> {
         // A consumed retry budget is never reissued after transport invalidation.
         if matches!(
             send.reason,
-            SendReason::ClientRelinked | SendReason::WifiHandover | SendReason::HostWifiQuery
+            SendReason::ClientRelinked
+                | SendReason::WifiHandover
+                | SendReason::HostWifiQuery
+                | SendReason::StandbyRestart
         ) {
             return;
         }
@@ -941,7 +951,13 @@ impl<W> Runtime<W> {
         }
     }
 
-    fn emit_role(&mut self, slot: Slot, at_ms: u64, reason: SendReason, output: &mut Vec<Output>) {
+    pub(crate) fn emit_role(
+        &mut self,
+        slot: Slot,
+        at_ms: u64,
+        reason: SendReason,
+        output: &mut Vec<Output>,
+    ) {
         let Some(state) = self.slots[slot.index()]
             .as_mut()
             .filter(|state| !matches!(state.phase, SlotPhase::Attached | SlotPhase::Departing))
@@ -949,6 +965,7 @@ impl<W> Runtime<W> {
             return;
         };
         state.role_generation = Some(self.host_generation);
+        state.loss.role_started(at_ms);
         let mode = if self.host.is_some_and(|host| host.slot == slot) {
             SendKind::StartHost
         } else {

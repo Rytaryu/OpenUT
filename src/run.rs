@@ -57,6 +57,8 @@ mod recording;
 mod send_safety;
 #[cfg(test)]
 mod setup_loss_tests;
+#[cfg(test)]
+mod standby_restart_tests;
 
 pub mod setup_cue;
 #[cfg(any(windows, test))]
@@ -102,23 +104,25 @@ fn record_estimate_part_logs(pipeline: &mut pipeline::Pipeline, mut record: impl
     }
 }
 
-/// Tells the estimator and the motion record which trackers became the host,
-/// at the time of the captured input which is routed next.
+/// Tells the estimator and the motion record which trackers became the host or
+/// were started again, at the time of the captured input which is routed next.
 #[cfg(any(windows, test))]
-fn observe_host_changes(
+fn observe_role_starts(
     transport: &mut k4::K4Transport,
     pipeline: &mut pipeline::Pipeline,
-    motion: Option<&mut motion::MainProducer>,
+    mut motion: Option<&mut motion::MainProducer>,
     at: openut_dongle::run::Stamp,
 ) {
-    let devices: Vec<_> = transport
-        .take_host_changes()
-        .into_iter()
-        .filter_map(|target| pipeline.host_changed(target.label, at.mono_us))
-        .collect();
-    if let Some(motion) = motion {
-        for device in devices {
-            motion.mark_host(device);
+    for (target, start) in transport.take_role_starts() {
+        let device = match start {
+            k4::RoleStart::NewHost => pipeline.host_changed(target.label, at.mono_us),
+            k4::RoleStart::Repeated => pipeline.start_repeated(target.label, at.mono_us),
+        };
+        if let Some((motion, device)) = motion.as_mut().zip(device) {
+            match start {
+                k4::RoleStart::NewHost => motion.mark_host(device),
+                k4::RoleStart::Repeated => motion.mark_restart(device),
+            }
         }
     }
 }
@@ -292,6 +296,7 @@ mod windows {
 
     use openut_runtime::pairing::PairingAction;
 
+    use openut_runtime::StandbyRestartEnd;
     use openut_runtime::setup::Failure;
 
     use super::battery_notice::NotifyControl;
@@ -581,8 +586,9 @@ mod windows {
             super::effective_settings_line(config, features, camera_rate, config.k4.wake)
         ));
         log.write(format_args!(
-            "K4 の設定　client_relink_max={}",
-            config.k4.runtime.client_relink_max
+            "K4 の設定　client_relink_max={} standby_restart_s={}",
+            config.k4.runtime.client_relink_max,
+            config.k4.runtime.standby_restart_ms / 1_000
         ));
         let mut transport = open_transport(
             config.k4,
@@ -1363,13 +1369,15 @@ mod windows {
                         )?;
                     }
                     if let Some(at) = motion_at {
-                        super::observe_host_changes(
+                        super::observe_role_starts(
                             &mut transport,
                             &mut pipeline,
                             motion_main.as_mut(),
                             at,
                         );
                     }
+                    // Losses which setup causes are left out of both counts.
+                    tracking.set_losses_excluded(pipeline.long_loss_excluded());
                     let role_view = tracking.connection_runtime_view();
                     pipeline.set_long_loss_host_slot(
                         role_view
@@ -1621,6 +1629,14 @@ mod windows {
                 for line in pipeline.take_long_loss_logs() {
                     log.write(format_args!("{line}"));
                 }
+                let restart_end = match loss_end {
+                    super::long_loss::EndReason::Disconnected => StandbyRestartEnd::Disconnected,
+                    _ => StandbyRestartEnd::Shutdown,
+                };
+                super::record_runtime_logs(
+                    &tracking.finish_standby_restarts(stopped_at, restart_end),
+                    |line| log.write(format_args!("{line}")),
+                );
                 pipeline.finish_rotation_only_losses(loss_end);
                 for line in pipeline.take_rotation_only_logs() {
                     log.write(format_args!("{line}"));

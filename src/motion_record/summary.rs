@@ -424,6 +424,7 @@ impl Summary {
             Row::Est(_) => "est",
             Row::Setting(_) => "setting",
             Row::Host(_) => "host",
+            Row::Restart(_) => "restart",
             Row::Clock(_) => "clock",
             Row::Footer(_) => "footer",
         };

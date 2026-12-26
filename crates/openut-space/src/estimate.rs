@@ -151,12 +151,13 @@ pub struct Event {
 }
 
 /// A state 3 which kept the learning because OpenUT had just made this tracker
-/// the host. Kept apart from the events: only the app log uses it.
+/// the host or repeated its start commands. Kept apart from the events: only the
+/// app log uses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoleRestart {
     pub at_us: u64,
     pub dev: u32,
-    /// From the host change to this state 3.
+    /// From that command to this state 3.
     pub since_us: u64,
 }
 

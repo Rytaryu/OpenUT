@@ -4,6 +4,7 @@ mod events;
 mod host;
 pub mod setup;
 mod slot;
+mod standby;
 mod validity;
 
 pub mod exit;
@@ -14,7 +15,7 @@ pub mod wake;
 
 pub use events::{
     HostQueryUnavailable, IdentifyCompletion, Input, LogKind, Output, RuntimeLog, Send, SendKind,
-    SendOutcome, SendReason, SendSeq, TrackerStatusCode,
+    SendOutcome, SendReason, SendSeq, StandbyRestartEnd, TrackerStatusCode,
 };
 pub use slot::SlotPhase;
 pub use validity::{
@@ -41,6 +42,8 @@ pub struct Config {
     pub host_query: bool,
     /// The adapter's command/feature gate permits the dedicated query operation.
     pub host_query_available: bool,
+    /// Repeat the start commands after a loss of this length; 0 never does.
+    pub standby_restart_ms: u64,
 }
 
 impl Default for Config {
@@ -54,6 +57,7 @@ impl Default for Config {
             handoff_roles: true,
             host_query: true,
             host_query_available: false,
+            standby_restart_ms: 0,
         }
     }
 }
@@ -98,6 +102,7 @@ pub struct Runtime<W = ()> {
     pick_claims_only: bool,
     pending_setup_host: Option<setup::SetupConnection>,
     active_setup_host: Option<setup::SetupConnection>,
+    losses_excluded: bool,
     pairing: Pairing,
 }
 
@@ -108,6 +113,8 @@ enum Timer {
     ClientWifi(Slot),
     Departure(Slot),
     HandoverWifi(Slot),
+    StandbyRestart(Slot),
+    StandbyRestartResult(Slot),
 }
 
 impl<W> Runtime<W> {
@@ -129,6 +136,7 @@ impl<W> Runtime<W> {
             pick_claims_only: false,
             pending_setup_host: None,
             active_setup_host: None,
+            losses_excluded: false,
             pairing: Pairing::new(pairing::PairingConfig::default()),
         }
     }
@@ -153,13 +161,18 @@ impl<W> Runtime<W> {
             Input::Stopped => {
                 self.now_ms = at_ms;
                 self.running = false;
+                let mut output = self.finish_standby_restarts(at_ms, StandbyRestartEnd::Shutdown);
                 self.clear_connections();
-                return vec![Output::Event(Event::ServerStopped)];
+                output.push(Output::Event(Event::ServerStopped));
+                return output;
             }
             Input::DongleRemoved => {
                 self.now_ms = at_ms;
+                let mut output =
+                    self.finish_standby_restarts(at_ms, StandbyRestartEnd::Disconnected);
                 self.clear_connections();
-                return vec![Output::Event(Event::DongleRemoved)];
+                output.push(Output::Event(Event::DongleRemoved));
+                return output;
             }
             _ => {}
         }
@@ -222,6 +235,19 @@ impl<W> Runtime<W> {
                 Timer::HandoverWifi(slot) => {
                     self.handover_wifi_deadline(slot, deadline, &mut output)
                 }
+                Timer::StandbyRestart(slot) => {
+                    self.restart_before_standby(slot, deadline, &mut output);
+                }
+                Timer::StandbyRestartResult(slot) => {
+                    if let Some(state) = &mut self.slots[slot.index()] {
+                        Self::finish_restart_watch(
+                            state,
+                            deadline,
+                            StandbyRestartEnd::Connected,
+                            &mut output,
+                        );
+                    }
+                }
             }
         }
         self.now_ms = at_ms;
@@ -266,11 +292,26 @@ impl<W> Runtime<W> {
 
     pub fn is_current(&self, send: &Send) -> bool {
         send.valid.holds(send.target, &self.current())
-            && (send.reason != SendReason::HostWifiQuery
-                || (self.config.host_query_available
-                    && self
-                        .host
-                        .is_some_and(|host| matches!(host.wifi, host::HostWifi::QueryWait { .. }))))
+            && match send.reason {
+                SendReason::HostWifiQuery => {
+                    self.config.host_query_available
+                        && self.host.is_some_and(|host| {
+                            matches!(host.wifi, host::HostWifi::QueryWait { .. })
+                        })
+                }
+                SendReason::StandbyRestart => self.standby_restart_is_current(send),
+                _ => true,
+            }
+    }
+
+    /// Why a queued repeat of the start commands must be dropped, if at all.
+    pub fn check_standby_restart(&self, send: &Send) -> Result<(), DropReason> {
+        send.valid.check(send.target, &self.current())?;
+        if self.is_current(send) {
+            Ok(())
+        } else {
+            Err(DropReason::LossEnded)
+        }
     }
 
     /// Reports one outcome for the logical command after its physical reports finish.
@@ -284,6 +325,13 @@ impl<W> Runtime<W> {
         {
             self.fail_host_query(at_ms, Some(HostQueryUnavailable::SendFailed), &mut output);
             return output;
+        }
+        if send.reason == SendReason::StandbyRestart
+            && matches!(send.kind, SendKind::StartHost | SendKind::StartClient)
+            && outcome == SendOutcome::Sent
+            && send.valid.holds(send.target, &self.current())
+        {
+            self.standby_restart_sent(send, at_ms);
         }
         match outcome {
             SendOutcome::Sent if send.kind == SendKind::ShareWifi && self.is_current(send) => {
@@ -445,6 +493,16 @@ impl<W> Runtime<W> {
                     .as_ref()
                     .map(|wait| (wait.deadline_ms, Timer::HandoverWifi(state.target.slot)))
             }))
+            .chain(self.slots.iter().flatten().filter_map(|state| {
+                self.standby_restart_deadline(state)
+                    .map(|deadline| (deadline, Timer::StandbyRestart(state.target.slot)))
+            }))
+            .chain(self.slots.iter().flatten().filter_map(|state| {
+                state
+                    .loss
+                    .result_deadline()
+                    .map(|deadline| (deadline, Timer::StandbyRestartResult(state.target.slot)))
+            }))
             .min_by_key(|(deadline, _)| *deadline)
     }
 
@@ -501,13 +559,21 @@ impl<W> Runtime<W> {
             Input::WifiConnected { slot, connected } => {
                 self.wifi_connected(slot, connected, at_ms, output);
             }
-            Input::Pose { slot, status } => self.pose(slot, status, output),
+            Input::Pose { slot, status } => {
+                self.observe_loss(slot, at_ms, status, output);
+                self.pose(slot, status, output);
+            }
             Input::TrackerStatus { slot, own, code } => {
                 let Some(state) = self.slots[slot.index()].as_mut() else {
                     return;
                 };
                 let code = TrackerStatusCode::from_raw(code);
+                if own && code == TrackerStatusCode::Lost {
+                    Self::observe_lost_notice(state);
+                }
                 if own && code == TrackerStatusCode::Standby {
+                    let end = StandbyRestartEnd::Standby;
+                    Self::finish_restart_watch(state, at_ms, end, output);
                     if !state.standby {
                         state.standby = true;
                         output.push(Output::Event(Event::Standby {
@@ -596,9 +662,11 @@ impl<W> Runtime<W> {
 
     fn disconnect(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
         self.clear_inherited_host(slot);
-        let Some(state) = self.slots[slot.index()].take() else {
+        let Some(mut state) = self.slots[slot.index()].take() else {
             return;
         };
+        let end = StandbyRestartEnd::Disconnected;
+        Self::finish_restart_watch(&mut state, at_ms, end, output);
         if state.phase == SlotPhase::Departing {
             Self::log(output, at_ms, Some(state.target), LogKind::DepartureEnded);
         }
@@ -635,6 +703,8 @@ impl<W> Runtime<W> {
         if state.phase == SlotPhase::Departing {
             return false;
         }
+        let end = StandbyRestartEnd::Disconnected;
+        Self::finish_restart_watch(state, at_ms, end, output);
         state.phase = SlotPhase::Departing;
         state.depart_until_ms = Some(at_ms.saturating_add(DEPART_HOLD_MS));
         state.wifi_requested = false;

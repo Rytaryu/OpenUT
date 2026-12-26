@@ -48,7 +48,7 @@ impl TrackerEvents {
     }
 
     pub(crate) fn trial_with_config(config: Config) -> Self {
-        let mut adapter = Self::with_config(config);
+        let mut adapter = Self::with_runtime(config);
         adapter.trial = true;
         adapter
     }
@@ -57,6 +57,7 @@ impl TrackerEvents {
         self.trial = false;
         self.power_addresses = false;
         self.runtime.set_host_query_available(false);
+        self.runtime.disable_standby_restart();
         if let Some(wifi) = self.runtime.host_wifi() {
             wifi.forget();
         }

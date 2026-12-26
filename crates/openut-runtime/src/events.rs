@@ -123,6 +123,7 @@ pub enum SendReason {
     WifiRequested,
     WifiHandover,
     RoleRevalidated,
+    StandbyRestart,
     UserPairing,
     UserPower,
     Setup,
@@ -223,7 +224,30 @@ pub enum LogKind {
     DepartureEnded,
     ClientWifiHandover,
     ClientWifiHandoverTimedOut,
+    StandbyRestarted {
+        host: bool,
+        attempt: u8,
+    },
+    StandbyRestartResult {
+        end: StandbyRestartEnd,
+        elapsed_ms: u64,
+        longest_pause_ms: u64,
+        /// The first state after that pause, unless no pose followed it.
+        status_after_pause: Option<PoseStatus>,
+        lost_notice: bool,
+    },
     SendFailed,
+}
+
+/// Why the observation of a tracker after repeated start commands ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StandbyRestartEnd {
+    Recovered,
+    Standby,
+    Disconnected,
+    /// Still connected when standby should have followed without an effect.
+    Connected,
+    Shutdown,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -307,6 +331,10 @@ impl fmt::Display for RuntimeLog {
             LogKind::DepartureEnded => "電源を切る知らせを受けた接続が終わりました",
             LogKind::ClientWifiHandover => "新しいホストの Wi-Fi 情報を渡します",
             LogKind::ClientWifiHandoverTimedOut => "新しいホストの Wi-Fi につながりません",
+            LogKind::StandbyRestarted { .. } => {
+                "トラッキングの喪失が続いているため、開始の命令を送り直します"
+            }
+            LogKind::StandbyRestartResult { .. } => "開始の命令を送り直した結果です",
             LogKind::SendFailed => "命令を送れませんでした",
         };
         write!(f, "{} ms", self.at_ms)?;
@@ -370,7 +398,64 @@ impl fmt::Display for RuntimeLog {
             };
             write!(f, "（p83、対象: {subject}、状態: {}）", code.diagnostic())?;
         }
+        if let LogKind::StandbyRestarted { host, attempt } = self.kind {
+            let role = if host {
+                "ホスト"
+            } else {
+                "クライアント"
+            };
+            write!(f, "（{role}、{attempt} 回目）")?;
+        }
+        if let LogKind::StandbyRestartResult {
+            end,
+            elapsed_ms,
+            longest_pause_ms,
+            status_after_pause,
+            lost_notice,
+        } = self.kind
+        {
+            let presence = |present| if present { "あり" } else { "なし" };
+            write!(
+                f,
+                "（{}、送信から {:.1} 秒、姿勢の最長の途切れ {:.2} 秒、",
+                end.diagnostic(),
+                elapsed_ms as f64 / 1_000.0,
+                longest_pause_ms as f64 / 1_000.0,
+            )?;
+            match status_after_pause {
+                Some(status) => write!(f, "途切れた直後の状態 {}、", raw_status(status))?,
+                None => write!(f, "途切れたあとの姿勢なし、")?,
+            }
+            write!(
+                f,
+                "自身の p83:0:0 {}、p83:0:11 {}）",
+                presence(lost_notice),
+                presence(end == StandbyRestartEnd::Standby),
+            )?;
+        }
         Ok(())
+    }
+}
+
+impl StandbyRestartEnd {
+    const fn diagnostic(self) -> &'static str {
+        match self {
+            Self::Recovered => "トラッキングに復帰",
+            Self::Standby => "スタンバイに移行",
+            Self::Disconnected => "切断",
+            Self::Connected => "スタンバイに入らず接続を継続",
+            Self::Shutdown => "OpenUT の終了",
+        }
+    }
+}
+
+/// The dongle's number of a tracking state.
+const fn raw_status(status: PoseStatus) -> i64 {
+    match status {
+        PoseStatus::Ok => 2,
+        PoseStatus::Lost => 3,
+        PoseStatus::RecentlyLost => 4,
+        PoseStatus::Other(value) => value,
     }
 }
 
