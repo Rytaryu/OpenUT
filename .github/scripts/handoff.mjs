@@ -812,10 +812,12 @@ export async function run({
       // Sends an approved PR back: the label, the wake, then the comment with
       // the marker. A sweep cut short before the marker is written does it
       // again, but gives the label only once (the role may have moved it on).
-      const handBack = async (role, body, since = latestReview(comments, owner)?.created_at) => {
-        const given = givenByHandoff(await gh.list(`/issues/${n}/events`), role, since);
+      const conflictNeedsAssignment = (role) => !labels.includes(role)
+        && !labels.some((label) => label.startsWith('role:') && label !== 'role:review');
+      const handBack = async (role, body, since = latestReview(comments, owner)?.created_at, rearm = false, identity = body) => {
+        const given = givenByHandoff(await gh.list(`/issues/${n}/events`), role, since) && !rearm;
         if (!given) await setRole(gh, n, labels, role);
-        if ((!given || labels.includes(role)) && !(await wake(role, n, body))) return;
+        if ((!given || labels.includes(role)) && !(await wake(role, n, identity))) return;
         // A successful wake must not be repeated merely because its completion
         // comment has a transient error. Retry that write, not the notification.
         await postCompletion(body);
@@ -838,13 +840,13 @@ export async function run({
       const requestId = publication ? `${review?.id ?? review?.created_at ?? 'initial'}-docs-${publication.id ?? publication.created_at}`
         : review?.id ?? review?.created_at ?? 'initial';
       const epoch = String(requestId).replace(/[^a-zA-Z0-9:.-]/g, '_');
-      const reviewMarker = (kind) => `<!-- handoff:${kind} ${sha} ${epoch} -->`;
+      const reviewMarker = (kind, assignment) => `<!-- handoff:${kind} ${sha} ${epoch}${assignment === undefined ? '' : ` ${assignment}`} -->`;
       const botNoted = (kind) => comments.some((c) => c.user?.login === BOT
         && (c.body ?? '').includes(reviewMarker(kind)));
       let progress = null;
       for (const c of comments.filter((item) => item.user?.login === BOT)) {
-        const m = (c.body ?? '').match(/<!-- handoff:review-(pending|verified|ready|failed|returning|blocked) (\S+) (\S+) -->/);
-        if (m?.[3] === epoch) progress = { kind: m[1], sha: m[2], at: c.created_at };
+        const m = (c.body ?? '').match(/<!-- handoff:review-(pending|verified|ready|failed|returning|blocked|conflicting|conflict) (\S+) (\S+)(?: (\d+))? -->/);
+        if (m?.[3] === epoch) progress = { kind: m[1], sha: m[2], at: c.created_at, assignment: m[4] };
       }
       // A reviewer request is explicit. Green WIP does not advance by itself,
       // and REQUEST_CHANGES cancels a request made before that review.
@@ -896,16 +898,47 @@ export async function run({
       }
       // Conflicted heads may never produce a merge-ref CodeQL analysis. Return
       // the known conflict without waiting for evidence that cannot be made.
-      if ((requested || approved) && pr.base.ref === main && pr.mergeable === false) {
+      const conflictInFlight = progress?.kind === 'conflicting' && progress.sha === sha;
+      // Once assigned, finish the interrupted notification independently of
+      // later mergeability/base changes. Never reassign here or wake a role
+      // whose work has moved on; the original head/review epoch still binds it.
+      if (conflictInFlight && labels.includes(repairRole)) {
+        if (labels.some((label) => label.startsWith('role:') && label !== repairRole)) continue;
+        const fresh = await gh.must('GET', `/pulls/${n}`);
+        if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha
+            || !trustedRevision(fresh)
+            || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
+        const conflictMarker = docsPr ? reviewMarker('review-conflict') : marker('conflict', sha);
+        const body = `競合修正の担当への通知を再開しました。\`${repairRole}\` の担当は現在の PR の状態を確認してください。\n\n${SIGN}\n${conflictMarker}\n${reviewMarker('review-conflict', progress.assignment)}`;
+        if (await wake(repairRole, n, reviewMarker('review-conflicting', progress.assignment))) await postCompletion(body);
+        continue;
+      }
+      if ((requested || approved || conflictInFlight) && pr.base.ref === main && pr.mergeable === false) {
         const fresh = await gh.must('GET', `/pulls/${n}`);
         if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha || fresh.mergeable !== false
             || !trustedRevision(fresh)
             || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
         const conflictMarker = docsPr ? reviewMarker('review-conflict') : marker('conflict', sha);
-        const conflictNoted = docsPr ? botNoted('review-conflict') : noted('conflict');
-        if (!conflictNoted) await handBack(repairRole,
-          `${main} と競合していてマージできません。\`${repairRole}\` の担当は、${main} を取り込んでからレビューを依頼してください。\n\n${SIGN}\n${conflictMarker}`,
-          docsPr ? publication?.created_at ?? review?.created_at : review?.created_at);
+        // A renewed review request (or an unassigned conflict) is not
+        // discharged by an earlier author's label or completion marker.
+        // Preserve an assignment the author has passed to another role.
+        const rearm = conflictNeedsAssignment(repairRole);
+        const conflictNoted = (docsPr ? botNoted('review-conflict') : noted('conflict')) && !rearm && !conflictInFlight;
+        if (!conflictNoted) {
+          // Persist the current assignment before moving its label. A failed
+          // notification must remain eligible after the review label is gone.
+          // Its serial also distinguishes a renewed request on the same SHA
+          // from an old completion or a confirmed notification receipt.
+          const assignment = conflictInFlight ? progress.assignment : comments.reduce((last, c) => {
+            const m = c.user?.login === BOT && (c.body ?? '').match(/<!-- handoff:review-(?:conflicting|conflict) \S+ \S+ (\d+) -->/);
+            return m && Number.isSafeInteger(Number(m[1])) ? Math.max(last, Number(m[1])) : last;
+          }, 0) + 1;
+          if (!conflictInFlight) await postCompletion(reviewMarker('review-conflicting', assignment));
+          await handBack(repairRole,
+            `${main} と競合していてマージできません。\`${repairRole}\` の担当は、${main} を取り込んでからレビューを依頼してください。\n\n${SIGN}\n${conflictMarker}\n${reviewMarker('review-conflict', assignment)}`,
+            conflictInFlight ? progress.at : docsPr ? publication?.created_at ?? review?.created_at : review?.created_at,
+            rearm, reviewMarker('review-conflicting', assignment));
+        }
         continue;
       }
       let checks;
@@ -986,10 +1019,12 @@ export async function run({
       if (pr.base.ref !== main) { log(`#${n}: base is ${pr.base.ref} (stacked): wait`); continue; }
       if (pr.mergeable === null) { log(`#${n}: mergeability unknown: next run`); continue; }
       if (pr.mergeable === false) {
-        if (noted('conflict')) continue;
+        const rearm = conflictNeedsAssignment(role);
+        if (noted('conflict') && !rearm) continue;
         await handBack(
           role,
           `承認済みですが、${main} と競合していてマージできません。\`${role}\` の担当は、${main} を取り込んでください（そのあと、もう一度レビューが要ります）。\n\n${SIGN}\n${marker('conflict', sha)}`,
+          review?.created_at, rearm,
         );
         log(`#${n}: conflict -> ${role}`);
         continue;

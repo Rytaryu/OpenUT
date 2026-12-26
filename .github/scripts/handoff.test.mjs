@@ -2266,6 +2266,275 @@ test('a conflict goes back to the author once; a refused merge goes to the PM on
   assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #5']);
 });
 
+test('a new conflicted head after the author republishes is handed back once before another review', async () => {
+  for (const recordRemoval of [false, true]) {
+    const p = approved(501, { mergeable: false, labels: ['bug', 'tracking'], sha: 'a'.repeat(40) });
+    const world = fakeGitHub({ pulls: [p] });
+    await sweep(world);
+    assert.deepEqual(p.labels, ['bug', 'tracking', 'role:impl']);
+    assert.equal(world.state.wakes.length, 1);
+
+    // The original approval and bot label remain in history. The author
+    // incorporated main and requested review; main then moved again.
+    p.sha = 'b'.repeat(40);
+    p.labels = ['bug', 'tracking', 'role:review'];
+    const at = tick();
+    if (recordRemoval) p.events.push({ event: 'unlabeled', label: { name: 'role:impl' },
+      actor: { login: OWNER }, created_at: at });
+    p.events.push({ event: 'labeled', label: { name: 'role:review' }, actor: { login: OWNER }, created_at: at });
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(p.labels, ['bug', 'tracking', 'role:impl']);
+    assert.equal(world.state.wakes.length, 2);
+    assert.equal(p.comments.filter((c) => c.body.includes(`handoff:conflict ${p.sha}`)).length, 1);
+    assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
+  }
+});
+
+test('a stale conflict completion marker cannot conceal a missing current assignment', async () => {
+  for (const currentLabels of [['role:review'], []]) {
+    const p = approved(502, { mergeable: false, labels: currentLabels });
+    p.events = [{ event: 'labeled', label: { name: 'role:impl' },
+      actor: { login: 'github-actions[bot]' }, created_at: tick() }];
+    // Older handoff code wrote this marker while skipping the actual return.
+    p.comments.push(comment(`legacy notice\n<!-- handoff:conflict ${p.sha} -->`,
+      { slug: 'github-actions' }, 'github-actions[bot]'));
+    const world = fakeGitHub({ pulls: [p] });
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(p.labels, ['role:impl']);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #502']);
+    assert.equal(p.comments.filter((c) => /main と競合/.test(c.body)).length, 1);
+  }
+});
+
+for (const sameHead of [false, true]) {
+  test(`a renewed conflict notification recovers on later sweeps after a single failure (${sameHead ? 'same head' : 'new head'})`, async () => {
+    const p = approved(504, { mergeable: false, labels: ['bug', 'tracking'], sha: 'a'.repeat(40) });
+    const world = fakeGitHub({ pulls: [p] });
+    const http = httpGitHub(world);
+    await sweep(http);
+    assert.equal(world.state.wakes.length, 1);
+
+    if (!sameHead) p.sha = 'b'.repeat(40);
+    p.labels = ['bug', 'tracking', 'role:review'];
+    p.events.push({ event: 'labeled', label: { name: 'role:review' },
+      actor: { login: OWNER }, created_at: tick() });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(http), /502/);
+    assert.deepEqual(p.labels, ['bug', 'tracking', 'role:impl']);
+    assert.equal(world.state.wakes.length, 1);
+    assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
+
+    await sweep(http);
+    await sweep(http);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #504', '1: WAKE role:impl #504']);
+    assert.deepEqual(p.labels, ['bug', 'tracking', 'role:impl']);
+    assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
+    assert.equal(p.comments.filter((c) => c.body.includes('<!-- handoff:conflict ')).length, 2);
+  });
+
+  test(`runWithRetries finishes the current conflict assignment after a single notification failure (${sameHead ? 'same head' : 'new head'})`, async () => {
+    const p = approved(505, { mergeable: false, labels: ['bug', 'tracking'], sha: 'a'.repeat(40) });
+    const world = fakeGitHub({ pulls: [p] });
+    const http = httpGitHub(world);
+    await retryingSweep(http);
+
+    if (!sameHead) p.sha = 'b'.repeat(40);
+    p.labels = ['bug', 'tracking', 'role:review'];
+    p.events.push({ event: 'labeled', label: { name: 'role:review' },
+      actor: { login: OWNER }, created_at: tick() });
+    world.state.failWakes = 1;
+    const delays = [];
+    await retryingSweep(http, { sleep: async (ms) => delays.push(ms) });
+    await retryingSweep(http);
+    assert.deepEqual(delays, [10_000]);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #505', '1: WAKE role:impl #505']);
+    assert.deepEqual(p.labels, ['bug', 'tracking', 'role:impl']);
+    assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
+    assert.equal(p.comments.filter((c) => c.body.includes('<!-- handoff:conflict ')).length, 2);
+  });
+}
+
+for (const change of ['resolved', 'stacked']) {
+  test(`an assigned conflict notification recovers after its original conflict is ${change}`, async () => {
+    const p = approved(508, { mergeable: false, labels: ['bug'], sha: 'a'.repeat(40) });
+    const world = fakeGitHub({ pulls: [p] });
+    await sweep(world);
+    p.sha = 'b'.repeat(40);
+    p.labels = ['bug', 'role:review'];
+    p.events.push({ event: 'labeled', label: { name: 'role:review' },
+      actor: { login: OWNER }, created_at: tick() });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(world), /502/);
+    assert.deepEqual(p.labels, ['bug', 'role:impl']);
+    if (change === 'resolved') p.mergeable = true;
+    else p.base = 'feat/lower';
+
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #508', '1: WAKE role:impl #508']);
+    assert.deepEqual(p.labels, ['bug', 'role:impl']);
+    assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
+    assert.equal(p.merged, false);
+    const completed = p.comments.filter((c) => c.body.includes('<!-- handoff:conflict '));
+    assert.equal(completed.length, 2);
+    assert.match(completed.at(-1).body, /競合修正の担当への通知を再開しました/);
+    assert.doesNotMatch(completed.at(-1).body, /main と競合していて/);
+  });
+}
+
+test('an interrupted conflict notification never crosses a head, review epoch, role or fresh snapshot', async () => {
+  for (const change of ['head', 'review', 'role', 'multiple roles', 'fresh head', 'fresh role', 'fresh trust']) {
+    const p = approved(509, { mergeable: false, labels: ['bug'], sha: 'a'.repeat(40) });
+    const world = fakeGitHub({ pulls: [p] });
+    await sweep(world);
+    p.sha = 'b'.repeat(40);
+    p.labels = ['bug', 'role:review'];
+    p.events.push({ event: 'labeled', label: { name: 'role:review' },
+      actor: { login: OWNER }, created_at: tick() });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(world), /502/);
+    p.mergeable = true;
+    if (change === 'head') p.sha = 'c'.repeat(40);
+    if (change === 'review') p.comments.push(comment(`REVIEW: REQUEST_CHANGES\n対象: ${p.sha}`, viaChatgpt));
+    if (change === 'role') p.labels = ['bug', 'role:pm'];
+    if (change === 'multiple roles') p.labels.push('role:pm');
+    let freshReads = 0;
+    let changedDuringRead = false;
+    const must = world.gh.must;
+    world.gh.must = async (method, path, body) => {
+      if (method === 'GET' && path === '/pulls/509' && ++freshReads === 2 && change.startsWith('fresh ')) {
+        changedDuringRead = true;
+        if (change === 'fresh head') p.sha = 'c'.repeat(40);
+        if (change === 'fresh role') p.labels = ['bug', 'role:pm'];
+        if (change === 'fresh trust') p.user = { login: 'stranger' };
+      }
+      return must(method, path, body);
+    };
+    const writes = world.state.calls.filter((c) => c.method !== 'GET').length;
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #509'], change);
+    assert.equal(world.state.calls.filter((c) => c.method !== 'GET').length, writes, change);
+    assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2, change);
+    assert.equal(p.merged, false, change);
+    if (change.startsWith('fresh ')) assert.equal(changedDuringRead, true, change);
+  }
+});
+
+test('a same-head conflict completion cannot use an earlier assignment after its POST is refused', async () => {
+  const p = approved(506, { mergeable: false, labels: ['bug'], sha: 'a'.repeat(40) });
+  const world = fakeGitHub({ pulls: [p] });
+  let renewed = false;
+  let completionAttempts = 0;
+  const http = httpGitHub(world, async (url, request, next) => {
+    if (renewed && request.method === 'POST' && url.endsWith('/issues/506/comments')
+        && request.body?.includes('handoff:conflict') && completionAttempts++ < 3) {
+      return new Response('{"message":"temporarily unavailable"}', { status: 503 });
+    }
+    return next();
+  });
+  await retryingSweep(http);
+  p.labels = ['bug', 'role:review'];
+  p.events.push({ event: 'labeled', label: { name: 'role:review' },
+    actor: { login: OWNER }, created_at: tick() });
+  renewed = true;
+  const delays = [];
+  await retryingSweep(http, { sleep: async (ms) => delays.push(ms) });
+  await retryingSweep(http);
+  assert.deepEqual(delays, [1000, 2000, 10_000]);
+  assert.equal(completionAttempts, 4);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #506', '1: WAKE role:impl #506']);
+  assert.deepEqual(p.labels, ['bug', 'role:impl']);
+  assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
+  const completions = p.comments.filter((c) => c.body.includes('<!-- handoff:conflict '));
+  assert.equal(completions.length, 2);
+  assert.equal(new Set(completions.map((c) => c.body)).size, 2);
+});
+
+test('an interrupted renewed conflict never takes an assignment back from another role', async () => {
+  for (const sameHead of [false, true]) {
+    const p = approved(507, { mergeable: false, labels: ['bug'], sha: 'a'.repeat(40), files: ['docs/design/a.md'] });
+    const world = fakeGitHub({ pulls: [p] });
+    await sweep(world);
+    if (!sameHead) p.sha = 'b'.repeat(40);
+    p.labels = ['bug', 'role:review'];
+    p.events.push({ event: 'labeled', label: { name: 'role:review' },
+      actor: { login: OWNER }, created_at: tick() });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(world), /502/);
+    assert.deepEqual(p.labels, ['bug', 'role:design']);
+    p.events.push({ event: 'unlabeled', label: { name: 'role:design' },
+      actor: { login: OWNER }, created_at: tick() });
+    p.events.push({ event: 'labeled', label: { name: 'role:pm' },
+      actor: { login: OWNER }, created_at: tick() });
+    p.labels = ['bug', 'role:pm'];
+    await retryingSweep(world);
+    await retryingSweep(world);
+    assert.deepEqual(p.labels, ['bug', 'role:pm']);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:design #507']);
+    assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:design').length, 2);
+    assert.equal(p.comments.filter((c) => /main と競合/.test(c.body)).length, 2);
+  }
+});
+
+test('an approved formal docs conflict preserves legacy completion markers and finishes a renewed PM assignment once', async () => {
+  const p = docsPull(950, { mergeable: false });
+  p.comments.push(docsApproval(p.sha));
+  const world = docsWorld({ pulls: [p] });
+  // PM handoffs deliberately have no wake transport to fail.
+  world.state.failWakes = 1;
+  await docsSweep(world);
+  const first = p.comments.find((c) => c.body.includes('<!-- handoff:review-conflict '));
+  assert.ok(first);
+  assert.match(first.body, /<!-- handoff:review-conflict \S+ \S+ -->/);
+  // Keep only the pre-serial completion representation for subsequent scans.
+  first.body = first.body.replace(/\n<!-- handoff:review-conflict \S+ \S+ \d+ -->$/, '');
+  await docsSweep(world);
+  await docsSweep(world);
+  assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:pm').length, 1);
+
+  republishDocs(p);
+  let completionAttempts = 0;
+  const must = world.gh.must;
+  world.gh.must = async (method, path, body) => {
+    if (method === 'POST' && path === '/issues/950/comments'
+        && body.body.includes('<!-- handoff:review-conflict ') && completionAttempts++ < 3) {
+      throw new Error('POST /issues/950/comments -> 502');
+    }
+    return must(method, path, body);
+  };
+  const delays = [];
+  await retryingSweep(world, { repo: DOCS_REPO, sleep: async (ms) => delays.push(ms) });
+  await docsSweep(world);
+  await docsSweep(world);
+  assert.deepEqual(delays, [1000, 2000, 10_000]);
+  assert.equal(completionAttempts, 4);
+  assert.deepEqual(p.labels, ['documentation', 'calibration', 'role:pm']);
+  assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:pm').length, 2);
+  assert.equal(p.comments.filter((c) => c.body.includes('<!-- handoff:review-conflict ')).length, 2);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(world.state.failWakes, 1);
+  assert.equal(p.merged, false);
+});
+
+test('a cut-short conflict notice preserves a real subsequent handoff to another role', async () => {
+  const p = approved(503, { mergeable: false, files: ['docs/design/a.md'], labels: [] });
+  const world = fakeGitHub({ pulls: [p] });
+  world.state.failWakes = 1;
+  await assert.rejects(sweep(world), /502/);
+  assert.deepEqual(p.labels, ['role:design']);
+  p.events.push({ event: 'unlabeled', label: { name: 'role:design' }, actor: { login: OWNER }, created_at: tick() });
+  p.events.push({ event: 'labeled', label: { name: 'role:pm' }, actor: { login: OWNER }, created_at: tick() });
+  p.labels = ['role:pm'];
+  await sweep(world);
+  await sweep(world);
+  assert.deepEqual(p.labels, ['role:pm']);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(p.comments.filter((c) => /main と競合/.test(c.body)).length, 1);
+});
+
 test('a merge refused because a branch just moved is retried', async () => {
   const p = approved(9);
   const world = fakeGitHub({ pulls: [p] });
