@@ -140,10 +140,10 @@ const SCREENS: &[(&str, &[&str])] = &[
     (
         "src/ui/desktop/release.rs",
         &[
+            "更新　来歴の証明を確認しました",
             "更新　停止　インストールしたOpenUTではない",
             "設定の保存",
             "設定の保存",
-            "更新　失敗　{}",
         ],
     ),
     ("src/ui/desktop/render.rs", &[]),
