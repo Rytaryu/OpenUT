@@ -394,28 +394,19 @@ fn select_recordings(
 }
 
 fn segment_end(segment: &Segment) -> Option<i64> {
-    let modified = |path: &Path| -> Option<i64> {
-        let at = fs::metadata(path)
+    let (mut file, replaced) = session::open_or_replacement(&segment.path).ok()?;
+    if segment.compressed || replaced {
+        // Cleanup copies the raw file's time to the gzip that replaces it.
+        let at = file
+            .metadata()
             .ok()?
             .modified()
             .ok()?
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_millis();
-        i64::try_from(at).ok()
-    };
-    if segment.compressed {
-        return modified(&segment.path);
+        return i64::try_from(at).ok();
     }
-    let mut file = match File::open(&segment.path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let mut compressed = segment.path.as_os_str().to_owned();
-            compressed.push(".gz");
-            return modified(Path::new(&compressed));
-        }
-        Err(_) => return None,
-    };
     let length = file.metadata().ok()?.len();
     let tail_length = length.min(16_384);
     file.seek(SeekFrom::Start(length.saturating_sub(tail_length)))
