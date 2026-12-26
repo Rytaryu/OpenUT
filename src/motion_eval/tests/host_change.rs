@@ -1,4 +1,5 @@
-//! SB-1: a recorded change of host makes a replay keep what the runtime kept.
+//! SB-1 and SB-3: a recorded change of host, or a recorded repeat of the start
+//! commands, makes a replay keep what the runtime kept.
 
 use std::num::NonZeroU32;
 
@@ -53,9 +54,16 @@ fn event(at_us: u64, label: char, status: i8, value: Pose) -> DongleEvent {
     }
 }
 
-/// Three trackers in the runtime, recorded by its own producer. The second
-/// becomes the host, restarts through state 3, and is lost 2 seconds later.
-fn recorded() -> Vec<Row> {
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    NewHost,
+    /// After a loss of 30 seconds, which stands for a much longer one.
+    Repeated,
+}
+
+/// Three trackers in the runtime, recorded by its own producer. The second gets
+/// a start command, restarts through state 3, and is lost 2 seconds later.
+fn recorded(start: Start) -> Vec<Row> {
     let settings = EstimateSettings {
         mode: EstimateMode::Estimate,
         ..EstimateSettings::default()
@@ -78,10 +86,18 @@ fn recorded() -> Vec<Row> {
             wall_ms: (at_us / 1_000) as i64,
         };
         if at_us == CHANGE {
-            let dev = pipeline.host_changed(TrackerLabel(HOST), at_us);
-            main.mark_host(dev.unwrap());
+            let label = TrackerLabel(HOST);
+            match start {
+                Start::NewHost => {
+                    main.mark_host(pipeline.host_changed(label, at_us).unwrap());
+                }
+                Start::Repeated => {
+                    main.mark_restart(pipeline.start_repeated(label, at_us).unwrap());
+                }
+            }
         }
         let status = match at_us.saturating_sub(CHANGE) {
+            0 if start == Start::Repeated && at_us >= CHANGE - 30 * S => Some(4),
             0 => Some(2),
             1..6_000_000 => None,
             6_000_000..7_000_000 => Some(3),
@@ -171,7 +187,7 @@ fn estimates(rows: &[Row]) -> Vec<mr::Est> {
 #[test]
 fn a_replay_with_the_host_row_repeats_every_runtime_event() {
     const RUNTIME: &str = "same=ridge,gate=turn";
-    let rows = recorded();
+    let rows = recorded(Start::NewHost);
     let hosts: Vec<_> = rows
         .iter()
         .filter(|row| matches!(row, Row::Host(_)))
@@ -205,6 +221,58 @@ fn a_replay_with_the_host_row_repeats_every_runtime_event() {
         replayed(&rows, "off=ridge,gate=turn,role_restart_s=0"),
         before
     );
+}
+
+#[test]
+fn a_replay_with_the_restart_row_repeats_every_runtime_event() {
+    const RUNTIME: &str = "same=ridge,gate=turn";
+    let rows = recorded(Start::Repeated);
+    let started = |row: &&Row| matches!(row, Row::Host(_) | Row::Restart(_));
+    let restart = Row::Restart(mr::Restart { t: CHANGE, dev: 1 });
+    assert_eq!(rows.iter().filter(started).collect::<Vec<_>>(), [&restart]);
+    let runtime = estimates(&rows);
+    let after = |events: &[mr::Est]| -> Vec<_> {
+        events
+            .iter()
+            .filter(|e| e.dev == 1 && e.t >= CHANGE)
+            .map(|e| (e.event.clone(), e.reason.clone()))
+            .collect()
+    };
+    let state3 = |event: &str| (event.to_owned(), Some("state3".to_owned()));
+    assert_eq!(after(&runtime)[0], state3("hold"), "{runtime:?}");
+    assert!(!after(&runtime).contains(&state3("reset")));
+    assert!(
+        runtime
+            .iter()
+            .any(|e| e.dev == 1 && e.t > CHANGE && e.event == "resume" && e.reference.is_some()),
+        "the kept models are used: {runtime:?}"
+    );
+    assert_eq!(replayed(&rows, RUNTIME), runtime);
+
+    let old: Vec<_> = rows.iter().filter(|row| !started(row)).cloned().collect();
+    let before = replayed(&old, RUNTIME);
+    assert_eq!(after(&before)[0], state3("reset"));
+    assert_eq!(
+        replayed(&rows, "off=ridge,gate=turn,role_restart_s=0"),
+        before
+    );
+}
+
+#[test]
+fn the_restart_row_has_the_shape_of_the_host_row() {
+    let row = Row::Restart(mr::Restart { t: 12, dev: 1 });
+    let line = serde_json::to_string(&row).unwrap();
+    assert_eq!(line, r#"{"type":"restart","t":12,"dev":1}"#);
+    let parsed = mr::parse_line(line.as_bytes()).unwrap();
+    assert_eq!((parsed.row, parsed.unknown_fields), (Some(row), 0));
+    let extended = mr::parse_line(br#"{"type":"restart","t":12,"dev":1,"later":true}"#).unwrap();
+    assert_eq!(extended.unknown_fields, 1);
+    for line in [
+        br#"{"type":"restart","t":12}"#.as_slice(),
+        br#"{"type":"restart","t":12,"dev":-1}"#.as_slice(),
+    ] {
+        assert_eq!(mr::parse_line(line), Err(mr::ParseError::Malformed));
+    }
 }
 
 #[test]

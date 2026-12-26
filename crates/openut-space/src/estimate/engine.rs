@@ -769,10 +769,11 @@ impl Estimator {
         events.extend(self.disconnect_reference(ReferenceId::Tracker(dev), at_us));
         events
     }
-    /// OpenUT has made this connected tracker the host, which restarts its
-    /// tracking. The state 3 which begins within `role_restart_s` keeps the
-    /// learning: the tracker stays connected and nobody touched it. Callers
-    /// report only trackers which have been tracked on this connection.
+    /// OpenUT has made this connected tracker the host, or repeated the start
+    /// commands of its role, which restarts its tracking. The state 3 which
+    /// begins within `role_restart_s` keeps the learning: the tracker stays
+    /// connected and nobody touched it. Callers report only trackers which have
+    /// been tracked on this connection.
     pub fn host_changed(&mut self, dev: u32, at_us: u64) {
         if let Some(tracker) = self.trackers.get_mut(&dev) {
             tracker.host_changed_at = Some(at_us);

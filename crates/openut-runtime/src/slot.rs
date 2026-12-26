@@ -3,6 +3,7 @@
 use openut_core::event::Event;
 use openut_core::tracker::Serial;
 
+use crate::standby::LossCount;
 use crate::{ConnId, HostGen, Target};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +58,7 @@ pub(crate) struct SlotState {
     pub(crate) client_attempt: Option<ClientAttempt>,
     pub(crate) wifi_failed_reported: bool,
     pub(crate) role_generation: Option<HostGen>,
+    pub(crate) loss: LossCount,
     pub(crate) serial: Option<Serial>,
     pub(crate) firmware: Option<String>,
 }
@@ -99,6 +101,7 @@ impl SlotState {
             client_attempt: None,
             wifi_failed_reported: false,
             role_generation: None,
+            loss: LossCount::default(),
             serial: None,
             firmware: None,
         }

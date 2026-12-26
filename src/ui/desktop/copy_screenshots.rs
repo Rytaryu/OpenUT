@@ -135,7 +135,18 @@ fn capture_settings(
     let mut notify = openut::config::NotifyConfig::default();
     let mut autostart = false;
     capture_ui(|ui| {
-        render::settings(ui, state, &mut notify, &mut autostart, &version, &[], None);
+        render::settings(
+            ui,
+            render::settings::SettingsView {
+                language: Language::Ja,
+                version: &version,
+                rows: &[],
+                frequency: None,
+            },
+            state,
+            &mut notify,
+            &mut autostart,
+        );
     })
 }
 
@@ -324,7 +335,10 @@ fn hub_question_capture_has_no_initial_focus_and_escape_selects_later() {
     state.queue(true);
     assert!(state.show_when_available(true, false));
     let (ctx, capture, output) = capture_ui(|ui| {
-        assert_eq!(render::release::hub_question(ui, &mut state), None);
+        assert_eq!(
+            render::release::hub_question(ui, Language::Ja, &state),
+            None
+        );
         assert_eq!(ui.memory(|memory| memory.focused()), None);
     });
     assert_eq!(ctx.memory(|memory| memory.focused()), None);
@@ -351,7 +365,7 @@ fn hub_question_capture_has_no_initial_focus_and_escape_selects_later() {
             }],
             ..Default::default()
         },
-        |ui| choice = render::release::hub_question(ui, &mut state),
+        |ui| choice = render::release::hub_question(ui, Language::Ja, &state),
     );
     escape_output.textures_delta.clear();
     assert_eq!(choice, Some(HubChoice::Later));

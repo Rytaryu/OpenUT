@@ -58,6 +58,14 @@ impl TrackerEvents {
     }
 
     pub(crate) fn with_config(config: Config) -> Self {
+        // An adapter which only reads never repeats start commands either.
+        Self::with_runtime(Config {
+            standby_restart_ms: 0,
+            ..config
+        })
+    }
+
+    fn with_runtime(config: Config) -> Self {
         Self {
             decoder: Decoder::default(),
             slots: std::array::from_fn(|_| None),
@@ -207,6 +215,26 @@ impl TrackerEvents {
 
     pub(in crate::run) fn take_rf_status(&mut self) -> Option<ReceivedSlots> {
         self.rf_status.take()
+    }
+
+    pub(in crate::run) fn check_standby_restart(
+        &self,
+        send: &Send,
+    ) -> Result<(), openut_runtime::DropReason> {
+        self.runtime.check_standby_restart(send)
+    }
+
+    pub(in crate::run) fn set_losses_excluded(&mut self, excluded: bool) {
+        self.runtime.set_losses_excluded(excluded);
+    }
+
+    #[cfg(any(windows, test))]
+    pub(in crate::run) fn finish_standby_restarts(
+        &mut self,
+        at_ms: u64,
+        end: openut_runtime::StandbyRestartEnd,
+    ) -> Vec<Output> {
+        self.runtime.finish_standby_restarts(at_ms, end)
     }
 
     pub(crate) fn current(&self) -> Current {

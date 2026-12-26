@@ -57,6 +57,18 @@ test('only main uploads a development package and releases keep fresh provenance
   assert.match(release, /gh attestation verify "\$RELEASE_INSTALLER" --repo Rytaryu\/OpenUT/);
 });
 
+test('every PR runs the packaged provenance verifier that a release depends on', () => {
+  const steps = block(block(build, 'windows', 2), 'steps', 4);
+  const [, step] = steps.match(/      - name: Check the provenance verification of the built application\n([\s\S]*?)(?=\n      - )/) ?? [];
+  assert.ok(step);
+  assert.match(step, /dist\/openut\.exe installer verify "\$RUNNER_TEMP\/openut-development-installer\/\$INSTALLER" \\\n\s+src\/update\/provenance\/testdata\/v0\.1\.6\.sigstore\.json 0\.1\.6/);
+  // Exit code 30 alone would also accept a verifier that cannot check anything.
+  assert.match(step, /\[\[ "\$code" == 30 && "\$output" == '来歴の証明を確認できませんでした　ファイルが違う' \]\]$/);
+  for (const option of ['--bundle', '--custom-trusted-root', '--signer-workflow', '--source-ref']) {
+    assert.ok(steps.match(/for option in ([^;]+);/)?.[1].split(' ').includes(option), option);
+  }
+});
+
 test('main completion notifications wait for all checks without granting PR jobs write access', () => {
   for (const [name, text, dependencies] of [
     ['CI', ci, ['verify', 'scripts', 'release-checksum']],

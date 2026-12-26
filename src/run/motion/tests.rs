@@ -78,7 +78,7 @@ fn main_never_records_pose_before_the_pending_transform() {
         pending_space: Some(space()),
         pending_gap: 0,
         pending_settings: Default::default(),
-        pending_hosts: Vec::new(),
+        pending_starts: Vec::new(),
     };
     main.flush(at(200), Some(pose(200)));
     assert!(matches!(receiver.try_recv().unwrap(),Row::Space(s) if s.t==100));
@@ -356,7 +356,7 @@ fn each_main_send_rejection_keeps_new_transform_before_recorded_poses() {
             pending_space: Some(space()),
             pending_gap: 0,
             pending_settings: Default::default(),
-            pending_hosts: Vec::new(),
+            pending_starts: Vec::new(),
         };
         main.flush(at(1), Some(pose(1)));
         // Create a queue gap, then reject space, gap-before-space, or pose.
@@ -586,7 +586,7 @@ fn pipeline_queue_rejections_replay_with_bit_exact_transforms_and_unchanged_brid
             pending_space: Some(recorded.motion_space(0, SpaceCause::Start)),
             pending_gap: 0,
             pending_settings: Default::default(),
-            pending_hosts: Vec::new(),
+            pending_starts: Vec::new(),
         };
         let mut baseline_packets = Vec::new();
         let mut recorded_packets = Vec::new();
@@ -768,7 +768,7 @@ fn a_rejected_internal_heartbeat_never_creates_a_queue_gap() {
         pending_space: None,
         pending_gap: 0,
         pending_settings: Default::default(),
-        pending_hosts: Vec::new(),
+        pending_starts: Vec::new(),
     };
     main.flush(at(1), None);
     main.flush(at(2), None);
@@ -803,7 +803,7 @@ fn setting_main(capacity: usize) -> (MainProducer, std::sync::mpsc::Receiver<Row
             pending_space: None,
             pending_gap: 0,
             pending_settings: Default::default(),
-            pending_hosts: Vec::new(),
+            pending_starts: Vec::new(),
         },
         receiver,
     )
@@ -855,6 +855,41 @@ fn a_new_host_is_recorded_at_the_next_flush_even_without_a_pose() {
     assert_eq!(rows.len(), 4);
     main.flush(at(300), None);
     assert!(receiver.try_recv().is_err(), "a host row is emitted once");
+}
+
+#[test]
+fn a_repeated_start_takes_the_place_of_a_host_row_and_is_counted_like_one() {
+    let (mut main, receiver) = setting_main(16);
+    main.mark_space(space());
+    main.mark_restart(1);
+    main.mark_host(2);
+    main.mark_estimate_mode(crate::config::EstimateMode::Hold);
+    main.flush(at(200), Some(pose(200)));
+    let rows: Vec<_> = receiver.try_iter().collect();
+    assert!(matches!(&rows[0], Row::Space(_)));
+    assert_eq!(rows[1], Row::Restart(Restart { t: 100, dev: 1 }));
+    assert_eq!(rows[2], Row::Host(Host { t: 100, dev: 2 }));
+    assert!(matches!(&rows[3], Row::Setting(_)));
+    assert!(matches!(&rows[4], Row::Pose(_)));
+    assert_eq!(rows.len(), 5);
+    // An input without a pose is enough, and the row is emitted once.
+    main.mark_restart(0);
+    main.flush(at(300), None);
+    main.flush(at(400), None);
+    let rows: Vec<_> = receiver.try_iter().collect();
+    assert_eq!(rows, [Row::Restart(Restart { t: 200, dev: 0 })]);
+
+    // A rejected row and a row without an input are counted, never late.
+    let (mut main, receiver) = setting_main(1);
+    main.output.send(Row::Vr(Vr { t: 0, dev: vec![] }), at(100));
+    main.mark_restart(1);
+    main.flush(at(200), None);
+    main.mark_restart(1);
+    main.discard_settings();
+    assert_eq!(main.output.dropped.load(Ordering::Relaxed), 2);
+    assert!(matches!(receiver.try_recv().unwrap(), Row::Vr(_)));
+    main.flush(at(300), None);
+    assert!(matches!(receiver.try_recv().unwrap(), Row::Gap(gap) if gap.items == 2));
 }
 
 #[test]
@@ -961,7 +996,7 @@ fn estimate_records_follow_their_pose_and_both_kinds_of_rejection_count_in_main_
             pending_space: None,
             pending_gap: 0,
             pending_settings: Default::default(),
-            pending_hosts: Vec::new(),
+            pending_starts: Vec::new(),
         };
         if capacity == 1 {
             main.output.send(Row::Vr(Vr { t: 0, dev: vec![] }), at(0));
@@ -1048,7 +1083,7 @@ fn shutdown_without_another_capture_counts_retained_estimates_without_emitting_e
             pending_space: None,
             pending_gap: 0,
             pending_settings: Default::default(),
-            pending_hosts: Vec::new(),
+            pending_starts: Vec::new(),
         };
         main.flush(at(1_000), Some(pose(1_000)));
         if !full {

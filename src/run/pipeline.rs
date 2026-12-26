@@ -1,7 +1,7 @@
 //! Transform read-only tracker reports into the local SteamVR bridge stream.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt, io,
     num::NonZeroU32,
     time::Duration,
@@ -336,6 +336,8 @@ pub struct Pipeline {
     pending_part_events: Vec<openut_space::estimate::PartEvent>,
     pending_prior_logs: Vec<String>,
     role_restart_logs: Vec<String>,
+    /// Devices whose last start command repeated their role.
+    repeated_starts: BTreeSet<u8>,
     /// Model changes counted by estimators which have since been replaced.
     replaced_model_swaps: u64,
     estimate_prior: Option<super::estimate_prior::EstimatePrior>,
@@ -406,6 +408,7 @@ impl Pipeline {
             pending_part_events: Vec::new(),
             pending_prior_logs: Vec::new(),
             role_restart_logs: Vec::new(),
+            repeated_starts: BTreeSet::new(),
             replaced_model_swaps: 0,
             estimate_prior: None,
             startup_prior: openut_space::estimate::PriorSnapshot::default(),
@@ -630,6 +633,19 @@ impl Pipeline {
     /// the input captured at `at_us`. Returns the bridge device to record, or
     /// `None` when this connection has never been tracked.
     pub fn host_changed(&mut self, tracker: TrackerLabel, at_us: u64) -> Option<u8> {
+        let device = self.role_started(tracker, at_us)?;
+        self.repeated_starts.remove(&device);
+        Some(device)
+    }
+
+    /// The same for the start commands which OpenUT repeated in a long loss.
+    pub fn start_repeated(&mut self, tracker: TrackerLabel, at_us: u64) -> Option<u8> {
+        let device = self.role_started(tracker, at_us)?;
+        self.repeated_starts.insert(device);
+        Some(device)
+    }
+
+    fn role_started(&mut self, tracker: TrackerLabel, at_us: u64) -> Option<u8> {
         let device = self.connections.get(&tracker.0)?.device?;
         if !self.devices.get(usize::from(device))?.hold.has_tracked() {
             return None;
@@ -1063,8 +1079,9 @@ impl Pipeline {
                         .devices
                         .get(usize::from(pose.device))
                         .map(|device| device.name_number);
+                    let repeated = self.repeated_starts.contains(&pose.device);
                     self.role_restart_logs
-                        .push(super::estimate::role_restart_log(restart, number));
+                        .push(super::estimate::role_restart_log(restart, number, repeated));
                 }
             } else {
                 let device = &mut self.devices[usize::from(pose.device)];
@@ -1267,6 +1284,10 @@ impl Pipeline {
                 }
             }
         }
+    }
+
+    pub fn long_loss_excluded(&self) -> bool {
+        self.long_loss_excluded
     }
 
     /// Excludes setup from every loss timer, including trackers that connect later.

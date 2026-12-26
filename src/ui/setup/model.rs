@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+use openut::language::Language;
+use openut::text;
 use openut_runtime::setup::scan::{Aim, AreaQuality};
 use openut_runtime::setup::{Failure, Saving, SetupHint, SetupView, Stage, StartSent};
 use openut_space::Quat;
@@ -28,8 +30,6 @@ pub(in crate::ui) const STEPS: [&str; 6] = [
 
 const WAIT: &str = "このまま|待ってください";
 const RETRY: &str = "もう一度|セットアップしてください";
-const HUB_RETRY: &str = "VIVE Hubを|終了してから、|やり直してください";
-const DONGLE_RETRY: &str = "ドングルを|PCに|接続してから、|やり直してください";
 const TRACKER_RETRY: &str = "トラッカーの電源を入れてから、やり直してください";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -361,6 +361,8 @@ fn cancelled(start_sent: StartSent) -> Screen {
 }
 
 fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
+    // The other texts of this screen are still Japanese in every language.
+    let language = Language::Ja;
     let (heading, detail) = match reason {
         Failure::HostDisconnected => (
             host_name.map_or_else(
@@ -380,10 +382,10 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
         ),
         Failure::CaptureOverflow => (
             "ドングルとの|通信に|問題が起きたので、|セットアップを|止めました".into(),
-            blocked(Failure::CaptureOverflow).detail,
+            blocked(language, Failure::CaptureOverflow).detail,
         ),
         Failure::Conflict(_) | Failure::AttachedTrackers => {
-            let notice = blocked(reason);
+            let notice = blocked(language, reason);
             (notice.heading.into(), notice.detail)
         }
         Failure::DongleRemoved | Failure::DongleStopped => (
@@ -436,42 +438,38 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
     Screen::new(heading, picture).status(Mark::Fault, detail, buttons)
 }
 
+/// Why the setup does not start, worded for the frame that draws the dialog.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::ui) struct Blocked {
     pub(in crate::ui) heading: &'static str,
     pub(in crate::ui) detail: &'static str,
 }
 
-pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
+pub(in crate::ui) fn blocked(language: Language, reason: Failure) -> Blocked {
     let (heading, detail) = match reason {
-        Failure::Conflict(reason) => super::super::operation_reason::conflict(reason),
-        Failure::DongleStopped => super::super::operation_reason::DONGLE_STOPPED,
+        Failure::Conflict(running) => text::operation_running(language, running),
+        Failure::DongleStopped => text::dongle_stopped(language),
         Failure::AttachedTrackers => (
             "OpenUTの起動前につながったトラッカーがあります",
             "トラッカーの電源を入れ直してから、やり直してください",
         ),
-        Failure::HubRunning => ("VIVE Hubが起動しています", HUB_RETRY),
-        Failure::HubAppeared => (
-            "VIVE Hubが起動したので、操作を止めています",
-            "VIVE Hubを終了してから、OpenUTを再起動してください",
-        ),
-        Failure::CaptureOverflow => (
-            "ドングルとの通信に問題が起きたので、操作を止めています",
-            "OpenUTを再起動してください",
-        ),
-        Failure::DongleRemoved => ("ドングルが接続されていません", DONGLE_RETRY),
+        Failure::HubRunning => text::hub_running(language),
+        Failure::HubAppeared => text::hub_started(language),
+        Failure::CaptureOverflow => text::dongle_fault(language),
+        Failure::DongleRemoved => text::dongle_missing(language),
         Failure::NoTrackers => ("トラッカーが接続されていません", TRACKER_RETRY),
         _ => ("セットアップを開始できませんでした", RETRY),
     };
     Blocked { heading, detail }
 }
 
-pub(in crate::ui) fn restart_required(reason: Failure) -> Blocked {
-    blocked(match reason {
+/// The reason to show when OpenUT has to restart before a setup can start.
+pub(in crate::ui) const fn restart_required(reason: Failure) -> Failure {
+    match reason {
         Failure::HubRunning => Failure::HubAppeared,
         Failure::DongleRemoved => Failure::DongleStopped,
         _ => reason,
-    })
+    }
 }
 
 pub(in crate::ui) fn present_with_restart(
@@ -503,7 +501,7 @@ pub(in crate::ui) fn present_with_restart(
     }
     let mut screen = present(view, failed_tracker)?;
     if let Some(reason) = restart.filter(|_| view.failure.is_some()) {
-        screen.detail = Some(restart_required(reason).detail);
+        screen.detail = Some(blocked(Language::Ja, restart_required(reason)).detail);
     }
     Some(screen)
 }

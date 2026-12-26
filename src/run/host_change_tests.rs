@@ -1,5 +1,6 @@
 //! Raw reports through the coordinator, the send queue, the estimator and the
 //! motion record, joined as in the main loop: who is told about a new host.
+//! `standby_restart_tests` runs the same session through a long loss.
 
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -20,42 +21,52 @@ use crate::config::{EstimateMode, EstimateSettings};
 use crate::dongle_send::{FeatureSink, SendGate, SendWorker};
 use crate::motion_record::{DeviceClass, Host, Row, Vr, VrDevice};
 
-const TRACKED: u8 = 2;
-const ROTATION_ONLY: u8 = 3;
-const LOST: u8 = 4;
+pub(super) const TRACKED: u8 = 2;
+pub(super) const ROTATION_ONLY: u8 = 3;
+pub(super) const LOST: u8 = 4;
 /// Three trackers connect in this order; the first becomes the host.
-const SLOTS: [u8; 3] = [0, 1, 2];
-const S: u64 = 1_000_000;
-const LEARNED: u64 = 110 * S;
+pub(super) const SLOTS: [u8; 3] = [0, 1, 2];
+pub(super) const S: u64 = 1_000_000;
+pub(super) const LEARNED: u64 = 110 * S;
 
-struct Sink;
+/// Keeps the slot and the text of every command which reached the dongle.
+pub(super) struct Sink(pub(super) mpsc::Sender<(u8, String)>);
 
 impl FeatureSink for Sink {
-    fn send(&mut self, _: &Report) -> bool {
-        true
+    fn send(&mut self, report: &Report) -> bool {
+        let bytes = report.as_bytes_for_transport();
+        let end = 12 + usize::from(bytes[11]);
+        let text = String::from_utf8_lossy(&bytes[12..end]).into_owned();
+        self.0.send((bytes[4] & 0xf, text)).is_ok()
     }
 }
 
-struct Session {
-    tracking: TrackerEvents,
-    transport: K4Transport,
-    pipeline: Pipeline,
+pub(super) struct Session {
+    pub(super) tracking: TrackerEvents,
+    pub(super) transport: K4Transport,
+    pub(super) pipeline: Pipeline,
     main: MainProducer,
     recorded: mpsc::Receiver<Row>,
-    rows: Vec<Row>,
-    logs: Vec<String>,
+    pub(super) rows: Vec<Row>,
+    /// Log lines of the estimator and of the coordinator.
+    pub(super) logs: Vec<String>,
+    pub(super) commands: mpsc::Receiver<(u8, String)>,
 }
 
 impl Session {
     /// `physical` is false while VIVE Hub controls the dongle.
     fn new(physical: bool) -> Self {
-        let mut tracking = TrackerEvents::trial();
+        Self::with(TrackerEvents::trial(), physical)
+    }
+
+    pub(super) fn with(mut tracking: TrackerEvents, physical: bool) -> Self {
+        let (sink, commands) = mpsc::channel();
         let gate = Arc::new(SendGate::with_features(
             tracking.current(),
             FeatureSet::all(),
         ));
         let transport = if physical {
-            let worker = SendWorker::spawn(Arc::clone(&gate), || Some(Sink)).unwrap();
+            let worker = SendWorker::spawn(Arc::clone(&gate), move || Some(Sink(sink))).unwrap();
             K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR")
         } else {
             K4Transport::shadow(0, tracking.current(), FeatureSet::all())
@@ -83,6 +94,7 @@ impl Session {
             recorded,
             rows: Vec::new(),
             logs: Vec::new(),
+            commands,
         };
         session.input(0, initial, None);
         session
@@ -90,7 +102,8 @@ impl Session {
 
     fn input(&mut self, at_us: u64, events: Vec<Output>, report: Option<&RawReport>) {
         let at_ms = at_us / 1_000;
-        self.transport.step(at_ms, 1234, &mut self.tracking, events);
+        let outputs = self.transport.step(at_ms, 1234, &mut self.tracking, events);
+        super::record_runtime_logs(&outputs, |line| self.logs.push(line.to_string()));
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.transport.needs_tick() {
             assert!(Instant::now() < deadline, "synthetic worker stalled");
@@ -102,12 +115,14 @@ impl Session {
             mono_us: at_us,
             wall_ms: at_ms as i64,
         };
-        super::observe_host_changes(
+        super::observe_role_starts(
             &mut self.transport,
             &mut self.pipeline,
             Some(&mut self.main),
             at,
         );
+        self.tracking
+            .set_losses_excluded(self.pipeline.long_loss_excluded());
         let packets = match report {
             Some(report) => self.pipeline.report(report, at_us),
             None => self.pipeline.advance_to(at_us),
@@ -126,7 +141,7 @@ impl Session {
         self.rows.extend(self.recorded.try_iter());
     }
 
-    fn report(&mut self, report: RawReport) {
+    pub(super) fn report(&mut self, report: RawReport) {
         let events = self.tracking.report(&report);
         self.input(report.mono_us, events, Some(&report));
     }
@@ -137,7 +152,7 @@ impl Session {
     }
 
     /// Every tracker answers, and the first one shares its Wi-Fi if asked to.
-    fn connect(&mut self, wifi: bool) {
+    pub(super) fn connect(&mut self, wifi: bool) {
         for slot in SLOTS {
             let at_us = 10_000 + u64::from(slot) * 30_000;
             let mut bytes = vec![0x18, 12, 0, 0, 0, 0, 0, 0xa0 | slot];
@@ -157,13 +172,13 @@ impl Session {
         }
     }
 
-    fn host(&self) -> Option<u8> {
+    pub(super) fn host(&self) -> Option<u8> {
         let view = self.tracking.connection_runtime_view();
         view.host.map(openut_runtime::Slot::number)
     }
 
     /// One pose from each listed tracker, with the HMD's pose just before.
-    fn frame(&mut self, at_us: u64, trackers: &[(u8, u8)]) {
+    pub(super) fn frame(&mut self, at_us: u64, trackers: &[(u8, u8)]) {
         let (hmd, poses) = scene(at_us as f64 / S as f64);
         let p = [hmd.position.x, hmd.position.y, hmd.position.z];
         let q = [
@@ -184,13 +199,13 @@ impl Session {
         }
     }
 
-    fn frames(&mut self, from: u64, to: u64, trackers: &[(u8, u8)]) {
+    pub(super) fn frames(&mut self, from: u64, to: u64, trackers: &[(u8, u8)]) {
         for at_us in (from..to).step_by(100_000) {
             self.frame(at_us, trackers);
         }
     }
 
-    fn hosts(&self) -> Vec<Host> {
+    pub(super) fn hosts(&self) -> Vec<Host> {
         self.rows
             .iter()
             .filter_map(|row| match row {
@@ -201,7 +216,7 @@ impl Session {
     }
 
     /// Recorded estimator events of a device as (event, reason) from a time on.
-    fn events(&self, dev: u32, from: u64) -> Vec<(&str, Option<&str>)> {
+    pub(super) fn events(&self, dev: u32, from: u64) -> Vec<(&str, Option<&str>)> {
         self.rows
             .iter()
             .filter_map(|row| match row {
@@ -213,7 +228,7 @@ impl Session {
             .collect()
     }
 
-    fn restart_logs(&self) -> Vec<&String> {
+    pub(super) fn restart_logs(&self) -> Vec<&String> {
         self.logs
             .iter()
             .filter(|line| line.contains("学習を残します"))
@@ -236,11 +251,11 @@ fn data(at_us: u64, slot: u8, kind: u8, payload: &[u8]) -> RawReport {
     raw(at_us, bytes)
 }
 
-fn text(at_us: u64, slot: u8, payload: &[u8]) -> RawReport {
+pub(super) fn text(at_us: u64, slot: u8, payload: &[u8]) -> RawReport {
     data(at_us, slot, 1, payload)
 }
 
-fn pose(at_us: u64, slot: u8, status: u8, value: Pose) -> RawReport {
+pub(super) fn pose(at_us: u64, slot: u8, status: u8, value: Pose) -> RawReport {
     let (p, q) = (value.position, value.rotation);
     let mut payload = [0; 37];
     payload[0] = (at_us / 100_000) as u8;

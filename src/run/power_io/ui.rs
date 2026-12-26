@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use openut_core::display::DisplayModel;
 use openut_runtime::power::{PowerAction, PowerBlock, PowerView};
 
+use crate::run::ActionRejected;
 use crate::run::frequency::FrequencySettings;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,10 +56,8 @@ impl PowerUiControl {
         self.latest.lock().ok()?.blocked.pop_front()
     }
 
-    pub(in crate::run) fn action(&self, action: PowerAction) -> Result<(), String> {
-        self.actions
-            .try_send(action)
-            .map_err(|_| "操作を受け付けられませんでした。もう一度押してください".to_owned())
+    pub(in crate::run) fn action(&self, action: PowerAction) -> Result<(), ActionRejected> {
+        self.actions.try_send(action).map_err(|_| ActionRejected)
     }
 }
 
