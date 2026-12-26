@@ -1,7 +1,8 @@
 //! SB-3 through the coordinator, the send queue, the estimator and the motion
 //! record: a long loss, the repeated start commands, and what follows them.
 
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use openut_command::{CameraRate, CommandId, FeatureSet};
@@ -14,7 +15,8 @@ use super::host_change_tests::{
 };
 use super::k4::K4Transport;
 use crate::config::RunConfig;
-use crate::dongle_send::queue::LogAction;
+use crate::dongle_send::gate::HookPoint;
+use crate::dongle_send::queue::{CheckSite, LogAction};
 use crate::dongle_send::{SendGate, SendWorker};
 use crate::motion_record::{Restart, Row};
 
@@ -229,6 +231,9 @@ struct Wire {
     tracking: TrackerEvents,
     transport: K4Transport,
     commands: mpsc::Receiver<(u8, String)>,
+    pause_next_check: Arc<AtomicBool>,
+    check_reached: mpsc::Receiver<()>,
+    resume_check: mpsc::Sender<()>,
 }
 
 impl Wire {
@@ -237,9 +242,26 @@ impl Wire {
 
     fn new() -> Self {
         let mut tracking = TrackerEvents::trial_with_config(config());
-        let gate = Arc::new(SendGate::with_features(
+        let pause_next_check = Arc::new(AtomicBool::new(false));
+        let worker_pause = Arc::clone(&pause_next_check);
+        let (reached, check_reached) = mpsc::channel();
+        let (resume_check, resumed) = mpsc::channel();
+        let resumed = Mutex::new(resumed);
+        let gate = Arc::new(SendGate::with_hook(
             tracking.current(),
             FeatureSet::all(),
+            move |point| {
+                if point == HookPoint::BeforeCheckLock
+                    && worker_pause.swap(false, Ordering::Relaxed)
+                {
+                    reached.send(()).unwrap();
+                    resumed
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                }
+            },
         ));
         let (sink, commands) = mpsc::channel();
         let worker = SendWorker::spawn(Arc::clone(&gate), move || Some(Sink(sink))).unwrap();
@@ -250,6 +272,9 @@ impl Wire {
             tracking,
             transport,
             commands,
+            pause_next_check,
+            check_reached,
+            resume_check,
         };
         for slot in SLOTS {
             let mut pair = text(100, slot, b"");
@@ -274,9 +299,19 @@ impl Wire {
         wire.pose(Self::DUE_MS, 1, LOST);
         wire.commands.try_iter().for_each(drop);
         wire.transport.take_logs();
-        // The first command is handed over at once, and the others wait.
-        wire.tick(Self::DUE_MS + 1);
         wire
+    }
+
+    /// A handoff is asynchronous. Establish physical delivery before changing
+    /// the tracker; the worker receipt and remaining commands can still wait.
+    fn first_command(&mut self) -> (u8, String) {
+        self.tick(Self::DUE_MS + 1);
+        let first = self
+            .commands
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first standby restart command did not reach the sink");
+        assert_eq!(first, (1, "FW2".to_owned()));
+        first
     }
 
     fn report(&mut self, at_ms: u64, mut report: openut_dongle::record::RawReport) {
@@ -323,10 +358,13 @@ impl Wire {
 #[test]
 fn queued_commands_are_dropped_once_tracking_returns_or_the_tracker_leaves() {
     let mut wire = Wire::new();
+    let first = wire.first_command();
     wire.settle(Wire::DUE_MS + 2);
     let ids = [CommandId::Tc09, CommandId::Tc02, CommandId::Tc10];
     assert_eq!(wire.repeats(), ids.map(|id| (id, LogAction::Sent)));
-    let sent: Vec<_> = wire.commands.try_iter().collect();
+    let sent: Vec<_> = std::iter::once(first)
+        .chain(wire.commands.try_iter())
+        .collect();
     assert_eq!(sent, to(1, &["FW2", "ATM11", "pAS_TS0"]));
 
     for (tracked, reason) in [
@@ -334,6 +372,7 @@ fn queued_commands_are_dropped_once_tracking_returns_or_the_tracker_leaves() {
         (false, DropReason::Disconnected),
     ] {
         let mut wire = Wire::new();
+        let first = wire.first_command();
         if tracked {
             wire.pose(Wire::DUE_MS + 2, 1, TRACKED);
         } else {
@@ -343,6 +382,10 @@ fn queued_commands_are_dropped_once_tracking_returns_or_the_tracker_leaves() {
         }
         wire.settle(Wire::DUE_MS + 3);
         let logs = wire.repeats();
+        assert!(
+            logs.contains(&(CommandId::Tc09, LogAction::Sent)),
+            "{logs:?}"
+        );
         let dropped = |id| {
             logs.iter().any(|(found, action)| {
                 *found == id
@@ -353,7 +396,43 @@ fn queued_commands_are_dropped_once_tracking_returns_or_the_tracker_leaves() {
             dropped(CommandId::Tc02) && dropped(CommandId::Tc10),
             "{logs:?}"
         );
-        let sent: Vec<_> = wire.commands.try_iter().collect();
+        let sent: Vec<_> = std::iter::once(first)
+            .chain(wire.commands.try_iter())
+            .collect();
         assert_eq!(sent, to(1, &["FW2"]), "{reason:?}");
     }
+}
+
+#[test]
+fn a_disconnect_before_the_worker_check_drops_the_first_command_as_well() {
+    let mut wire = Wire::new();
+    wire.pause_next_check.store(true, Ordering::Relaxed);
+    wire.tick(Wire::DUE_MS + 1);
+    wire.check_reached
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+
+    // The command was handed over but has not passed its final validity check.
+    let mut pair = text(0, 1, b"");
+    pair.bytes = vec![0x18, 12, 0, 0, 0, 1, 0, 0xa1, 0, 0, 0, 2];
+    wire.report(Wire::DUE_MS + 2, pair);
+    wire.resume_check.send(()).unwrap();
+    wire.settle(Wire::DUE_MS + 3);
+
+    assert!(wire.commands.try_iter().next().is_none());
+    let expected = [
+        (CommandId::Tc09, CheckSite::Worker),
+        (CommandId::Tc02, CheckSite::Queue),
+        (CommandId::Tc10, CheckSite::Queue),
+    ]
+    .map(|(id, site)| {
+        (
+            id,
+            LogAction::Dropped {
+                reason: DropReason::Disconnected,
+                site,
+            },
+        )
+    });
+    assert_eq!(wire.repeats(), expected);
 }
