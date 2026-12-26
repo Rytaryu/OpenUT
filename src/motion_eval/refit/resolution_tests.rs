@@ -140,6 +140,98 @@ fn crossing_uses_inclusive_start_minus_five_seconds_and_end_boundaries() {
 }
 
 #[test]
+fn zero_refit_keeps_every_eligible_real_replay_interval_value() {
+    let recording = recording(100.0, |t, frame| {
+        let left = frame.tracker(2);
+        left.q = [0.905_324_04, 0.117_918_454, 0.226_331_01, 0.339_496_52];
+        left.p[0] += (0.02 * (t * 0.15).sin()) as f32;
+    });
+    let flags = [
+        "--set",
+        "part_votes=1",
+        "--set",
+        "ridge_ready_samples=5",
+        "--variant",
+        "off=ridge,fit_watch=0",
+        "--variant",
+        "on=ridge,fit_watch=1",
+    ];
+    let plain = options(&[&recording], &[], &flags);
+    let mut changed = options(&[&recording], &["1:25:left:0/0/0:0/0/0"], &flags);
+    prepare(&mut changed).unwrap();
+    let events = events_for_path(&changed, &recording.0);
+    let mut selected_plain = super::super::replay::selections(&plain).unwrap();
+    let selected_changed = super::super::replay::selections(&changed).unwrap();
+    let mut removed = 0;
+    for (before, after) in selected_plain[0].iter_mut().zip(&selected_changed[0]) {
+        for windows in before.windows.values_mut() {
+            let original = windows.len();
+            windows.retain(|w| !crosses(&events, w.start_us, w.end_us));
+            removed += original - windows.len();
+        }
+        assert_eq!(
+            before
+                .windows
+                .iter()
+                .flat_map(|(key, windows)| windows.iter().map(move |window| (key, window)))
+                .collect::<Vec<_>>(),
+            after
+                .windows
+                .iter()
+                .flat_map(|(key, windows)| windows.iter().map(move |window| (key, window)))
+                .collect::<Vec<_>>()
+        );
+    }
+    assert!(removed > 0);
+    for (before, after) in plain.variants.iter().zip(&changed.variants) {
+        let run = |options: &Options, variant, selection: &[_]| {
+            super::super::replay::evaluate_night(options, Some(variant), false, None, 0, selection)
+                .unwrap()
+        };
+        let before = run(&plain, before, &selected_plain[0]);
+        let after = run(&changed, after, &selected_changed[0]);
+        assert!(!before.intervals.is_empty());
+        assert!(before.intervals.iter().any(|i| {
+            i.tracker.starts_with('B')
+                && ORIGIN + i.start_us > events[0].at_us + 5_000_000
+                && i.estimate.model
+        }));
+        assert_eq!(before.intervals.len(), after.intervals.len());
+        for (before, after) in before.intervals.iter().zip(&after.intervals) {
+            let numeric_bits = |i: &crate::motion_eval::comparison::IntervalSample| {
+                [
+                    i.hold.mean_m,
+                    i.hold.end_m,
+                    i.hold.max_m,
+                    i.early_hold_max_m,
+                    i.estimate.mean_m,
+                    i.estimate.end_m,
+                    i.estimate.max_m,
+                    i.estimate.turn_deg,
+                    i.estimate.ood_s,
+                ]
+                .map(f64::to_bits)
+            };
+            assert_eq!(numeric_bits(before), numeric_bits(after));
+            assert_eq!(
+                before.estimate.score_m.map(f64::to_bits),
+                after.estimate.score_m.map(f64::to_bits)
+            );
+            assert_eq!(
+                before.estimate.turn_s.map(f64::to_bits),
+                after.estimate.turn_s.map(f64::to_bits)
+            );
+            assert_eq!(
+                before.estimate.swap_m.map(f64::to_bits),
+                after.estimate.swap_m.map(f64::to_bits)
+            );
+            // Include all categorical fields, counts and interval identities.
+            assert_eq!(format!("{before:?}"), format!("{after:?}"));
+        }
+    }
+}
+
+#[test]
 fn actual_replay_reports_detection_and_accepted_save_cohorts() {
     let recording = recording(50.0, |_, _| {});
     let mut options = options(

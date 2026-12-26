@@ -45,6 +45,11 @@ impl Transform {
         if !active {
             return false;
         }
+        // Keep quantized rotations and signed zeros for an exact no-op. The
+        // tracking cache above still supplies later nonzero held offsets.
+        if offset == Vec3::ZERO && turn == Quat::IDENTITY {
+            return true;
+        }
         let truth_offset = rotation.rotate(offset);
         let held_offset = self
             .last_tracked
@@ -115,6 +120,57 @@ mod tests {
             assert_eq!(bits(actual.truth), bits(before.truth));
             assert_eq!(bits(actual.hold), bits(before.hold));
             assert_eq!(bits(actual.raw_velocity), bits(before.raw_velocity));
+        }
+    }
+
+    #[test]
+    fn active_identity_preserves_quantized_pose_bits_and_still_remembers_tracking() {
+        // A real f32 boundary need not leave an exactly unit quaternion.
+        let q = [0.905_324_04_f32, 0.117_918_454, 0.226_331_01, 0.339_496_52].map(f64::from);
+        let rotation = Quat::new(q[0], q[1], q[2], q[3]);
+        for initial in [
+            vec![event(10, Vec3::ZERO, Quat::IDENTITY)],
+            vec![
+                event(10, Vec3::new(0.125, 0.0, 0.0), Quat::IDENTITY),
+                event(10, Vec3::new(-0.125, 0.0, 0.0), Quat::IDENTITY),
+            ],
+        ] {
+            let mut events = initial;
+            events.push(event(20, Vec3::new(0.1, 0.0, 0.0), Quat::IDENTITY));
+            let mut transform = Transform::new(&events);
+            let mut actual = value(10, 2, rotation);
+            actual.sample.position = Vec3::new(-0.0, 2.0, -0.0);
+            actual.truth = Vec3::new(-0.0, -0.0, 6.0);
+            actual.hold = actual.sample.position;
+            let before = actual.clone();
+            assert!(transform.apply(Key('A', 1), &mut actual));
+            assert_eq!(actual.sample.dev, before.sample.dev);
+            assert_eq!(actual.sample.at_us, before.sample.at_us);
+            assert_eq!(actual.sample.status, before.sample.status);
+            assert_eq!(actual.sample.state, before.sample.state);
+            let quaternion_bits = |q: Quat| [q.w, q.x, q.y, q.z].map(f64::to_bits);
+            assert_eq!(
+                quaternion_bits(actual.sample.rotation),
+                quaternion_bits(before.sample.rotation)
+            );
+            assert_eq!(bits(actual.sample.position), bits(before.sample.position));
+            assert_eq!(bits(actual.truth), bits(before.truth));
+            assert_eq!(bits(actual.hold), bits(before.hold));
+            assert_eq!(bits(actual.sample.velocity), bits(before.sample.velocity));
+            assert_eq!(bits(actual.raw_velocity), bits(before.raw_velocity));
+            // The identity observation must still feed a later held offset.
+            let mut held = value(20, 4, Quat::yaw(0.7));
+            let held_before = held.clone();
+            assert!(transform.apply(Key('A', 1), &mut held));
+            let offset = rotation
+                .normalized()
+                .unwrap()
+                .rotate(Vec3::new(0.1, 0.0, 0.0));
+            assert_eq!(
+                bits(held.sample.position),
+                bits(held_before.sample.position + offset)
+            );
+            assert_eq!(bits(held.hold), bits(held_before.hold + offset));
         }
     }
 
