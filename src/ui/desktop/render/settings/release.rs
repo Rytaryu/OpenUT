@@ -3,8 +3,18 @@
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use super::super::{IDLE, INK, INK_2, LINE, MUTED, PANEL, focus_ring, font, label, pill};
-use crate::ui::release::{self, Action, Inline, InstallPhase, ReleaseState, Tone};
-use crate::ui::view::settings::{SAVE_ERROR_TEXT, SettingRow, SettingsState};
+use openut::language::Language;
+use openut::text::{common, settings};
+
+use crate::ui::release::{self, Action, Inline, InstallPhase, Notice, ReleaseState, Tone};
+use crate::ui::view::settings::{SettingRow, SettingsState};
+
+fn inline(language: Language, notices: &[Notice]) -> Vec<Inline> {
+    notices
+        .iter()
+        .map(|notice| notice.inline(language))
+        .collect()
+}
 
 fn height(notices: &[Inline]) -> f32 {
     notices
@@ -22,7 +32,13 @@ fn panel(ui: &mut egui::Ui, rows: usize, notices: &[Inline]) -> Rect {
     rect
 }
 
-pub(in crate::ui::desktop) fn notice(ui: &mut egui::Ui, panel: Rect, top: f32, value: &Inline) {
+pub(in crate::ui::desktop) fn notice(
+    ui: &mut egui::Ui,
+    language: Language,
+    panel: Rect,
+    top: f32,
+    value: &Inline,
+) {
     let center = pos2(panel.left() + 28.0, top + 10.0);
     match value.tone {
         Tone::Hint => {
@@ -81,7 +97,7 @@ pub(in crate::ui::desktop) fn notice(ui: &mut egui::Ui, panel: Rect, top: f32, v
         if pill(
             ui,
             Rect::from_min_size(pos2(x, y), vec2(104.0, 30.0)),
-            "手順を開く",
+            common::open_steps(language),
             true,
             false,
         ) {
@@ -92,10 +108,10 @@ pub(in crate::ui::desktop) fn notice(ui: &mut egui::Ui, panel: Rect, top: f32, v
     }
 }
 
-fn notices(ui: &mut egui::Ui, panel: Rect, rows: usize, values: &[Inline]) {
+fn notices(ui: &mut egui::Ui, language: Language, panel: Rect, rows: usize, values: &[Inline]) {
     let mut y = panel.top() + rows as f32 * 52.0 - 6.0;
     for value in values {
-        notice(ui, panel, y, value);
+        notice(ui, language, panel, y, value);
         y += value.text.lines().count() as f32 * 20.0 + 8.0;
     }
 }
@@ -163,13 +179,20 @@ fn line(ui: &egui::Ui, rect: Rect) {
         .hline(rect.x_range(), rect.top(), Stroke::new(1.0, LINE));
 }
 
-fn toggle(ui: &mut egui::Ui, rect: Rect, text: &str, enabled: &mut bool) -> bool {
+fn toggle(
+    ui: &mut egui::Ui,
+    language: Language,
+    rect: Rect,
+    text: &str,
+    enabled: &mut bool,
+) -> bool {
     name(ui, rect, text);
-    toggle_control(ui, rect, text, enabled, true)
+    toggle_control(ui, language, rect, text, enabled, true)
 }
 
 fn toggle_control(
     ui: &mut egui::Ui,
+    language: Language,
     rect: Rect,
     text: &str,
     enabled: &mut bool,
@@ -198,7 +221,11 @@ fn toggle_control(
     ui.painter().text(
         pos2(bounds.left() - 12.0, rect.center().y),
         Align2::RIGHT_CENTER,
-        if *enabled { "オン" } else { "オフ" },
+        if *enabled {
+            settings::on(language)
+        } else {
+            settings::off(language)
+        },
         font(14.0, false),
         if usable { INK_2 } else { MUTED },
     );
@@ -229,19 +256,23 @@ fn toggle_control(
     response.clicked()
 }
 
-const BETA_LABEL: &str = "ベータ版を受け取る";
-const BETA_DESCRIPTION: &str = "試験的な機能を先に使えますが、不具合が残っていることがあります";
-const BETA_WAITING: &str = "次の安定版が出たら通知します";
-const STABLE_PAGE_LABEL: &str = "安定版のページを開く";
-
-fn beta_toggle(ui: &mut egui::Ui, rect: Rect, state: &ReleaseState) -> Option<Action> {
+fn beta_toggle(
+    ui: &mut egui::Ui,
+    language: Language,
+    rect: Rect,
+    state: &ReleaseState,
+) -> Option<Action> {
+    let name = settings::receive_beta(language);
     ui.painter().hline(
         (rect.left() + 44.0)..=rect.right(),
         rect.top(),
         Stroke::new(1.0, LINE),
     );
     let usable = state.preferences.update_check;
-    for (text, top, color) in [(BETA_LABEL, 15.0, INK), (BETA_DESCRIPTION, 37.0, INK_2)] {
+    for (text, top, color) in [
+        (name, 15.0, INK),
+        (settings::beta_description(language), 37.0, INK_2),
+    ] {
         ui.painter().text(
             rect.min + vec2(44.0, top),
             Align2::LEFT_TOP,
@@ -251,18 +282,23 @@ fn beta_toggle(ui: &mut egui::Ui, rect: Rect, state: &ReleaseState) -> Option<Ac
         );
     }
     let mut selected = state.preferences.update_beta;
-    toggle_control(ui, rect, BETA_LABEL, &mut selected, usable).then_some(Action::Beta(selected))
+    toggle_control(ui, language, rect, name, &mut selected, usable)
+        .then_some(Action::Beta(selected))
 }
 
-pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Action> {
+pub(super) fn steamvr(
+    ui: &mut egui::Ui,
+    language: Language,
+    release: &ReleaseState,
+) -> Option<Action> {
     let state = &release.driver;
     let mut result = None;
-    let registration_notices: Vec<_> = state.registration_notice.clone().into_iter().collect();
-    let hub_notices: Vec<_> = state.hub_notice.clone().into_iter().collect();
+    let registration_notices = inline(language, state.registration_notice.as_slice());
+    let hub_notices = inline(language, state.hub_notice.as_slice());
     let all_notices: Vec<_> = registration_notices
         .iter()
         .chain(&hub_notices)
-        .cloned()
+        .copied()
         .collect();
     let group = panel(ui, 2, &all_notices);
     let first = Rect::from_min_size(
@@ -270,91 +306,125 @@ pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Actio
         vec2(group.width(), 52.0 + height(&registration_notices)),
     );
     let first_row = row(first, 0);
-    name(ui, first_row, "OpenUTのドライバー");
+    name(ui, first_row, settings::openut_driver(language));
     let right = first.right() - 16.0;
     if state.startup_pending {
-        driver_status(ui, first_row, "確認中");
+        driver_status(ui, first_row, common::checking(language));
     } else if !state.steamvr_available {
-        driver_status(ui, first_row, "SteamVRが見つかりません");
+        driver_status(ui, first_row, common::steamvr_not_found(language));
     } else if state.registered {
-        driver_status(ui, first_row, "登録済み");
-        if button(ui, first_row, right, 112.0, "登録を解除", true, false) {
+        driver_status(ui, first_row, settings::driver_registered(language));
+        if button(
+            ui,
+            first_row,
+            right,
+            112.0,
+            settings::unregister(language),
+            true,
+            false,
+        ) {
             result = Some(Action::Unregister);
         }
     } else {
-        driver_status(ui, first_row, "未登録");
-        if button(ui, first_row, right, 112.0, "登録", true, false) {
+        driver_status(ui, first_row, settings::driver_not_registered(language));
+        if button(
+            ui,
+            first_row,
+            right,
+            112.0,
+            settings::register(language),
+            true,
+            false,
+        ) {
             result = Some(Action::Register);
         }
     }
-    notices(ui, first, 1, &registration_notices);
+    notices(ui, language, first, 1, &registration_notices);
     let second = Rect::from_min_size(
         pos2(group.left(), first.bottom()),
         vec2(group.width(), 52.0 + height(&hub_notices)),
     );
     let second_row = row(second, 0);
     line(ui, second_row);
-    name(ui, second_row, "VIVE Hubのドライバー");
+    name(ui, second_row, settings::hub_driver(language));
     use openut::steamvr_settings::HubDriverState as H;
     let right = second.right() - 16.0;
     if state.startup_pending {
-        driver_status(ui, second_row, "確認中");
+        driver_status(ui, second_row, common::checking(language));
     } else {
         match state.hub {
-            H::Absent => driver_status(ui, second_row, "なし"),
+            H::Absent => driver_status(ui, second_row, settings::hub_driver_absent(language)),
             H::Enabled => {
-                driver_status(ui, second_row, "有効");
-                if button(ui, second_row, right, 112.0, "無効にする", true, false) {
+                driver_status(ui, second_row, settings::hub_driver_enabled(language));
+                if button(
+                    ui,
+                    second_row,
+                    right,
+                    112.0,
+                    common::disable(language),
+                    true,
+                    false,
+                ) {
                     result = Some(Action::DisableHub);
                 }
             }
             H::Disabled => {
-                driver_status(ui, second_row, "無効");
-                if button(ui, second_row, right, 112.0, "有効にする", true, false) {
+                driver_status(ui, second_row, settings::hub_driver_disabled(language));
+                if button(
+                    ui,
+                    second_row,
+                    right,
+                    112.0,
+                    settings::enable(language),
+                    true,
+                    false,
+                ) {
                     result = Some(Action::RestoreHub);
                 }
             }
         }
     }
-    notices(ui, second, 1, &hub_notices);
+    notices(ui, language, second, 1, &hub_notices);
     result
 }
 
-pub(super) fn report(ui: &mut egui::Ui, state: &mut SettingsState) -> Option<Action> {
+pub(super) fn report(
+    ui: &mut egui::Ui,
+    language: Language,
+    state: &SettingsState,
+) -> Option<Action> {
     let mut result = None;
     let report = &state.release.report;
-    let group = panel(ui, 2, &report.notices);
-    let first = Rect::from_min_size(
-        group.min,
-        vec2(group.width(), 52.0 + height(&report.notices)),
-    );
+    let feedback = inline(language, &report.notices);
+    let group = panel(ui, 2, &feedback);
+    let first = Rect::from_min_size(group.min, vec2(group.width(), 52.0 + height(&feedback)));
     let first_row = row(first, 0);
-    name(ui, first_row, "報告用のファイル");
+    name(ui, first_row, settings::report_file(language));
     if button(
         ui,
         first_row,
         first.right() - 16.0,
         60.0,
-        "作成",
+        settings::create_report(language),
         !report.working,
         false,
     ) {
         result = Some(Action::CreateReport);
     }
-    notices(ui, first, 1, &report.notices);
+    notices(ui, language, first, 1, &feedback);
     let second = Rect::from_min_size(
         pos2(group.left(), first.bottom()),
         vec2(group.width(), 52.0),
     );
     let second_row = row(second, 0);
     line(ui, second_row);
-    name(ui, second_row, "報告する");
+    name(ui, second_row, settings::send_report(language));
     if button(
         ui,
         second_row,
         second.right() - 16.0,
         120.0,
-        "GitHubで開く",
+        settings::open_github(language),
         true,
         false,
     ) {
@@ -364,10 +434,10 @@ pub(super) fn report(ui: &mut egui::Ui, state: &mut SettingsState) -> Option<Act
     result
 }
 
-fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
+fn newer(ui: &mut egui::Ui, language: Language, state: &ReleaseState) -> Option<Action> {
     let latest = state.displayed_release()?;
     let mut result = None;
-    let feedback: Vec<_> = state.update_notice.clone().into_iter().collect();
+    let feedback = inline(language, state.update_notice.as_slice());
     let notes = latest.notes.as_deref().unwrap_or("");
     let notes_width = (ui.available_width() - 36.0).max(1.0);
     let notes_galley = ui
@@ -387,10 +457,11 @@ fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
     );
     ui.painter().rect_filled(bounds, 8, PANEL);
     let header = row(bounds, 0);
-    name(ui, header, "新しいバージョン");
+    let heading = settings::new_version(language);
+    name(ui, header, heading);
     let title = ui
         .painter()
-        .layout_no_wrap("新しいバージョン".to_owned(), font(14.0, false), INK);
+        .layout_no_wrap(heading.to_owned(), font(14.0, false), INK);
     label(
         ui.painter(),
         header.left_center() + vec2(32.0 + title.size().x, 0.0),
@@ -403,7 +474,15 @@ fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
     match state.install_phase {
         InstallPhase::Idle => {
             if state.can_offer_install() {
-                if button(ui, header, right, 132.0, "更新して再起動", true, true) {
+                if button(
+                    ui,
+                    header,
+                    right,
+                    132.0,
+                    settings::update_and_restart(language),
+                    true,
+                    true,
+                ) {
                     result = Some(Action::Update);
                 }
                 if button(
@@ -411,7 +490,7 @@ fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
                     header,
                     right - 140.0,
                     200.0,
-                    "ダウンロードページを開く",
+                    settings::open_download_page(language),
                     true,
                     false,
                 ) {
@@ -422,7 +501,7 @@ fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
                 header,
                 right,
                 200.0,
-                "ダウンロードページを開く",
+                settings::open_download_page(language),
                 true,
                 true,
             ) {
@@ -430,7 +509,7 @@ fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
             }
         }
         InstallPhase::Downloading { read, total } => {
-            if button(ui, header, right, 76.0, "やめる", true, false) {
+            if button(ui, header, right, 76.0, common::stop(language), true, false) {
                 result = Some(Action::CancelUpdate);
             }
             let count_right = right - 88.0;
@@ -458,10 +537,15 @@ fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
             );
         }
         InstallPhase::Preparing => {
-            if button(ui, header, right, 76.0, "やめる", true, false) {
+            if button(ui, header, right, 76.0, common::stop(language), true, false) {
                 result = Some(Action::CancelUpdate);
             }
-            value(ui, header, right - 88.0, "準備しています");
+            value(
+                ui,
+                header,
+                right - 88.0,
+                settings::preparing_update(language),
+            );
             progress(
                 ui,
                 Rect::from_center_size(pos2(right - 270.0, header.center().y), vec2(160.0, 6.0)),
@@ -473,10 +557,10 @@ fn newer(ui: &mut egui::Ui, state: &mut ReleaseState) -> Option<Action> {
                 Rect::from_center_size(pos2(right - 147.0, header.center().y), vec2(20.0, 20.0)),
                 egui::Spinner::new().size(20.0).color(INK_2),
             );
-            value(ui, header, right, "再起動しています");
+            value(ui, header, right, settings::restarting(language));
         }
     }
-    notices(ui, bounds, 1, &feedback);
+    notices(ui, language, bounds, 1, &feedback);
     if !notes.is_empty() {
         ui.painter().galley(
             pos2(
@@ -505,17 +589,18 @@ fn progress(ui: &egui::Ui, bounds: Rect, fraction: f32) {
 
 pub(super) fn version(
     ui: &mut egui::Ui,
+    language: Language,
     version: &str,
     state: &mut SettingsState,
 ) -> Option<Action> {
-    let mut action = newer(ui, &mut state.release);
+    let mut action = newer(ui, language, &state.release);
     let beta_visible = release::beta_row_visible(version);
     let beta_waiting = state.release.beta_waiting(version);
     let errors = if matches!(
         state.save_error,
         Some(SettingRow::UpdateCheck | SettingRow::UpdateBeta)
     ) {
-        vec![Inline::new(Tone::Fault, SAVE_ERROR_TEXT)]
+        inline(language, &[Notice::SaveFailed])
     } else {
         Vec::new()
     };
@@ -535,35 +620,38 @@ pub(super) fn version(
     line(ui, check_row);
     if toggle(
         ui,
+        language,
         check_row,
-        "新しいバージョンを確認する",
+        settings::check_for_updates(language),
         &mut state.release.preferences.update_check,
     ) {
         action = Some(Action::Check(state.release.preferences.update_check));
     }
     if beta_visible {
         let beta = Rect::from_min_size(current.min + vec2(0.0, 104.0), vec2(current.width(), 72.0));
-        if let Some(selected) = beta_toggle(ui, beta, &state.release) {
+        if let Some(selected) = beta_toggle(ui, language, beta, &state.release) {
             action = Some(selected);
         }
     }
     let mut feedback_y = current.top() + row_height - 6.0;
     let beta_panel = Rect::from_min_max(current.min + vec2(24.0, 0.0), current.max);
     if beta_waiting {
+        let waiting = settings::beta_waiting(language);
         notice(
             ui,
+            language,
             beta_panel,
             feedback_y,
-            &Inline::new(Tone::Hint, BETA_WAITING),
+            &Inline::new(Tone::Hint, waiting),
         );
         let text = ui
             .painter()
-            .layout_no_wrap(BETA_WAITING.to_owned(), font(14.0, false), INK_2);
+            .layout_no_wrap(waiting.to_owned(), font(14.0, false), INK_2);
         let x = beta_panel.left() + 44.0 + text.size().x + 4.0;
         if pill(
             ui,
             Rect::from_min_size(pos2(x, feedback_y - 5.0), vec2(160.0, 30.0)),
-            STABLE_PAGE_LABEL,
+            settings::open_stable_page(language),
             true,
             false,
         ) {
@@ -575,6 +663,7 @@ pub(super) fn version(
     for error in &errors {
         notice(
             ui,
+            language,
             if state.save_error == Some(SettingRow::UpdateBeta) {
                 beta_panel
             } else {
@@ -588,18 +677,18 @@ pub(super) fn version(
     ui.add_space(12.0);
     let license_errors: Vec<_> = state
         .license_error
-        .map(|text| Inline::new(Tone::Fault, text))
+        .map(|error| Inline::new(Tone::Fault, error.text(language)))
         .into_iter()
         .collect();
     let links = panel(ui, 2, &license_errors);
     let help = row(links, 0);
-    name(ui, help, "ヘルプ");
+    name(ui, help, settings::help(language));
     if button(
         ui,
         help,
         links.right() - 16.0,
         120.0,
-        "GitHubで開く",
+        settings::open_github(language),
         true,
         false,
     ) {
@@ -609,25 +698,27 @@ pub(super) fn version(
     }
     let license = row(links, 1);
     line(ui, license);
-    name(ui, license, "ライセンス");
+    name(ui, license, settings::licenses(language));
     if button(
         ui,
         license,
         links.right() - 16.0,
         132.0,
-        "フォルダーを開く",
+        settings::open_folder(language),
         true,
         false,
     ) {
         state.license_result(crate::ui::licenses::open());
     }
-    notices(ui, links, 2, &license_errors);
+    notices(ui, language, links, 2, &license_errors);
     action
 }
 
 #[cfg(test)]
 mod recording_preference_tests {
     use super::*;
+
+    const JA: Language = Language::Ja;
 
     #[test]
     fn report_page_keeps_report_actions_without_one_shot_recording_controls() {
@@ -667,7 +758,7 @@ mod recording_preference_tests {
                         time: Some(frame as f64),
                         ..Default::default()
                     },
-                    |ui| assert_eq!(report(ui, &mut state), None),
+                    |ui| assert_eq!(report(ui, JA, &state), None),
                 );
                 // This text-only check does not upload textures to a renderer.
                 output.textures_delta.clear();
@@ -692,6 +783,8 @@ mod steamvr_startup_tests {
     use egui::epaint::Shape;
     use openut::steamvr_settings::HubDriverState;
 
+    const JA: Language = Language::Ja;
+
     fn render(state: &ReleaseState) -> egui::FullOutput {
         let context = egui::Context::default();
         let mut fonts = egui::FontDefinitions::default();
@@ -707,7 +800,7 @@ mod steamvr_startup_tests {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(740.0, 300.0))),
                     ..Default::default()
                 },
-                |ui| assert_eq!(steamvr(ui, state), None),
+                |ui| assert_eq!(steamvr(ui, JA, state), None),
             );
             output.textures_delta.clear();
         }
@@ -790,6 +883,9 @@ mod steamvr_startup_tests {
 mod grouped_rows_tests {
     use super::*;
     use egui::epaint::Shape;
+    use openut::steamvr_settings::HubDriverError;
+
+    const JA: Language = Language::Ja;
 
     #[test]
     fn steamvr_and_report_rows_share_one_panel_and_divider_after_the_first_rows_notices() {
@@ -805,15 +901,11 @@ mod grouped_rows_tests {
                 let mut state = SettingsState::default();
                 if feedback {
                     if report_page {
-                        state.release.report.notices =
-                            vec![Inline::new(Tone::Working, "ファイルを作成しています")];
+                        state.release.report.notices = vec![Notice::CreatingReport];
                     } else {
-                        state.release.driver.registration_notice =
-                            Some(Inline::new(Tone::Fault, "登録できませんでした"));
-                        state.release.driver.hub_notice = Some(Inline::new(
-                            Tone::Waiting,
-                            "SteamVRを終了してから、もう一度押してください",
-                        ));
+                        state.release.driver.registration_notice = Some(Notice::UnregisterFailed);
+                        state.release.driver.hub_notice =
+                            Some(Notice::HubDriver(HubDriverError::SteamVrRunning));
                     }
                 }
                 let mut output = egui::FullOutput::default();
@@ -828,9 +920,9 @@ mod grouped_rows_tests {
                         },
                         |ui| {
                             if report_page {
-                                report(ui, &mut state);
+                                report(ui, JA, &state);
                             } else {
-                                steamvr(ui, &state.release);
+                                steamvr(ui, JA, &state.release);
                             }
                         },
                     );
@@ -879,6 +971,13 @@ mod beta_tests {
     use super::*;
     use egui::epaint::{ClippedShape, Shape};
 
+    const JA: Language = Language::Ja;
+    const SAVE_ERROR_TEXT: &str = "設定を保存できませんでした";
+    const BETA_LABEL: &str = "ベータ版を受け取る";
+    const BETA_DESCRIPTION: &str = "試験的な機能を先に使えますが、不具合が残っていることがあります";
+    const BETA_WAITING: &str = "次の安定版が出たら通知します";
+    const STABLE_PAGE_LABEL: &str = "安定版のページを開く";
+
     fn context() -> egui::Context {
         let context = egui::Context::default();
         context.set_fonts(crate::ui::desktop::fonts::load().expect("Windows Japanese UI fonts"));
@@ -899,7 +998,7 @@ mod beta_tests {
                 events,
                 ..Default::default()
             },
-            |ui| action = version(ui, running, state),
+            |ui| action = version(ui, JA, running, state),
         );
         output.textures_delta.clear();
         (action, output)
@@ -982,7 +1081,7 @@ mod beta_tests {
                         )),
                         ..Default::default()
                     },
-                    |ui| assert_eq!(report(ui, &mut state), None),
+                    |ui| assert_eq!(report(ui, JA, &state), None),
                 );
                 output.textures_delta.clear();
             }
@@ -1278,7 +1377,7 @@ mod beta_tests {
             if text.galley.text().contains("（ベータ版）")))
         );
         assert_eq!(
-            openut::text::main_window::new_version(openut::language::Language::Ja),
+            openut::text::main_window::new_version(JA),
             "新しいバージョンがあります"
         );
     }

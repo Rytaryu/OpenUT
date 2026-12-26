@@ -990,6 +990,7 @@ fn full_display_serials_never_become_power_or_setup_guidance_tails() {
         blocked: None,
     };
     let notice = crate::ui::power::failure_notice(
+        Language::Ja,
         &shown.devices[1],
         Some(PowerAction::Off {
             slot: Slot::new(1).unwrap(),

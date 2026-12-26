@@ -5,6 +5,8 @@ use eframe::egui::{
 };
 use openut::language::Language;
 use openut::run::exit_io::{ExitSnapshot, ExitStage};
+use openut::text::{self, common, dialogs};
+use openut_core::tracker::HubNumber;
 
 use super::shell::{Request, Response, TrialState, WindowVisibility};
 pub(super) use crate::ui::exit::Action;
@@ -26,16 +28,24 @@ const INK_2: Color32 = Color32::from_rgb(
     crate::ui::style::INK_2[1],
     crate::ui::style::INK_2[2],
 );
-const CANCEL: &str = "キャンセル";
-const RESTART: &str = "OpenUTを再起動";
-const POWER_OFF: &str = "電源を切って終了";
-const FINISH: &str = "終了";
+
+/// A tracker that stayed on. It gets its name when the dialog is drawn.
+struct Failure {
+    number: Option<HubNumber>,
+    tail: Option<String>,
+}
+
+impl Failure {
+    fn name(&self, language: Language) -> String {
+        text::tracker_name(language, self.number, self.tail.as_deref())
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Dialog {
     state: DialogState,
     focus_changed: bool,
-    failures: Vec<String>,
+    failures: Vec<Failure>,
 }
 
 impl Dialog {
@@ -76,7 +86,7 @@ impl Dialog {
         match snapshot.stage {
             ExitStage::Complete => self.state.power_complete(),
             ExitStage::Failed if self.state.power_failed() => {
-                self.failures = failure_names(snapshot);
+                self.failures = failures(snapshot);
                 self.focus_changed = true;
                 true
             }
@@ -92,7 +102,7 @@ impl Dialog {
         self.state.update_ready();
     }
 
-    pub(super) fn draw(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+    pub(super) fn draw(&mut self, ui: &mut egui::Ui, language: Language) -> Option<Action> {
         if matches!(self.state.phase, Phase::Idle | Phase::Ending) {
             return None;
         }
@@ -133,19 +143,23 @@ impl Dialog {
                     heading(
                         ui,
                         if power_off {
-                            "トラッカーの電源が入っています"
+                            dialogs::trackers_are_on(language)
                         } else {
-                            "OpenUTを終了しますか？"
+                            dialogs::quit_question(language)
                         },
                     );
                     ui.add_space(24.0);
                     buttons(
                         ui,
                         &[
-                            (CANCEL, Action::Cancel, false),
-                            (RESTART, Action::Restart, false),
+                            (dialogs::cancel(language), Action::Cancel, false),
+                            (dialogs::restart(language), Action::Restart, false),
                             (
-                                if power_off { POWER_OFF } else { FINISH },
+                                if power_off {
+                                    dialogs::power_off_and_quit(language)
+                                } else {
+                                    common::quit(language)
+                                },
                                 if power_off {
                                     Action::PowerOff
                                 } else {
@@ -161,7 +175,7 @@ impl Dialog {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         ui.add(egui::Spinner::new().size(20.0).color(INK_2));
-                        heading(ui, "トラッカーの電源を切っています");
+                        heading(ui, common::powering_off(language));
                     });
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(80));
@@ -170,10 +184,10 @@ impl Dialog {
                 Phase::Failed => {
                     heading(
                         ui,
-                        &format!(
-                            "{}台のトラッカーの電源を切れませんでした",
-                            self.failures.len()
-                        ),
+                        &match self.failures.len() {
+                            1 => dialogs::power_off_failed_one(language, 1),
+                            count => dialogs::power_off_failed_many(language, count),
+                        },
                     );
                     ui.add_space(12.0);
                     egui::Frame::NONE
@@ -182,19 +196,23 @@ impl Dialog {
                         .inner_margin(Margin::symmetric(12, 6))
                         .show(ui, |ui| {
                             ui.set_width(CONTENT - 24.0);
-                            for name in &self.failures {
-                                failure_row(ui, name);
+                            for failure in &self.failures {
+                                failure_row(ui, &failure.name(language));
                             }
                         });
                     ui.add_space(12.0);
                     ui.label(
-                        RichText::new("トラッカーの電源ボタンで切ってください")
+                        RichText::new(common::use_power_button(language))
                             .font(font(14.0, false))
                             .color(INK_2)
                             .line_height(Some(20.0)),
                     );
                     ui.add_space(24.0);
-                    buttons(ui, &[(FINISH, Action::Finish, true)], focus_changed)
+                    buttons(
+                        ui,
+                        &[(common::quit(language), Action::Finish, true)],
+                        focus_changed,
+                    )
                 }
                 Phase::Idle | Phase::Ending => None,
             }
@@ -216,25 +234,17 @@ impl Dialog {
     }
 }
 
-fn failure_names(snapshot: &ExitSnapshot) -> Vec<String> {
-    // The sentences of this dialog are still Japanese in every language.
+fn failures(snapshot: &ExitSnapshot) -> Vec<Failure> {
+    // Only the numbers and the serial tails are read, the same in every language.
     let shown = view::window(Language::Ja, &snapshot.display, 60);
     shown
         .devices
         .iter()
         .enumerate()
-        .filter_map(|(index, device)| {
-            if !snapshot.failed_rows.contains(&index) {
-                return None;
-            }
-            let number = device
-                .name
-                .strip_prefix("VIVE Ultimate Tracker ")
-                .unwrap_or("");
-            Some(match device.notice_tail {
-                Some(tail) => format!("トラッカー{number}（…{tail}）"),
-                None => format!("トラッカー{number}"),
-            })
+        .filter(|(index, _)| snapshot.failed_rows.contains(index))
+        .map(|(_, device)| Failure {
+            number: device.number,
+            tail: device.notice_tail.map(str::to_owned),
         })
         .collect()
 }
@@ -260,7 +270,10 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 }
 
 fn failure_row(ui: &mut egui::Ui, name: &str) {
-    let (prefix, tail) = name.find('（').map_or((name, ""), |at| name.split_at(at));
+    // The serial tail moves to a line of its own when the name does not fit.
+    let (prefix, tail) = name
+        .find(['（', '('])
+        .map_or((name, ""), |at| name.split_at(at));
     let measure = |text: &str| {
         ui.painter()
             .layout_no_wrap(text.into(), font(14.0, false), INK)
@@ -324,6 +337,12 @@ fn buttons(ui: &mut egui::Ui, buttons: &[(&str, Action, bool)], focus: bool) -> 
 mod tests {
     use super::*;
 
+    const JA: Language = Language::Ja;
+    const CANCEL: &str = "キャンセル";
+    const RESTART: &str = "OpenUTを再起動";
+    const POWER_OFF: &str = "電源を切って終了";
+    const FINISH: &str = "終了";
+
     fn snapshot(stage: ExitStage) -> ExitSnapshot {
         ExitSnapshot {
             can_power_off: true,
@@ -337,7 +356,7 @@ mod tests {
     fn failed_names_follow_frozen_row_order_and_hide_full_serials() {
         use openut_core::display::DeviceRow;
         use openut_core::state::Connection;
-        use openut_core::tracker::{HubNumber, Serial, TrackerLabel};
+        use openut_core::tracker::{Serial, TrackerLabel};
         let mut snapshot = snapshot(ExitStage::Failed);
         for (index, serial) in ["SYNTHETIC-A001", "AB12", "SYNTHETIC-B003"]
             .iter()
@@ -372,7 +391,10 @@ mod tests {
         }
         snapshot.failed_rows = vec![2, 1, 0];
         assert_eq!(
-            failure_names(&snapshot),
+            failures(&snapshot)
+                .iter()
+                .map(|failure| failure.name(JA))
+                .collect::<Vec<_>>(),
             vec![
                 "トラッカー1（…A001）",
                 "トラッカー2",
@@ -406,7 +428,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                action = dialog.draw(ui);
+                action = dialog.draw(ui, JA);
             },
         );
         output.textures_delta.clear();
@@ -459,7 +481,10 @@ mod tests {
             let mut dialog = Dialog {
                 state,
                 failures: (1..=count)
-                    .map(|n| format!("トラッカー{n}（…000{n}）"))
+                    .map(|n| Failure {
+                        number: Some(HubNumber(n)),
+                        tail: Some(format!("000{n}")),
+                    })
                     .collect(),
                 ..Default::default()
             };
@@ -486,7 +511,7 @@ mod tests {
             let height = match phase {
                 Phase::Choosing { .. } => 128.0,
                 Phase::Powering => 70.0,
-                Phase::Failed => 184.0 + count as f32 * 24.0,
+                Phase::Failed => 184.0 + f32::from(count) * 24.0,
                 Phase::Idle | Phase::Ending => unreachable!(),
             };
             assert!((panel.height() - height).abs() <= 0.01);

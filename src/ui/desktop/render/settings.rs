@@ -2,12 +2,23 @@ pub(in crate::ui::desktop) mod release;
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use openut::config::{EstimateMode, NotifyConfig};
+use openut::language::Language;
+use openut::text::{common, settings};
 
 use super::{BG, IDLE, INK, INK_2, LINE, PANEL, PANEL_2, focus_ring, font, label};
 
 use crate::ui::view::settings::{
-    FrequencyView, SAVE_ERROR_TEXT, SettingRow, SettingsPage, SettingsState, pages_for,
+    FrequencyView, SettingRow, SettingsPage, SettingsState, pages_for,
 };
+
+/// What the settings screen shows besides the values that people change.
+#[derive(Clone, Copy)]
+pub(in crate::ui::desktop) struct SettingsView<'a> {
+    pub(in crate::ui::desktop) language: Language,
+    pub(in crate::ui::desktop) version: &'a str,
+    pub(in crate::ui::desktop) rows: &'a [SettingRow],
+    pub(in crate::ui::desktop) frequency: Option<FrequencyView>,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(in crate::ui::desktop) struct SettingsResponse {
@@ -19,13 +30,12 @@ pub(in crate::ui::desktop) struct SettingsResponse {
 
 pub(in crate::ui::desktop) fn settings(
     ui: &mut egui::Ui,
+    view: SettingsView<'_>,
     state: &mut SettingsState,
     notify: &mut NotifyConfig,
     autostart: &mut bool,
-    version: &str,
-    rows: &[SettingRow],
-    frequency: Option<FrequencyView>,
 ) -> SettingsResponse {
+    let language = view.language;
     let mut result = SettingsResponse {
         closed: ui.is_enabled()
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)),
@@ -41,7 +51,7 @@ pub(in crate::ui::desktop) fn settings(
         label(
             ui.painter(),
             back_rect.right_center() + vec2(8.0, 0.0),
-            "設定",
+            common::settings(language),
             22.0,
             true,
             INK,
@@ -49,10 +59,11 @@ pub(in crate::ui::desktop) fn settings(
         let button = super::hover_text(
             ui.interact(back_rect, ui.scope_id().with("back"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand),
-            "戻る",
+            common::back(language),
         );
-        button
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "戻る"));
+        button.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), common::back(language))
+        });
         if button.hovered() {
             ui.painter().rect_filled(back_rect, 6, PANEL_2);
         }
@@ -79,10 +90,10 @@ pub(in crate::ui::desktop) fn settings(
             ui.vertical(|ui| {
                 for &option in pages_for(state.release.integrated) {
                     let name = match option {
-                        SettingsPage::General => "全般",
+                        SettingsPage::General => settings::general(language),
                         SettingsPage::SteamVr => "SteamVR",
-                        SettingsPage::Report => "問題の報告",
-                        SettingsPage::Version => "バージョン情報",
+                        SettingsPage::Report => settings::report(language),
+                        SettingsPage::Version => settings::version(language),
                     };
                     if tab(ui, name, state.page == option) {
                         state.change_page(option);
@@ -94,16 +105,16 @@ pub(in crate::ui::desktop) fn settings(
                     match state.page {
                         SettingsPage::General => {
                             (result.frequency, result.estimate_mode) =
-                                general_settings(ui, notify, autostart, rows, state, frequency);
+                                general_settings(ui, view, notify, autostart, state);
                         }
                         SettingsPage::Version => {
-                            result.action = release::version(ui, version, state);
+                            result.action = release::version(ui, language, view.version, state);
                         }
                         SettingsPage::SteamVr => {
-                            result.action = release::steamvr(ui, &state.release);
+                            result.action = release::steamvr(ui, language, &state.release);
                         }
                         SettingsPage::Report => {
-                            result.action = release::report(ui, state);
+                            result.action = release::report(ui, language, state);
                         }
                     }
                 });
@@ -142,19 +153,25 @@ fn tab(ui: &mut egui::Ui, name: &str, selected: bool) -> bool {
 
 fn general_settings(
     ui: &mut egui::Ui,
+    view: SettingsView<'_>,
     notify: &mut NotifyConfig,
     autostart: &mut bool,
-    rows: &[SettingRow],
-    state: &mut SettingsState,
-    frequency: Option<FrequencyView>,
+    state: &SettingsState,
 ) -> (Option<u8>, Option<EstimateMode>) {
+    let SettingsView {
+        language,
+        rows,
+        frequency,
+        ..
+    } = view;
     let save_error = state.save_error;
     if rows.contains(&SettingRow::Startup) {
         switches(
             ui,
+            language,
             [(
                 SettingRow::Startup,
-                "Windowsの起動時にOpenUTを起動する",
+                settings::start_with_windows(language),
                 autostart,
             )],
             save_error,
@@ -165,18 +182,18 @@ fn general_settings(
     if rows.contains(&SettingRow::SteamVrNotification) {
         notifications.push((
             SettingRow::SteamVrNotification,
-            "VRの中に通知を表示する",
+            settings::notify_in_vr(language),
             &mut notify.steamvr,
         ));
     }
     if rows.contains(&SettingRow::DesktopNotification) {
         notifications.push((
             SettingRow::DesktopNotification,
-            "デスクトップに通知を表示する",
+            settings::notify_on_desktop(language),
             &mut notify.desktop,
         ));
     }
-    switches(ui, notifications, save_error);
+    switches(ui, language, notifications, save_error);
     let estimate = rows.contains(&SettingRow::EstimateMode);
     let power = rows.contains(&SettingRow::PowerFrequency);
     if !estimate && !power {
@@ -197,10 +214,16 @@ fn general_settings(
     let selected = if estimate {
         let row = Rect::from_min_size(panel.min, vec2(panel.width(), 52.0));
         let mut enabled = state.estimate_mode == EstimateMode::Estimate;
-        switch_row(ui, row, ESTIMATE_LABEL, &mut enabled);
+        switch_row(
+            ui,
+            language,
+            row,
+            settings::estimate_position(language),
+            &mut enabled,
+        );
         top += 52.0;
         if save_error == Some(SettingRow::EstimateMode) {
-            inline_error(ui, row, SAVE_ERROR_TEXT);
+            inline_error(ui, row, common::save_failed(language));
             top += 28.0;
         }
         let next = if enabled {
@@ -220,6 +243,7 @@ fn general_settings(
         let row = Rect::from_min_size(pos2(panel.left(), top), vec2(panel.width(), 52.0));
         frequency_controls(
             ui,
+            language,
             row,
             frequency,
             save_error == Some(SettingRow::PowerFrequency),
@@ -230,18 +254,18 @@ fn general_settings(
     (frequency, selected)
 }
 
-const ESTIMATE_LABEL: &str = "トラッキング喪失時にトラッカー位置を推定する";
-
 fn frequency_controls(
     ui: &mut egui::Ui,
+    language: Language,
     row: Rect,
     frequency: FrequencyView,
     save_error: bool,
 ) -> Option<u8> {
+    let name = settings::power_frequency(language);
     label(
         ui.painter(),
         row.left_center() + vec2(20.0, 0.0),
-        "電源周波数",
+        name,
         14.0,
         false,
         INK,
@@ -253,7 +277,7 @@ fn frequency_controls(
         ui.scope_id().with("frequency_group"),
         Sense::focusable_noninteractive(),
     );
-    group.widget_info(|| egui::WidgetInfo::labeled(egui::Role::RadioGroup, true, "電源周波数"));
+    group.widget_info(|| egui::WidgetInfo::labeled(egui::Role::RadioGroup, true, name));
     let ids = [
         ui.scope_id().with(("frequency", 50_u8)),
         ui.scope_id().with(("frequency", 60_u8)),
@@ -341,10 +365,10 @@ fn frequency_controls(
     }
     let mut note_row = row;
     if save_error {
-        inline_error(ui, note_row, SAVE_ERROR_TEXT);
+        inline_error(ui, note_row, common::save_failed(language));
         note_row = note_row.translate(vec2(0.0, 28.0));
     }
-    if let Some(text) = frequency.pending_notice() {
+    if let Some(text) = frequency.pending_notice(language) {
         inline_notice(ui, note_row, text, crate::ui::view::DeviceTone::Waiting);
     }
     selected
@@ -352,6 +376,7 @@ fn frequency_controls(
 
 fn switches<'a>(
     ui: &mut egui::Ui,
+    language: Language,
     rows: impl IntoIterator<Item = (SettingRow, &'static str, &'a mut bool)>,
     save_error: Option<SettingRow>,
 ) {
@@ -377,16 +402,22 @@ fn switches<'a>(
                 .hline(panel.x_range(), top, Stroke::new(1.0, LINE));
         }
         let row = Rect::from_min_size(pos2(panel.left(), top), vec2(width, 52.0));
-        switch_row(ui, row, name, value);
+        switch_row(ui, language, row, name, value);
         top += 52.0;
         if save_error == Some(kind) {
-            inline_error(ui, row, SAVE_ERROR_TEXT);
+            inline_error(ui, row, common::save_failed(language));
             top += 28.0;
         }
     }
 }
 
-fn switch_row(ui: &mut egui::Ui, row: Rect, name: &'static str, value: &mut bool) {
+fn switch_row(
+    ui: &mut egui::Ui,
+    language: Language,
+    row: Rect,
+    name: &'static str,
+    value: &mut bool,
+) {
     let toggle = Rect::from_min_size(row.right_center() - vec2(56.0, 10.0), vec2(40.0, 20.0));
     let response = ui
         .interact(row.shrink(3.0), ui.scope_id().with(name), Sense::click())
@@ -404,7 +435,11 @@ fn switch_row(ui: &mut egui::Ui, row: Rect, name: &'static str, value: &mut bool
         false,
         INK,
     );
-    let word = if *value { "オン" } else { "オフ" };
+    let word = if *value {
+        settings::on(language)
+    } else {
+        settings::off(language)
+    };
     p.text(
         pos2(toggle.left() - 12.0, toggle.center().y),
         Align2::RIGHT_CENTER,
@@ -456,7 +491,26 @@ mod tests {
     use eframe::egui::{Pos2, Shape};
 
     use super::*;
-    use crate::ui::view::settings::{FREQUENCY_PENDING_TEXT, general_rows, version_text};
+    use crate::ui::licenses::OpenError;
+    use crate::ui::view::settings::{general_rows, version_text};
+
+    const JA: Language = Language::Ja;
+    const SAVE_ERROR_TEXT: &str = "設定を保存できませんでした";
+    const FREQUENCY_PENDING_TEXT: &str = "トラッカーの電源を入れ直すと切り替わります";
+    const ESTIMATE_LABEL: &str = "トラッキング喪失時にトラッカー位置を推定する";
+
+    fn view<'a>(
+        version: &'a str,
+        rows: &'a [SettingRow],
+        frequency: Option<FrequencyView>,
+    ) -> SettingsView<'a> {
+        SettingsView {
+            language: JA,
+            version,
+            rows,
+            frequency,
+        }
+    }
 
     fn version_info(development: bool) -> openut::build_info::BuildInfo<'static> {
         use openut::build_info::{BuildInfo, BuildKind};
@@ -497,12 +551,10 @@ mod tests {
                     .add_enabled_ui(false, |ui| {
                         settings(
                             ui,
+                            view("0.1.0", general_rows(false, false, false), None),
                             &mut state,
                             &mut notify,
                             &mut autostart,
-                            "0.1.0",
-                            general_rows(false, false, false),
-                            None,
                         )
                     })
                     .inner;
@@ -529,12 +581,10 @@ mod tests {
                 let rows = general_rows(state.release.integrated, false, false);
                 settings(
                     ui,
+                    view(&version_text(version_info(trial)), rows, None),
                     &mut state,
                     &mut notify,
                     &mut autostart,
-                    &version_text(version_info(trial)),
-                    rows,
-                    None,
                 );
             },
         );
@@ -599,12 +649,14 @@ mod tests {
             |ui| {
                 result = settings(
                     ui,
+                    view(
+                        "0.1.0（試し用）",
+                        general_rows(true, true, true),
+                        Some(frequency),
+                    ),
                     state,
                     &mut notify,
                     &mut autostart,
-                    "0.1.0（試し用）",
-                    general_rows(true, true, true),
-                    Some(frequency),
                 );
             },
         );
@@ -813,7 +865,7 @@ mod tests {
             };
             assert_eq!(released.estimate_mode, Some(next));
             assert_eq!(state.estimate_mode, mode);
-            state.save_result(SettingRow::EstimateMode, Err("denied write".to_owned()));
+            state.save_result(SettingRow::EstimateMode, false);
             let (_, shapes) = frequency_frame(&ctx, 1_000.0, &mut state, frequency, Vec::new());
             assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), 1);
             assert_eq!(state.estimate_mode, mode);
@@ -1153,15 +1205,18 @@ mod tests {
             for trial in [false, true] {
                 for error in [
                     None,
-                    Some("ライセンスのファイルが見つかりません"),
-                    Some("ライセンスのフォルダーを開けませんでした"),
+                    Some((OpenError::Missing, "ライセンスのファイルが見つかりません")),
+                    Some((
+                        OpenError::NotOpened,
+                        "ライセンスのフォルダーを開けませんでした",
+                    )),
                 ] {
                     let shapes = paint(
                         width,
                         SettingsState {
                             page: SettingsPage::Version,
                             save_error: Some(SettingRow::Startup),
-                            license_error: error,
+                            license_error: error.map(|(error, _)| error),
                             ..Default::default()
                         },
                         trial,
@@ -1190,7 +1245,7 @@ mod tests {
                     }
                     assert_eq!(text_count(&shapes, "確かめる前の命令を使う"), 0);
                     assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), 0);
-                    if let Some(error) = error {
+                    if let Some((_, error)) = error {
                         let rect = text_rect(&shapes, error);
                         assert!(links.contains_rect(rect));
                         assert_eq!(rect.left(), links.left() + 44.0);
