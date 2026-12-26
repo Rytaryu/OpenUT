@@ -340,7 +340,9 @@ fn select_recordings(
             let Some(at) = segment_end(&segment) else {
                 continue;
             };
-            if !(0..=86_400_000).contains(&now_ms.saturating_sub(at)) {
+            // The UI captures now before the worker reads an active segment.
+            // Future ends can also follow a clock rollback; exclude only old ends.
+            if now_ms.saturating_sub(at) > 86_400_000 {
                 continue;
             }
             let size = open(&segment).and_then(|mut input| {
