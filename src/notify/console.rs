@@ -42,7 +42,7 @@ pub(crate) fn notice_line(notice: &Notice, tracking_wait_s: u64) -> Option<Strin
     let NoticeText {
         mut headline,
         action,
-    } = notice_text(notice, tracking_wait_s)?;
+    } = notice_text(crate::language::Language::Ja, notice, tracking_wait_s)?;
     if notice.repetitions > 1 {
         headline.push_str(&format!("（{}回）", notice.repetitions));
     }

@@ -6,6 +6,8 @@ use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2
 use openut_runtime::setup::{SetupView, scan::ReachAngles};
 
 use super::model::{Picture, Room, ScanCue};
+use openut::language::Language;
+use openut::text;
 
 mod room;
 mod scan;
@@ -38,8 +40,10 @@ pub(super) struct Art {
 }
 
 impl Art {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_right(
         &mut self,
+        language: Language,
         ui: &egui::Ui,
         rect: Rect,
         picture: Picture,
@@ -66,6 +70,7 @@ impl Art {
             )
         {
             scenes::recovery(
+                language,
                 &canvas,
                 setup.stage == openut_runtime::setup::Stage::LowIntro,
                 now,
@@ -133,7 +138,7 @@ impl Art {
                 animate && blinking
             }
             Picture::HoldStill | Picture::Center | Picture::Lower | Picture::Raise => {
-                scenes::side(&canvas, picture, setup.level_ok, elapsed, animate);
+                scenes::side(language, &canvas, picture, setup.level_ok, elapsed, animate);
                 animate
                     && (picture == Picture::HoldStill
                         || matches!(picture, Picture::Lower | Picture::Raise) && elapsed < 0.6)
@@ -151,7 +156,7 @@ impl Art {
             }
             Picture::Result => {
                 if let Some(result) = &setup.result {
-                    room::result(&painter, rect, result);
+                    room::result(language, &painter, rect, result);
                 } else {
                     room::refining(&painter, rect, setup);
                 }
@@ -180,7 +185,13 @@ pub(super) fn paint_room(ui: &egui::Ui, rect: Rect, room: Room, setup: &SetupVie
 pub(super) const ROOM_ASPECT: f32 = 400.0 / 338.4;
 pub(super) const RECOVERY_ASPECT: f32 = 376.0 / 274.0;
 
-pub(super) fn paint_recovery(ui: &egui::Ui, rect: Rect, setup: &SetupView, animate: bool) {
+pub(super) fn paint_recovery(
+    language: Language,
+    ui: &egui::Ui,
+    rect: Rect,
+    setup: &SetupView,
+    animate: bool,
+) {
     // The approved crop is (12, 66)..(388, 340) of the existing 400-unit side figure.
     let painter = ui.painter().with_clip_rect(rect);
     let scale = rect.height() / 274.0;
@@ -190,6 +201,7 @@ pub(super) fn paint_recovery(ui: &egui::Ui, rect: Rect, setup: &SetupView, anima
         scale,
     };
     scenes::recovery(
+        language,
         &canvas,
         setup.stage == openut_runtime::setup::Stage::LowScan,
         ui.input(|input| input.time),

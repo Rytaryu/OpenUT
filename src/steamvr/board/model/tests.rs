@@ -77,21 +77,21 @@ fn main_roster_cards_drive_completion_and_keep_a_disconnected_saving_pair() {
         sample_count: 100,
     };
     input.devices = CalibrationDevices::build(&[], &rows, &trackers, now);
-    assert_eq!(screen(input).headline, "準備ができました");
+    assert_eq!(screen(Language::Ja, input).headline, "準備ができました");
     rows[1].connection = Connection::Disconnected;
     rows[1].state = Some(UserState::Fault);
     trackers[1].connected = false;
     trackers[1].slot = None;
     input.devices = CalibrationDevices::build(&[], &rows, &trackers, now);
     assert_eq!(
-        screen(input).action,
+        screen(Language::Ja, input).action,
         "線で囲んだトラッカーの案内を、メインウィンドウで確かめてください"
     );
     assert!(cards(input)[3].outlined);
     rows[0].state = Some(UserState::Waiting);
     input.devices = CalibrationDevices::build(&[], &rows, &trackers, now);
     assert_eq!(
-        screen(input).action,
+        screen(Language::Ja, input).action,
         "線で囲んだトラッカーを、カメラを外向きにして、胸の前に持ってください"
     );
     assert!(cards(input)[2].outlined);
@@ -134,10 +134,13 @@ fn needed_and_recalibration_show_two_steps_and_a_filled_start_for_every_start_me
             Some(CalibrationStart::LaserOnly),
             Some(CalibrationStart::ByButton),
         ] {
-            let shown = screen(CalibrationView {
-                start,
-                ..view(status)
-            });
+            let shown = screen(
+                Language::Ja,
+                CalibrationView {
+                    start,
+                    ..view(status)
+                },
+            );
             assert_eq!(shown.mark, Mark::Waiting);
             assert_eq!(shown.headline, headline);
             assert_eq!(shown.center, Center::Steps);
@@ -302,7 +305,7 @@ fn replaying_controller_arrivals_and_departures_keeps_the_two_slots_visible() {
             status,
             CalibrationStatus::Completed { .. } | CalibrationStatus::Calibrated
         ) {
-            assert_eq!(screen(input).mark, Mark::Waiting);
+            assert_eq!(screen(Language::Ja, input).mark, Mark::Waiting);
         }
     }
 }
@@ -314,7 +317,7 @@ fn collecting_only_changes_the_hint_line_and_offers_cancel() {
         (Some(CalibrationHint::Small), SMALL),
         (Some(CalibrationHint::Apart), APART),
     ] {
-        let shown = screen(collecting(hint, None));
+        let shown = screen(Language::Ja, collecting(hint, None));
         assert_eq!(shown.mark, Mark::Waiting);
         assert_eq!(shown.headline, "キャリブレーション中です");
         assert_eq!(shown.action, action);
@@ -332,7 +335,7 @@ fn collecting_only_changes_the_hint_line_and_offers_cancel() {
     }
     for hint in [None, Some("Small"), Some("Apart"), Some("Other"), Some("")] {
         assert_eq!(
-            hint_line(hint),
+            hint_line(Language::Ja, hint),
             match hint {
                 Some("Small") => SMALL,
                 Some("Apart") => APART,
@@ -344,7 +347,7 @@ fn collecting_only_changes_the_hint_line_and_offers_cancel() {
 
 #[test]
 fn saving_and_calibrated_have_no_steps_or_failure_emphasis() {
-    let saving = screen(view(CalibrationStatus::Saving));
+    let saving = screen(Language::Ja, view(CalibrationStatus::Saving));
     assert_eq!(saving.mark, Mark::Waiting);
     assert_eq!(saving.headline, "キャリブレーション中です");
     assert_eq!(saving.action, "そのまま待ってください");
@@ -352,7 +355,7 @@ fn saving_and_calibrated_have_no_steps_or_failure_emphasis() {
     assert_eq!(saving.button, None);
     assert_eq!(saving.highlighted_step, None);
 
-    let calibrated = screen(view(CalibrationStatus::Calibrated));
+    let calibrated = screen(Language::Ja, view(CalibrationStatus::Calibrated));
     assert_eq!(calibrated.mark, Mark::Waiting);
     assert_eq!(calibrated.headline, "キャリブレーション済みです");
     assert_eq!(calibrated.action, "位置がずれたら、やり直してください");
@@ -430,10 +433,13 @@ fn every_current_failure_uses_the_approved_action_and_step() {
             Some(CalibrationStart::LaserOnly),
             Some(CalibrationStart::ByButton),
         ] {
-            let shown = screen(CalibrationView {
-                start,
-                ..view(CalibrationStatus::Failed(reason))
-            });
+            let shown = screen(
+                Language::Ja,
+                CalibrationView {
+                    start,
+                    ..view(CalibrationStatus::Failed(reason))
+                },
+            );
             assert_eq!(shown.mark, Mark::Fault, "{reason:?}");
             assert_eq!(shown.headline, "キャリブレーションできませんでした");
             assert_eq!(shown.action, action, "{reason:?}");
@@ -466,10 +472,13 @@ fn every_current_failure_uses_the_approved_action_and_step() {
 #[test]
 fn save_failure_preserves_previous_result_copy_and_retries_the_save_only() {
     for has_calibration in [false, true] {
-        let shown = screen(CalibrationView {
-            has_calibration,
-            ..view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed))
-        });
+        let shown = screen(
+            Language::Ja,
+            CalibrationView {
+                has_calibration,
+                ..view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed))
+            },
+        );
         assert_eq!(shown.mark, Mark::Fault);
         assert_eq!(shown.headline, "結果を保存できませんでした");
         assert_eq!(
@@ -505,7 +514,7 @@ fn unknown_failure_names_and_missing_reason_show_retry_steps_without_a_frame() {
         Some(""),
         Some("constructor"),
     ] {
-        let shown = failure(reason, true);
+        let shown = failure(Language::Ja, reason, true);
         assert_eq!(shown.mark, Mark::Fault);
         assert_eq!(shown.headline, "キャリブレーションできませんでした");
         assert_eq!(shown.action, "もう一度、ゆっくり八の字を描いてください");
@@ -581,7 +590,7 @@ fn completion_uses_waiting_then_fault_then_ready_and_ignores_disconnected_tracke
                 state,
             ));
         }
-        let shown = screen(input);
+        let shown = screen(Language::Ja, input);
         assert_eq!(
             (shown.mark, shown.headline, shown.action),
             (mark, headline, action)
@@ -598,7 +607,7 @@ fn completion_uses_waiting_then_fault_then_ready_and_ignores_disconnected_tracke
         );
         let completed_cards = cards(input);
         input.status = CalibrationStatus::Calibrated;
-        let calibrated = screen(input);
+        let calibrated = screen(Language::Ja, input);
         assert_eq!(calibrated.mark, mark);
         assert_eq!(calibrated.headline, "キャリブレーション済みです");
         assert_eq!(
@@ -610,18 +619,21 @@ fn completion_uses_waiting_then_fault_then_ready_and_ignores_disconnected_tracke
             }
         );
         assert_eq!(calibrated.button, None);
-        assert_eq!(calibrated.side, Some(restart_button()));
+        assert_eq!(calibrated.side, Some(restart_button(Language::Ja)));
         assert_eq!(cards(input), completed_cards);
-        let retry = screen_for(input, true);
+        let retry = screen_for(Language::Ja, input, true);
         assert_eq!(retry.headline, "キャリブレーションをやり直します");
         assert_eq!(retry.mark, Mark::Waiting);
-        assert_eq!(retry.action, screen(view(CalibrationStatus::Needed)).action);
+        assert_eq!(
+            retry.action,
+            screen(Language::Ja, view(CalibrationStatus::Needed)).action
+        );
         assert_eq!(
             retry.step_labels,
-            screen(view(CalibrationStatus::Needed)).step_labels
+            screen(Language::Ja, view(CalibrationStatus::Needed)).step_labels
         );
         assert_eq!(retry.center, Center::Steps);
-        assert_eq!(retry.button, Some(start_button()));
+        assert_eq!(retry.button, Some(start_button(Language::Ja)));
         assert_eq!(
             retry.side,
             Some(Button {
@@ -809,7 +821,10 @@ fn retry_presentation_is_only_available_while_calibrated() {
         },
     ] {
         let input = view(status);
-        assert_eq!(screen_for(input, true), screen(input));
+        assert_eq!(
+            screen_for(Language::Ja, input, true),
+            screen(Language::Ja, input)
+        );
         assert_eq!(cards_for(input, true), cards(input));
     }
 }

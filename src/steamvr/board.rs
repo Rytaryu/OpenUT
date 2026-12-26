@@ -9,6 +9,7 @@ pub use crate::calib_attempt::DashboardDiagnostics;
 use pixels::DashboardFont as Font;
 
 use crate::calib_flow::{CalibrationStatus, CalibrationView};
+use crate::language::Language;
 
 use super::client::{
     Client, ClientState, CreatedOverlay, ImagePath, MouseEvent, MouseEventKind, OverlayCommand,
@@ -78,11 +79,21 @@ impl Dashboard {
         state: ClientState,
         view: &CalibrationView,
     ) -> Result<(), BoardError> {
+        let language = crate::language::current();
+        if self.overlay.language != Some(language) {
+            self.overlay.language = Some(language);
+            self.overlay.pacing.force = true;
+        }
         let widths = self
             .overlay
             .shown
             .map(|shown| {
-                pixels::button_text_widths(&self.font, shown, self.overlay.shown_pre_retry)
+                pixels::button_text_widths(
+                    language,
+                    &self.font,
+                    shown,
+                    self.overlay.shown_pre_retry,
+                )
             })
             .unwrap_or([None; 2]);
         self.overlay.refresh_hover(widths);
@@ -95,12 +106,13 @@ impl Dashboard {
             |epoch, command| client.overlay_for_epoch(epoch, command),
             |view, pre_retry, frame, interval_ms, _hovered| match view {
                 Some(view) => pixels::board_with_controls(
+                    language,
                     &self.font,
                     view,
                     pre_retry,
                     frame,
                     interval_ms,
-                    pixels::hovered_buttons(&self.font, view, pre_retry, pointer),
+                    pixels::hovered_buttons(language, &self.font, view, pre_retry, pointer),
                 ),
                 None => pixels::thumbnail(),
             },
@@ -109,10 +121,13 @@ impl Dashboard {
 
     /// Only the primary press on the app's current dashboard can act.
     pub fn press(&mut self, state: ClientState, event: MouseEvent) -> Option<BoardAction> {
+        let language = self.overlay.language();
         let widths = self
             .overlay
             .shown
-            .map(|view| pixels::button_text_widths(&self.font, view, self.overlay.shown_pre_retry))
+            .map(|view| {
+                pixels::button_text_widths(language, &self.font, view, self.overlay.shown_pre_retry)
+            })
             .unwrap_or([None; 2]);
         self.overlay
             .press_at(self.origin.elapsed(), state, event, widths)
@@ -150,6 +165,7 @@ impl Dashboard {
 
 #[derive(Default)]
 struct BoardOverlay {
+    language: Option<Language>,
     epoch: Option<u64>,
     handles: Option<OverlayHandles>,
     stage: Stage,
@@ -411,6 +427,10 @@ enum Stage {
 }
 
 impl BoardOverlay {
+    fn language(&self) -> Language {
+        self.language.unwrap_or(Language::Ja)
+    }
+
     fn take_diagnostics(&mut self) -> DashboardDiagnostics {
         self.diagnostics_generation = self.diagnostics_generation.wrapping_add(1);
         self.diagnostics.take()
@@ -434,8 +454,8 @@ impl BoardOverlay {
         };
         if self
             .shown
-            .is_some_and(|shown| pixels::same_content(shown, view))
-            || matches!(self.stage, Stage::Paint(pending) if pixels::same_content(pending, view))
+            .is_some_and(|shown| pixels::same_content(self.language(), shown, view))
+            || matches!(self.stage, Stage::Paint(pending) if pixels::same_content(self.language(), pending, view))
         {
             return;
         }
@@ -457,7 +477,13 @@ impl BoardOverlay {
                 || !self.pacing.visible
                 || matches!(self.stage, Stage::Unavailable)
                 || self.shown.is_some_and(|shown| {
-                    pixels::same_screen(shown, self.shown_pre_retry, view, self.pre_retry)
+                    pixels::same_screen(
+                        self.language(),
+                        shown,
+                        self.shown_pre_retry,
+                        view,
+                        self.pre_retry,
+                    )
                 }))
     }
 
@@ -476,6 +502,7 @@ impl BoardOverlay {
             let diagnostics = std::mem::take(&mut self.diagnostics);
             let diagnostics_generation = self.diagnostics_generation;
             *self = Self {
+                language: self.language,
                 epoch,
                 diagnostics,
                 diagnostics_generation,
@@ -547,7 +574,13 @@ impl BoardOverlay {
             }
             let view = self.required.front().copied().unwrap_or(view);
             let changed = self.shown.is_none_or(|shown| {
-                !pixels::same_screen(shown, self.shown_pre_retry, view, self.pre_retry)
+                !pixels::same_screen(
+                    self.language(),
+                    shown,
+                    self.shown_pre_retry,
+                    view,
+                    self.pre_retry,
+                )
             });
             self.stage = if self.pacing.due(now, changed) {
                 Stage::Paint(view)
@@ -658,7 +691,7 @@ impl BoardOverlay {
                 if self
                     .required
                     .front()
-                    .is_some_and(|queued| pixels::same_content(*queued, view))
+                    .is_some_and(|queued| pixels::same_content(self.language(), *queued, view))
                 {
                     self.required.pop_front();
                 }
@@ -705,7 +738,7 @@ impl BoardOverlay {
         let Some(view) = self.shown else {
             return [None; 2];
         };
-        let screen = model::screen_for(view, self.shown_pre_retry);
+        let screen = model::screen_for(self.language(), view, self.shown_pre_retry);
         std::array::from_fn(|index| {
             [screen.button, screen.side][index]
                 .zip(widths[index])
@@ -769,7 +802,7 @@ impl BoardOverlay {
             .iter()
             .position(|rect| rect.is_some_and(|rect| rect.contains(point.0, point.1)))?;
         let view = self.shown?;
-        let screen = model::screen_for(view, self.shown_pre_retry);
+        let screen = model::screen_for(self.language(), view, self.shown_pre_retry);
         let button = [screen.button, screen.side][index]?;
         match button.action {
             model::ButtonAction::Start => Some(BoardAction::Start),

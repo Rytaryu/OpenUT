@@ -148,6 +148,7 @@ fn draw(
         let mut current = ctx.run_ui(input, |ui| {
             bar.reserve(ui);
             setup::draw(
+                openut::language::Language::Ja,
                 ui,
                 view,
                 None,
@@ -172,14 +173,15 @@ fn lost_and_recovered_setup_text_fits_minimum_windows_with_system_fonts() {
     for (width, height) in [(1000.0, 632.0), (1120.0, 672.0)] {
         for dpi in [1.0, 1.5] {
             for (name, view) in snapshots() {
-                let screen = setup::model::present(&view, None).unwrap();
+                let screen =
+                    setup::model::present(openut::language::Language::Ja, &view, None).unwrap();
                 if setup::model::tracking_lost(&view) {
                     assert_eq!(
                         screen.heading.replace('|', ""),
                         "トラッカーが位置を見失いました"
                     );
                     assert_eq!(
-                        screen.detail.unwrap().replace('|', ""),
+                        screen.detail.as_deref().unwrap().replace('|', ""),
                         "胸の高さで、トラッカーをコンピューターに向けて、動かさずに持ってください"
                     );
                     assert!(screen.hint.is_none());
@@ -210,7 +212,7 @@ fn lost_and_recovered_setup_text_fits_minimum_windows_with_system_fonts() {
                 );
                 for (kind, source) in [
                     ("heading", Some(screen.heading.as_ref())),
-                    ("detail", screen.detail),
+                    ("detail", screen.detail.as_deref()),
                     ("hint", screen.hint),
                 ] {
                     if let Some(source) = source {

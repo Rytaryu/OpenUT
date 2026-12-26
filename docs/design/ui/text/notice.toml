@@ -1,0 +1,238 @@
+# 通知の文（docs/design/localization.md の 3.3、3.4、6 章）。
+# `|` は日本語の VR 通知で使う折り返しの候補。平文には表示しない。
+
+[tracking_not_started]
+place = "メインウィンドウの案内とトースト通知。太字の見出し"
+when = "トラッキングが始まらないとき。ほかの通知をまとめていない"
+ja = "トラッキングが始まりません"
+
+[tracking_not_started_one]
+place = "トースト通知。太字の見出し"
+when = "トラッキングが始まらないとき。ほかに 1 件の通知をまとめたとき。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["count"]
+ja = "トラッキングが始まりません|（ほか{count}件）"
+
+[tracking_not_started_many]
+place = "トースト通知。太字の見出し"
+when = "トラッキングが始まらないとき。ほかに 2 件以上の通知をまとめたとき。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["count"]
+ja = "トラッキングが始まりません|（ほか{count}件）"
+
+[tracking_still_not_started]
+place = "メインウィンドウの案内とトースト通知。太字の見出し"
+when = "電源を入れ直す案内のあとも、トラッキングが始まらないとき。ほかの通知をまとめていない"
+ja = "まだトラッキングが始まりません"
+
+[tracking_still_not_started_one]
+place = "トースト通知。太字の見出し"
+when = "電源を入れ直す案内のあとも、トラッキングが始まらないとき。ほかに 1 件の通知をまとめたとき。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["count"]
+ja = "まだトラッキングが始まりません|（ほか{count}件）"
+
+[tracking_still_not_started_many]
+place = "トースト通知。太字の見出し"
+when = "電源を入れ直す案内のあとも、トラッキングが始まらないとき。ほかに 2 件以上の通知をまとめたとき。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["count"]
+ja = "まだトラッキングが始まりません|（ほか{count}件）"
+
+[tracking_started]
+place = "トースト通知。太字の見出し"
+when = "始まらなかったトラッキングが始まったとき。ほかの通知をまとめていない"
+ja = "トラッキングが始まりました"
+
+[tracking_started_one]
+place = "トースト通知。太字の見出し"
+when = "始まらなかったトラッキングが始まったとき。ほかに 1 件の通知をまとめたとき。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["count"]
+ja = "トラッキングが始まりました|（ほか{count}件）"
+
+[tracking_started_many]
+place = "トースト通知。太字の見出し"
+when = "始まらなかったトラッキングが始まったとき。ほかに 2 件以上の通知をまとめたとき。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["count"]
+ja = "トラッキングが始まりました|（ほか{count}件）"
+
+[preparing_slowly]
+place = "メインウィンドウの案内とトースト通知。太字の見出し"
+when = "トラッカーの準備が長引いているとき。ほかの通知をまとめていない。{tracker} は common のトラッカーの呼び名"
+args = ["tracker"]
+ja = "{tracker}の準備に時間がかかっています"
+
+[preparing_slowly_one]
+place = "トースト通知。太字の見出し"
+when = "トラッカーの準備が長引いているとき。ほかに 1 件の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}の準備に時間がかかっています|（ほか{count}件）"
+
+[preparing_slowly_many]
+place = "トースト通知。太字の見出し"
+when = "トラッカーの準備が長引いているとき。ほかに 2 件以上の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}の準備に時間がかかっています|（ほか{count}件）"
+
+[tracker_not_started]
+place = "メインウィンドウの案内とトースト通知。太字の見出し"
+when = "カメラを外向きにする案内を出すとき。ほかの通知をまとめていない。{tracker} は common のトラッカーの呼び名"
+args = ["tracker"]
+ja = "{tracker}のトラッキングが始まりません"
+
+[tracker_not_started_one]
+place = "トースト通知。太字の見出し"
+when = "カメラを外向きにする案内を出すとき。ほかに 1 件の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}のトラッキングが始まりません|（ほか{count}件）"
+
+[tracker_not_started_many]
+place = "トースト通知。太字の見出し"
+when = "カメラを外向きにする案内を出すとき。ほかに 2 件以上の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}のトラッキングが始まりません|（ほか{count}件）"
+
+[connection_lost_one]
+place = "トースト通知と SteamVR の通知。太字の見出し"
+when = "トラッカーの接続が切れたとき。ほかに 1 件の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}|の接続が|切れました|（ほか{count}件）"
+
+[connection_lost_many]
+place = "トースト通知と SteamVR の通知。太字の見出し"
+when = "トラッカーの接続が切れたとき。ほかに 2 件以上の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}|の接続が|切れました|（ほか{count}件）"
+
+[connected]
+place = "メインウィンドウの案内とトースト通知。太字の見出し"
+when = "切れたトラッカーの接続が戻ったとき。ほかの通知をまとめていない。{tracker} は common のトラッカーの呼び名"
+args = ["tracker"]
+ja = "{tracker}がつながりました"
+
+[connected_one]
+place = "トースト通知。太字の見出し"
+when = "切れたトラッカーの接続が戻ったとき。ほかに 1 件の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}がつながりました|（ほか{count}件）"
+
+[connected_many]
+place = "トースト通知。太字の見出し"
+when = "切れたトラッカーの接続が戻ったとき。ほかに 2 件以上の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}がつながりました|（ほか{count}件）"
+
+[tracking_stopped]
+place = "メインウィンドウの案内とトースト通知。太字の見出し"
+when = "トラッキングが設定した時間以上止まったとき。ほかの通知をまとめていない。{tracker} は common のトラッカーの呼び名。{duration} は common の時間の長さ"
+args = ["tracker", "duration"]
+ja = "{tracker}のトラッキングが{duration}以上止まっています"
+
+[tracking_stopped_one]
+place = "トースト通知。太字の見出し"
+when = "トラッキングが設定した時間以上止まったとき。ほかに 1 件の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{duration} は common の時間の長さ。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "duration", "count"]
+ja = "{tracker}のトラッキングが{duration}以上止まっています|（ほか{count}件）"
+
+[tracking_stopped_many]
+place = "トースト通知。太字の見出し"
+when = "トラッキングが設定した時間以上止まったとき。ほかに 2 件以上の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{duration} は common の時間の長さ。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "duration", "count"]
+ja = "{tracker}のトラッキングが{duration}以上止まっています|（ほか{count}件）"
+
+[battery_low]
+place = "トースト通知と SteamVR の通知。太字の見出し"
+when = "電池が少なく、残りの割合が分からないとき。ほかの通知をまとめていない。{tracker} は common のトラッカーの呼び名"
+args = ["tracker"]
+ja = "{tracker}|の電池が|少なくなっています"
+
+[battery_low_one]
+place = "トースト通知と SteamVR の通知。太字の見出し"
+when = "電池が少なく、残りの割合が分からないとき。ほかに 1 件の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}|の電池が|少なくなっています|（ほか{count}件）"
+
+[battery_low_many]
+place = "トースト通知と SteamVR の通知。太字の見出し"
+when = "電池が少なく、残りの割合が分からないとき。ほかに 2 件以上の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "count"]
+ja = "{tracker}|の電池が|少なくなっています|（ほか{count}件）"
+
+[battery_low_percent]
+place = "トースト通知と SteamVR の通知。太字の見出し"
+when = "電池が少なく、残りの割合が分かるとき。ほかの通知をまとめていない。{tracker} は common のトラッカーの呼び名。{percent} は電池の残りの割合（%）"
+args = ["tracker", "percent"]
+ja = "{tracker}|の電池が|少なくなっています|（残り{percent}%）"
+
+[battery_low_percent_one]
+place = "トースト通知と SteamVR の通知。太字の見出し"
+when = "電池が少なく、残りの割合が分かるとき。ほかに 1 件の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{percent} は電池の残りの割合（%）。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "percent", "count"]
+ja = "{tracker}|の電池が|少なくなっています|（残り{percent}%）|（ほか{count}件）"
+
+[battery_low_percent_many]
+place = "トースト通知と SteamVR の通知。太字の見出し"
+when = "電池が少なく、残りの割合が分かるとき。ほかに 2 件以上の通知をまとめたとき。{tracker} は common のトラッカーの呼び名。{percent} は電池の残りの割合（%）。{count} は一緒にまとめた、ほかの通知の件数"
+args = ["tracker", "percent", "count"]
+ja = "{tracker}|の電池が|少なくなっています|（残り{percent}%）|（ほか{count}件）"
+
+[restart_tracker]
+place = "メインウィンドウの案内と通知。見出しの下"
+when = "トラッキングが始まらないとき。{tracker} は common のトラッカーの呼び名"
+args = ["tracker"]
+ja = "{tracker}の電源だけを入れ直してください"
+
+[restart_tracker_toast]
+place = "トースト通知。見出しの下"
+when = "トラッキングが始まらないとき。{tracker} は common のトラッカーの呼び名。文末の句点を含む。表示時に末尾を改行する"
+args = ["tracker"]
+ja = "{tracker}の電源だけを入れ直してください。"
+
+[wait_near_host]
+place = "メインウィンドウの案内と通知。見出しの下"
+when = "トラッカーの準備が長引くとき。{host} は common の呼び名で示す、★マークのトラッカー"
+args = ["host"]
+ja = "{host}の近くに置いて、待ってください"
+
+[wait_near_host_toast]
+place = "トースト通知。見出しの下"
+when = "トラッカーの準備が長引くとき。{host} は common の呼び名で示す、★マークのトラッカー。文末の句点を含む。表示時に末尾を改行する"
+args = ["host"]
+ja = "{host}の近くに置いて、待ってください。"
+
+[show_cameras]
+place = "メインウィンドウの案内と通知。見出しの下"
+when = "トラッキングが始まらず、トラッカーのカメラを向ける案内をするとき"
+ja = "カメラを外向きにして、胸の前に持ってください"
+
+[show_cameras_toast]
+place = "トースト通知。見出しの下"
+when = "トラッキングが始まらず、トラッカーのカメラを向ける案内をするとき。文末の句点を含む。表示時に末尾を改行する"
+ja = "カメラを外向きにして、胸の前に持ってください。"
+
+[check_power]
+place = "メインウィンドウの案内と通知。見出しの下"
+when = "トラッカーの接続が切れたとき"
+ja = "電源が入っているか確かめてください"
+
+[check_power_toast]
+place = "トースト通知。見出しの下"
+when = "トラッカーの接続が切れたとき。文末の句点を含む。表示時に末尾を改行する"
+ja = "電源が入っているか確かめてください。"
+
+[charge]
+place = "メインウィンドウの案内と通知。見出しの下"
+when = "電池が少ないとき"
+ja = "充電してください"
+
+[charge_toast]
+place = "トースト通知。見出しの下"
+when = "電池が少ないとき。文末の句点を含む。表示時に末尾を改行する"
+ja = "充電してください。"
+
+[check_camera_toast]
+place = "トースト通知。見出しの下"
+when = "トラッキングが設定した時間以上止まったとき。文末の句点を含む。表示時に末尾を改行する"
+ja = "カメラが隠れていないか、周りが暗くないかを確認してください。"
+
+[press_power_button_toast]
+place = "トースト通知。見出しの下"
+when = "トラッカーがスタンバイになったとき。文末の句点を含む。表示時に末尾を改行する"
+ja = "電源ボタンを押して、電源を入れてください。"
+

@@ -1,3 +1,4 @@
+use crate::language::Language;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 use crate::calib_flow::{CalibrationFailure, CalibrationHint};
@@ -290,7 +291,7 @@ fn start_method_changes_keep_the_pending_view_valid_and_the_laser_action_availab
     // The completed ByButton image is also the current LaserOnly image now.
     // No replacement upload is needed merely because the shortcut became unavailable.
     assert_eq!(board.shown, Some(pending));
-    assert!(pixels::same_content(pending, laser));
+    assert!(pixels::same_content(Language::Ja, pending, laser));
     assert!(board.uploads_settled(laser));
     assert_eq!(
         board.press(state, mouse(), Some(128.0)),
@@ -341,7 +342,7 @@ fn a_device_card_change_invalidates_the_provisional_dashboard_view() {
     current.devices.controllers[0].state =
         crate::calib_flow::devices::CalibrationDeviceState::Waiting;
     assert_ne!(previous, current);
-    assert!(!pixels::same_content(previous, current));
+    assert!(!pixels::same_content(Language::Ja, previous, current));
     let count = vr.attempts.len();
     vr.tick(&mut board, state, current).unwrap();
     assert_eq!(vr.attempts.len(), count + 1);
@@ -594,7 +595,14 @@ fn rasterizes_an_opaque_dashboard_when_a_local_japanese_font_is_available() {
     let Some(font) = font else {
         return;
     };
-    let initial = pixels::board(&font, view(CalibrationStatus::Needed), 0, 100, false);
+    let initial = pixels::board(
+        Language::Ja,
+        &font,
+        view(CalibrationStatus::Needed),
+        0,
+        100,
+        false,
+    );
     assert_eq!(initial.len(), 1280 * 720 * 4);
     assert!(
         initial
@@ -615,11 +623,11 @@ fn rasterizes_an_opaque_dashboard_when_a_local_japanese_font_is_available() {
         let mut current = view(status);
         // Keep the roster equally available even while the start policy is unknown.
         current.devices.controllers[0].id = Some(17);
-        let expected = pixels::board(&font, current, 0, 100, false);
+        let expected = pixels::board(Language::Ja, &font, current, 0, 100, false);
         for start in [None, Some(CalibrationStart::ByButton)] {
             current.start = start;
             assert_eq!(
-                pixels::board(&font, current, 0, 100, false),
+                pixels::board(Language::Ja, &font, current, 0, 100, false),
                 expected,
                 "the rendered instructions and filled button must match: {status:?} / {start:?}"
             );
@@ -1612,7 +1620,7 @@ fn left_controls_only_start_and_all_other_controls_keep_the_approved_right_geome
         (view(CalibrationStatus::Calibrated), false),
         (view(CalibrationStatus::Calibrated), true),
     ] {
-        let screen = model::screen_for(current, retry);
+        let screen = model::screen_for(Language::Ja, current, retry);
         if let Some(button) = screen.button {
             assert_eq!(button.action, model::ButtonAction::Start);
             assert_eq!(

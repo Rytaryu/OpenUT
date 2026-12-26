@@ -124,6 +124,30 @@ fn a_text_is_not_written_again_in_another_file() {
 /// The screens whose texts are all in the wording files, with the Japanese that
 /// stays in the code: the lines of the application log, which are not translated.
 const SCREENS: &[(&str, &[&str])] = &[
+    ("src/ui/setup.rs", &[]),
+    ("src/ui/setup/model.rs", &[]),
+    ("src/ui/setup/art.rs", &[]),
+    ("src/ui/setup/art/room.rs", &[]),
+    ("src/ui/setup/art/scenes.rs", &[]),
+    ("src/notify/message.rs", &[]),
+    ("src/notify/toast.rs", &[]),
+    (
+        "src/notify/steamvr.rs",
+        &[
+            "VR 内の通知をほかの画面より手前に表示する設定ができませんでした（{error}）。",
+            "SteamVR の応答を受け取れませんでした。",
+            "VR 通知のオーバーレイを作成できませんでした。",
+            "VR 通知を表示できませんでした。",
+            "VR 通知を非表示にできませんでした。",
+            "VR 通知のオーバーレイを解除できませんでした。",
+            "VR 通知の画像を SteamVR に渡せませんでした。",
+        ],
+    ),
+    ("src/steamvr/board/model.rs", &[]),
+    (
+        "src/steamvr/board/pixels.rs",
+        &["キャリブレーション動位置回設定重ね済終八字残秒保存結果容量確認準備片手下押描"],
+    ),
     (
         "src/autostart.rs",
         &[
@@ -189,10 +213,10 @@ fn without_tests(source: &str) -> &str {
         .match_indices("#[cfg(test)]")
         .map(|(at, _)| at)
         .find(|&at| {
-            source[at..]
-                .lines()
-                .nth(1)
-                .is_some_and(|line| line.starts_with("mod ") && line.ends_with('{'))
+            source[at..].lines().nth(1).is_some_and(|line| {
+                (line.starts_with("mod ") || line.starts_with("pub(super) mod "))
+                    && line.ends_with('{')
+            })
         })
         .map_or(source, |at| &source[..at])
 }
@@ -224,4 +248,16 @@ fn strings(source: &str) -> Vec<String> {
         }
     }
     found
+}
+
+#[test]
+fn test_module_visibility_does_not_hide_the_production_texts() {
+    for visibility in ["", "pub(super) "] {
+        let source = format!(
+            "const LABEL: &str = \"画面\";\n#[cfg(test)]\n{visibility}mod tests {{\nconst EXPECTED: &str = \"期待値\";\n}}"
+        );
+        assert_eq!(strings(without_tests(&source)), ["画面"]);
+    }
+    let source = "#[cfg(test)]\nfn helper() {}\nconst LABEL: &str = \"画面\";";
+    assert_eq!(strings(without_tests(source)), ["画面"]);
 }

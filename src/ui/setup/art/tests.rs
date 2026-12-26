@@ -1,3 +1,4 @@
+use openut::language::Language;
 use openut_runtime::setup::scan::ScanHeight;
 use openut_runtime::setup::{
     AreaOutcome, Failure, Setup, SetupArea, SetupConfig, Stage, StartSent,
@@ -34,7 +35,7 @@ fn paint(
     animate: bool,
 ) -> Vec<Shape> {
     let area = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
-    let screen = model::present(view, None).expect("visible setup stage");
+    let screen = model::present(Language::Ja, view, None).expect("visible setup stage");
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(area),
@@ -43,6 +44,7 @@ fn paint(
         },
         |ui| {
             art.paint_right(
+                Language::Ja,
                 ui,
                 area,
                 screen.picture,

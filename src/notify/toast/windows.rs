@@ -35,7 +35,12 @@ impl DesktopToast {
 
 impl NoticeSink for DesktopToast {
     fn push(&mut self, notice: &Notice) -> io::Result<()> {
-        let Some(text) = toast_text(notice, self.tracking_wait_s, self.identity) else {
+        let Some(text) = toast_text(
+            crate::language::current(),
+            notice,
+            self.tracking_wait_s,
+            self.identity,
+        ) else {
             return Ok(());
         };
         let mut toast = Toast::new(text.app_id).title(&text.title);

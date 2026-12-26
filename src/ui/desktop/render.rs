@@ -354,10 +354,7 @@ fn operations(
             common::pairing(language),
             main_window::new_pairing(language),
         ),
-        (
-            main_window::setup(language),
-            main_window::start_setup(language),
-        ),
+        (common::setup(language), main_window::start_setup(language)),
     ]
     .into_iter()
     .enumerate()

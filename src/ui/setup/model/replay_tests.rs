@@ -1,5 +1,6 @@
 //! The recorded loss must reach the same presentation as a fresh snapshot.
 
+use openut::language::Language;
 use std::collections::VecDeque;
 use std::io::Cursor;
 
@@ -109,10 +110,10 @@ fn recorded_host_loss_replaces_the_hint_and_ends_with_the_adopted_failure_copy()
             feed(&mut setup, at, SetupInput::Tick);
         }
         let view = setup.view();
-        let Some(screen) = present(&view, None) else {
+        let Some(screen) = present(Language::Ja, &view, None) else {
             continue;
         };
-        assert_eq!(screen, present(&view, None).unwrap());
+        assert_eq!(screen, present(Language::Ja, &view, None).unwrap());
         if at < 209_010 {
             assert!(!screen.lost, "no announced loss before the delay: {at}");
             if at >= 208_510 {
@@ -153,7 +154,7 @@ fn recorded_host_loss_replaces_the_hint_and_ends_with_the_adopted_failure_copy()
     for at in (last_at + 100..=228_610).step_by(100) {
         feed(&mut setup, at, SetupInput::Tick);
         let view = setup.view();
-        let screen = present(&view, None).unwrap();
+        let screen = present(Language::Ja, &view, None).unwrap();
         if view.failure.is_none() {
             assert!(screen.lost);
             continue;

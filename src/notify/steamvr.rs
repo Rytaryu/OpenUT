@@ -5,8 +5,9 @@ use std::io;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use crate::language::Language;
 use openut_core::notice::{Channel, Notice};
-use openut_core::rules::RuleId;
+use openut_core::rules::{RuleId, Step};
 
 use crate::steamvr::client::{ClientState, CreatedOverlay, OverlayCommand, OverlayResult};
 #[cfg(windows)]
@@ -14,7 +15,7 @@ use crate::steamvr::{client::Client, font};
 
 #[cfg(windows)]
 use super::NoticeSink;
-use super::message::{NoticeText, notice_text};
+use super::message::{NoticeText, grouped_text};
 
 mod pixels;
 
@@ -52,9 +53,12 @@ impl SteamVrNotice {
     }
 
     pub fn update(&mut self, client: &Client, now: Instant) -> io::Result<()> {
+        let language = crate::language::current();
         let font = &self.font;
         self.overlay.update(client, now, |image| {
-            let (headline, action) = image.text.phrases();
+            let (headline, action) = image.text.phrases(language);
+            let headline: Vec<_> = headline.iter().map(String::as_str).collect();
+            let action: Vec<_> = action.iter().map(String::as_str).collect();
             pixels::render_notice(
                 Some(font),
                 &headline,
@@ -445,10 +449,7 @@ struct NoticeImage {
 #[derive(Clone)]
 struct VrText {
     rule: RuleId,
-    headline: String,
-    action: String,
-    grouped: String,
-    percent: Option<u8>,
+    notice: Notice,
 }
 
 impl VrText {
@@ -456,63 +457,44 @@ impl VrText {
         if !notice.push
             || notice.channel != Some(Channel::Vr)
             || !matches!(notice.rule, RuleId::B1 | RuleId::N2)
+            || notice.step != Step::Raised
         {
             return None;
         }
-        let NoticeText { headline, action } = notice_text(notice, 0)?;
-        let grouped = if notice.other_count > 0 {
-            format!("（ほか{}件）", notice.other_count)
-        } else {
-            String::new()
-        };
         Some(Self {
             rule: notice.rule,
-            headline,
-            action: action.unwrap_or_default(),
-            grouped,
-            percent: notice.battery_percent,
+            notice: notice.clone(),
         })
     }
 
     fn mark(&self) -> pixels::Mark {
         match self.rule {
             RuleId::N2 => pixels::Mark::Power,
-            _ => pixels::Mark::Battery(self.percent),
+            _ => pixels::Mark::Battery(self.notice.battery_percent),
         }
     }
 
-    fn phrases(&self) -> (Vec<&str>, Vec<&str>) {
-        // Keep the tracker name, battery percentage and grouped count together
-        // whenever they fit on a line.
-        let mut headline = Vec::with_capacity(5);
-        let subject = match self.rule {
-            RuleId::N2 => "の接続が",
-            _ => "の電池が",
+    fn phrases(&self, language: Language) -> (Vec<String>, Vec<String>) {
+        let Some(NoticeText { headline, action }) = grouped_text(language, &self.notice, 0, false)
+        else {
+            return (Vec::new(), Vec::new());
         };
-        let (target, detail) = self
-            .headline
-            .split_once(subject)
-            .unwrap_or((&self.headline, ""));
-        if let Some(index) = target.find('（') {
-            headline.push(&target[..index]);
-            headline.push(&target[index..]);
+        let mut headlines: Vec<_> = headline.split('|').map(str::to_owned).collect();
+        // The Japanese tracker name has a separately unbreakable serial tail.
+        if language == Language::Ja
+            && let Some(target) = headlines.first_mut()
+            && let Some(index) = target.find('（')
+        {
+            let tail = target.split_off(index);
+            headlines.insert(1, tail);
+        }
+        let action = action.unwrap_or_default();
+        let actions = if language == Language::Ja {
+            action.split_inclusive('、').map(str::to_owned).collect()
         } else {
-            headline.push(target);
-        }
-        if !detail.is_empty() {
-            headline.push(subject);
-            if let Some(index) = detail.find('（') {
-                let (remaining, percent) = detail.split_at(index);
-                headline.push(remaining);
-                headline.push(percent);
-            } else {
-                headline.push(detail);
-            }
-        }
-        if !self.grouped.is_empty() {
-            headline.push(&self.grouped);
-        }
-        (headline, self.action.split_inclusive('、').collect())
+            vec![action]
+        };
+        (headlines, actions)
     }
 }
 
