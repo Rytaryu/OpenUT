@@ -32,6 +32,30 @@ fn without_named_values(mut output: String, compared: bool) -> String {
     output
 }
 
+/// The stop of `guard` has no model and holds 93 tracked poses. They used to be
+/// counted as unexplained differences (#1228). Nothing else may change.
+fn with_former_counts(mut output: String, compared: bool) -> String {
+    let mut moved = 0;
+    // One line of text, or the two indentations in JSON.
+    for (stopped, other) in [
+        ("走り出し=", " その他="),
+        (
+            "\"differences_runaway\": ",
+            ",\n                  \"differences_other\": ",
+        ),
+        (
+            "\"differences_runaway\": ",
+            ",\n                \"differences_other\": ",
+        ),
+    ] {
+        let counted = format!("{stopped}93{other}0");
+        moved += output.matches(&counted).count();
+        output = output.replace(&counted, &format!("{stopped}0{other}93"));
+    }
+    assert_eq!(moved, 2 * usize::from(compared));
+    output
+}
+
 #[test]
 fn absent_runaways_flag_preserves_old_text_and_json_bytes_in_both_modes() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -72,6 +96,7 @@ fn absent_runaways_flag_preserves_old_text_and_json_bytes_in_both_modes() {
             output.replace(SWAP_COLUMNS, ""),
             extra.contains(&"--variant"),
         );
+        let output = with_former_counts(output, extra.contains(&"--variant"));
         assert_eq!(
             output.as_bytes(),
             *expected,

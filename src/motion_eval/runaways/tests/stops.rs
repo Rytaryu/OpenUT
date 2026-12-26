@@ -309,6 +309,97 @@ fn unknown_positions_long_gaps_and_the_exact_limit_are_not_time_away() {
     }
 }
 
+/// The tracked poses which `variant` moved by a millimetre or more: while a stop
+/// lasted, according to its events, and otherwise. Also the phases of the stop.
+fn moved(fixture: &Fixture, options: &Options, variant: Option<&Variant>) -> (u64, u64, [bool; 2]) {
+    let mut estimator = new_estimator(options, variant, None).unwrap();
+    let mut context = Context::default();
+    let (mut stopped, mut counts, mut phases) = (false, (0, 0), [false; 2]);
+    for record in Reader::open(&fixture.0).unwrap() {
+        let record = record.unwrap();
+        context.before_row_resets(&record, &mut estimator);
+        let Row::Pose(pose) = &record.row else {
+            continue;
+        };
+        let value = context
+            .convert(pose, record.space.as_deref(), false)
+            .unwrap();
+        let output = estimator.step(value.sample, &context.refs());
+        for event in &output.events {
+            match event.kind {
+                EventKind::Runaway => stopped = true,
+                EventKind::Recover | EventKind::Tracked => stopped = false,
+                _ => {}
+            }
+        }
+        if base(pose.st) == 2 {
+            if stopped {
+                phases[0] |= output.phase == Phase::Holding;
+                phases[1] |= output.phase == Phase::Runaway;
+            }
+            if (output.position - value.truth).norm() >= 0.001 {
+                let count = if stopped {
+                    &mut counts.0
+                } else {
+                    &mut counts.1
+                };
+                *count += 1;
+            }
+        }
+        context.remember(Key(pose.slot, pose.dev.unwrap()), value.sample, &output);
+    }
+    (counts.0, counts.1, phases)
+}
+
+#[test]
+fn ordinary_tracking_counts_a_stop_as_a_stop_with_and_without_a_model() {
+    use super::super::super::replay;
+    for (rest, settings, model) in [
+        (REST, &NO_MODEL[..], false),
+        (70 * SECOND, &QUICK_MODEL[..], true),
+    ] {
+        let fixture = night(rest + 42 * SECOND, |t| {
+            t.checked_sub(rest)
+                .map_or(tracked(0.0), interrupted_departure)
+        });
+        let ridge = ["--variant", "ridge=ridge,gate=turn,runaway=true"];
+        let options = fixture.options(&[settings, &VARIANTS, &ridge].concat());
+        let plain = fixture.options(&[settings, &["--set", "runaway=true"]].concat());
+        let mut reports: Vec<_> = options
+            .variants
+            .iter()
+            .map(|variant| {
+                let replayed = replay::evaluate_variant(&options, variant, false, None).unwrap();
+                let report = replayed.nights.into_iter().next().unwrap().report;
+                (&options, Some(variant), report)
+            })
+            .collect();
+        reports.push((&plain, None, replay::evaluate(&plain).unwrap()));
+        for (options, variant, report) in reports {
+            let name = variant.map_or("plain", |variant| variant.name.as_str());
+            let (stopped, blending, [held, estimated]) = moved(&fixture, options, variant);
+            for tracking in [
+                &report.trackers["A / 1"].tracking,
+                &report.combined.tracking,
+            ] {
+                assert_eq!(
+                    (
+                        tracking.differences_runaway,
+                        tracking.differences_blending,
+                        tracking.differences_other,
+                    ),
+                    (stopped, blending, 0),
+                    "{name}, model={model}"
+                );
+            }
+            // 37 seconds away at 20 poses per second, most of them tracked.
+            assert_eq!(stopped > 100, name != "off", "{name}, model={model}");
+            assert_eq!(held, name != "off" && !model, "{name}, model={model}");
+            assert_eq!(estimated, name != "off" && model, "{name}, model={model}");
+        }
+    }
+}
+
 /// `two_runaways`, with a loss of half a second at 110 s and at 120 s. The
 /// tracker is near the body from `near` on, and runs away again at 130 s.
 fn interrupted_twice(near: u64) -> Fixture {

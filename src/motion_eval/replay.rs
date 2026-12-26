@@ -1148,6 +1148,11 @@ impl ActualTracker {
                 match output.phase {
                     Phase::Blending => self.tracking.differences_blending += 1,
                     Phase::Runaway => self.tracking.differences_runaway += 1,
+                    // Without a usable model the stop holds near the body
+                    // instead of estimating, which reads as a loss's hold.
+                    Phase::Holding if estimator.runaway_active(value.sample.dev) => {
+                        self.tracking.differences_runaway += 1;
+                    }
                     _ => self.tracking.differences_other += 1,
                 }
             }
