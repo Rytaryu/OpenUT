@@ -548,7 +548,7 @@ mod tests {
             };
             fail_install(&mut state, InstallFailure::Provenance(reason));
             assert_eq!(state.install_phase, InstallPhase::Idle);
-            let notice = state.update_notice.unwrap();
+            let notice = state.update_notice.unwrap().inline(Language::Ja);
             let expected = if reason == ProvenanceFailure::Clock {
                 UpdateFailure::Clock
             } else {
