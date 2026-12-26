@@ -5,7 +5,7 @@ use std::path::Path;
 
 use openut_space::estimate::{Estimator, Method, Params};
 
-use crate::motion_record::{DeviceClass, ReadError, Reader, Row, Vr};
+use crate::motion_record::{DeviceClass, ReadError, Row, Vr};
 
 use super::super::replay::{Context, Key, Learning};
 use super::super::report::ReadCounts;
@@ -354,7 +354,7 @@ pub(super) fn plan(path: &Path, settings: &LongSettings) -> Result<NightPlan, Re
         starts: Vec::new(),
     };
     let guard_us = micros(settings.long_truth_guard_s);
-    let mut reader = Reader::open(path)?;
+    let mut reader = super::super::parallel::open(path)?;
     let mut bounds: Option<(u64, u64)> = None;
     for record in reader.by_ref() {
         let record = match record {

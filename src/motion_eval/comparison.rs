@@ -407,18 +407,8 @@ pub(super) fn evaluate(options: &Options) -> Result<Comparison, ReadError> {
     // Build each variant's records once, also when adding the together replay.
     // The source replay always disables priors, so cyclic inputs cannot feed
     // back into the records from which they were constructed.
-    let priors: Vec<_> = variants
-        .iter()
-        .map(|variant| {
-            options
-                .prior
-                .map(|mode| {
-                    prior::recordings(options, variant)
-                        .map(|records| prior::inputs(&records, mode, options.prior_swap))
-                })
-                .transpose()
-        })
-        .collect::<Result<_, _>>()?;
+    let priors = prior::nights(options, variants)?;
+    let selections = replay::selections(options)?;
     let mut result = Comparison {
         settings: variants
             .iter()
@@ -446,15 +436,28 @@ pub(super) fn evaluate(options: &Options) -> Result<Comparison, ReadError> {
         if together && !options.together {
             break;
         }
-        let mut runs = Vec::new();
-        for (variant, priors) in variants.iter().zip(&priors) {
-            runs.push(replay::evaluate_variant(
+        let tasks: Vec<_> = (0..variants.len())
+            .flat_map(|variant| (0..options.paths.len()).map(move |night| (variant, night)))
+            .collect();
+        let results = super::parallel::map_ordered(&tasks, options.jobs, |&(variant, night)| {
+            replay::evaluate_night(
                 options,
-                variant,
+                Some(&variants[variant]),
                 together,
-                priors.as_deref(),
-            )?);
-        }
+                priors[variant]
+                    .as_ref()
+                    .and_then(|inputs| inputs.get(night)),
+                night,
+                &selections[night],
+            )
+        })?;
+        let mut results = results.into_iter();
+        let runs: Vec<_> = variants
+            .iter()
+            .map(|_| VariantReplay {
+                nights: results.by_ref().take(options.paths.len()).collect(),
+            })
+            .collect();
         if !together && let Some(first) = runs.first() {
             for night in &first.nights {
                 let counts = &night.report.skipped;

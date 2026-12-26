@@ -96,20 +96,49 @@ pub(super) fn evaluate(options: &Options, dense: &DenseSettings) -> Result<Dense
         options.variants.clone()
     };
     let priors = prior::nights(options, &variants)?;
-    let mut nights = Vec::new();
-    for (index, path) in options.paths.iter().enumerate() {
-        let plan = plan::plan(path, index + 1, &options.long_settings, dense)?;
-        let runs = plan.runs(options.together, dense.together_feet);
-        let results = variants
-            .iter()
-            .zip(&priors)
-            .map(|(variant, priors)| {
-                let prior = priors.as_ref().and_then(|nights| nights.get(index));
-                masked::replay(path, options, variant, prior, &runs, &mut |_| {})
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        nights.push(report::night(index + 1, plan, &runs, results)?);
-    }
+    let indices: Vec<_> = (0..options.paths.len()).collect();
+    let plans = super::parallel::map_ordered(&indices, options.jobs, |&night| {
+        plan::plan(
+            &options.paths[night],
+            night + 1,
+            &options.long_settings,
+            dense,
+        )
+    })?;
+    let runs: Vec<_> = plans
+        .iter()
+        .map(|plan| plan.runs(options.together, dense.together_feet))
+        .collect();
+    let tasks: Vec<_> = indices
+        .iter()
+        .flat_map(|&night| (0..variants.len()).map(move |variant| (night, variant)))
+        .collect();
+    let results = super::parallel::map_ordered(&tasks, options.jobs, |&(night, variant)| {
+        let prior = priors[variant]
+            .as_ref()
+            .and_then(|inputs| inputs.get(night));
+        masked::replay(
+            &options.paths[night],
+            options,
+            &variants[variant],
+            prior,
+            &runs[night],
+            &mut |_| {},
+        )
+    })?;
+    let mut results = results.into_iter();
+    let nights = plans
+        .into_iter()
+        .enumerate()
+        .map(|(night, plan)| {
+            report::night(
+                night + 1,
+                plan,
+                &runs[night],
+                results.by_ref().take(variants.len()).collect(),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(report::assemble(
         options,
         dense,

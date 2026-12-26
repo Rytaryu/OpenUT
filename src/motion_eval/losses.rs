@@ -511,26 +511,35 @@ pub(super) fn evaluate(options: &Options) -> Result<LossReport, ReadError> {
     let mut options = options.clone();
     // Only the tables about the recorded nights' models need this.
     options.prior = None;
+    let recorded = super::parallel::map_ordered(&options.paths, options.jobs, |path| {
+        watch(path, &options, &parts, None)
+    })?;
+    let tasks: Vec<_> = (0..options.paths.len())
+        .flat_map(|night| (0..variants.len()).map(move |variant| (night, variant)))
+        .collect();
+    let estimated = super::parallel::map_ordered(&tasks, options.jobs, |&(night, variant)| {
+        let prior = priors[variant]
+            .as_ref()
+            .and_then(|inputs| inputs.get(night));
+        watch(&options.paths[night], &options, &variants[variant], prior)
+    })?;
+    let mut estimated = estimated.into_iter();
     let mut nights = Vec::new();
-    for (index, path) in options.paths.iter().enumerate() {
-        let night = watch(path, &options, &parts, None)?;
+    for night in recorded {
         let mut losses: Vec<_> = night
             .losses
             .into_iter()
             .map(|loss| (loss, Vec::new()))
             .collect();
-        for (variant, priors) in variants.iter().zip(&priors) {
-            let prior = priors.as_ref().and_then(|nights| nights.get(index));
-            let results = watch(path, &options, variant, prior)?.losses;
-            // Every replay read the same recording.
-            if results.len() != losses.len() {
+        for result in estimated.by_ref().take(variants.len()) {
+            if result.losses.len() != losses.len() {
                 return Err(ReadError::InvalidInput);
             }
-            for ((loss, estimated), result) in losses.iter_mut().zip(results) {
+            for ((loss, values), result) in losses.iter_mut().zip(result.losses) {
                 if result.recorded != loss.recorded {
                     return Err(ReadError::InvalidInput);
                 }
-                estimated.push(result.estimated);
+                values.push(result.estimated);
             }
         }
         nights.push(Night {

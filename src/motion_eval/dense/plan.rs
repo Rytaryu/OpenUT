@@ -6,7 +6,7 @@ use std::path::Path;
 use openut_space::Vec3;
 use openut_space::estimate::{Estimator, Method, Params, RidgeLearned};
 
-use crate::motion_record::{Pose, ReadError, Reader, Record, Row};
+use crate::motion_record::{Pose, ReadError, Record, Row};
 
 use super::super::long::{BodyPart, CELL, HiddenSet, LongSettings, POSE_GAP, Posture};
 use super::super::replay::{Context, Key, Learning};
@@ -498,7 +498,7 @@ pub(super) fn plan(
         torsos: BTreeMap::new(),
         gaps: Vec::new(),
     };
-    let mut reader = Reader::open(path)?;
+    let mut reader = super::super::parallel::open(path)?;
     let mut bounds: Option<(u64, u64)> = None;
     for record in reader.by_ref() {
         let record = match record {

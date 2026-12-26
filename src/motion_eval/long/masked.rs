@@ -8,7 +8,7 @@ use openut_space::estimate::{
 };
 use openut_space::{Quat, Vec3};
 
-use crate::motion_record::{ReadError, Reader, Row};
+use crate::motion_record::{ReadError, Row};
 
 use super::super::replay::{Context, Converted, Key, Learning, exceeds, new_estimator, quantize_q};
 use super::super::select::pose_flags;
@@ -471,7 +471,7 @@ pub(super) fn replay(
     let mut context = Context::default();
     let mut estimator = new_estimator(options, Some(variant), prior)?;
     let mut truths: BTreeMap<Key, Truth> = BTreeMap::new();
-    let mut reader = Reader::open(path)?;
+    let mut reader = super::super::parallel::open(path)?;
     for record in reader.by_ref() {
         let record = match record {
             Ok(record) => record,
