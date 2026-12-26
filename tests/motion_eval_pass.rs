@@ -134,6 +134,7 @@ fn captured_pre_optimization_bytes(jobs: Option<&str>) {
     assert_eq!(manifest.source_commit, SOURCE);
     assert_eq!(manifest.captured_binary_sha256, BINARY);
     assert_eq!(manifest.cases.len(), 26);
+    let mut mismatches = Vec::new();
     for case in &manifest.cases {
         let expected = unpack(&root.join(&case.stdout));
         let expected_diagnostics = unpack(&root.join(&case.stderr));
@@ -151,18 +152,22 @@ fn captured_pre_optimization_bytes(jobs: Option<&str>) {
         check_privacy(&expected, &root);
         // Keep the byte comparison strict; show only bounded, escaped context
         // after both reports pass the privacy guard.
-        assert!(
-            output == expected,
-            "captured output changed for {} with jobs {jobs:?}: {}",
-            case.name,
-            mismatch_context(&expected, &output)
-        );
-        assert!(
-            diagnostics == expected_diagnostics,
-            "diagnostics changed for {} with jobs {jobs:?}",
-            case.name
-        );
+        if output != expected {
+            eprintln!(
+                "captured output changed for {} with jobs {jobs:?}: {}",
+                case.name,
+                mismatch_context(&expected, &output)
+            );
+            mismatches.push((&case.name, "stdout"));
+        }
+        if diagnostics != expected_diagnostics {
+            mismatches.push((&case.name, "diagnostics"));
+        }
     }
+    assert!(
+        mismatches.is_empty(),
+        "captured outputs changed with jobs {jobs:?}: {mismatches:?}"
+    );
 }
 
 // Independent tests let the standard test harness share CPU time between the
