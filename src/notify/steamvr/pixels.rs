@@ -7,6 +7,7 @@ use fontdue::{Font, Metrics};
 
 pub(super) const REQUIRED: &str = concat!(
     "トラッカー★マークの電池が少なくなっています（…残り%）充電してくださいほか件",
+    "の接続が切れました電源ボタンを押して、電源を入れてください",
     "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-"
 );
 
@@ -25,6 +26,13 @@ const HEADLINE_INK: [u8; 3] = [0xf3, 0xf6, 0xfa];
 const ACTION_INK: [u8; 3] = [0xc3, 0xce, 0xdc];
 const FAULT: [u8; 3] = [0xff, 0x72, 0x66];
 const NO_START: &str = "、。，．）」』ー…ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ";
+
+/// The sign beside the headline. Each notice has its own shape.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Mark {
+    Battery(Option<u8>),
+    Power,
+}
 
 #[derive(Debug)]
 pub(super) struct Image {
@@ -99,14 +107,14 @@ pub(super) fn render(
     action: &[&str],
     half_size: bool,
 ) -> io::Result<Image> {
-    render_battery(font, headline, action, None, half_size)
+    render_notice(font, headline, action, Mark::Battery(None), half_size)
 }
 
-pub(super) fn render_battery(
+pub(super) fn render_notice(
     font: Option<&NoticeFont>,
     headline: &[&str],
     action: &[&str],
-    percent: Option<u8>,
+    mark: Mark,
     half_size: bool,
 ) -> io::Result<Image> {
     let font =
@@ -140,7 +148,7 @@ pub(super) fn render_battery(
         .ok_or_else(|| io::Error::other("SteamVR notice image is too tall"))?
         .div_ceil(divisor);
     let mut image = Image::panel(WIDTH / divisor, height, scale)?;
-    image.battery_mark(percent, scale);
+    image.draw_mark(mark, scale);
     image.draw_text(
         TextStyle {
             face: &font.headline,
@@ -281,7 +289,7 @@ impl Image {
         })
     }
 
-    fn battery_mark(&mut self, percent: Option<u8>, scale: f32) {
+    fn draw_mark(&mut self, mark: Mark, scale: f32) {
         let size = 64.0 * scale;
         let left = 44.0 * scale;
         let top = (TOP as f32 + 1.0) * scale;
@@ -295,11 +303,20 @@ impl Image {
                     let alpha = ((0.5 - distance * size).clamp(0.0, 1.0) * 255.0).round() as u8;
                     self.blend_glyph_pixel(x as i32, y as i32, color, alpha);
                 };
-                let body = rounded_box(p, (0.08, 0.29, 0.76, 0.42), 0.10).abs() - 0.04;
-                let terminal = rounded_box(p, (0.89, 0.39, 0.08, 0.22), 0.03);
-                paint(body.min(terminal), HEADLINE_INK);
-                let width = (0.58 * f32::from(percent.unwrap_or(0).min(100)) / 100.0).max(0.12);
-                paint(rounded_box(p, (0.17, 0.38, width, 0.24), 0.03), FAULT);
+                match mark {
+                    Mark::Battery(percent) => {
+                        let body = rounded_box(p, (0.08, 0.29, 0.76, 0.42), 0.10).abs() - 0.04;
+                        let terminal = rounded_box(p, (0.89, 0.39, 0.08, 0.22), 0.03);
+                        paint(body.min(terminal), HEADLINE_INK);
+                        let percent = f32::from(percent.unwrap_or(0).min(100));
+                        let width = (0.58 * percent / 100.0).max(0.12);
+                        paint(rounded_box(p, (0.17, 0.38, width, 0.24), 0.03), FAULT);
+                    }
+                    Mark::Power => {
+                        paint(power_ring(p), HEADLINE_INK);
+                        paint(power_bar(p), FAULT);
+                    }
+                }
             }
         }
     }
@@ -353,6 +370,24 @@ fn rounded_box(p: Point, (x, y, width, height): (f32, f32, f32, f32), radius: f3
     let qx = (p.0 - x - width / 2.0).abs() - (width / 2.0 - radius);
     let qy = (p.1 - y - height / 2.0).abs() - (height / 2.0 - radius);
     qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+/// The ring of the power sign, open for 35 degrees to either side of its top.
+fn power_ring(p: Point) -> f32 {
+    const RADIUS: f32 = 0.36;
+    let (sin, cos) = 35_f32.to_radians().sin_cos();
+    // Both halves are mirror images, so one end of the opening is enough.
+    let (x, y) = ((p.0 - 0.50).abs(), p.1 - 0.55);
+    let line = if x * cos < -y * sin {
+        (x - RADIUS * sin).hypot(y + RADIUS * cos)
+    } else {
+        (x.hypot(y) - RADIUS).abs()
+    };
+    line - 0.04
+}
+
+fn power_bar(p: Point) -> f32 {
+    (p.0 - 0.50).hypot(p.1 - p.1.clamp(0.11, 0.49)) - 0.06
 }
 
 fn corner_inset(y: f32, height: f32, radius: f32, border: f32) -> f32 {
@@ -455,6 +490,21 @@ mod tests {
         assert_eq!(wrap(&["WXYZ-01234"], 4.0, advance), ["WXYZ", "-012", "34"]);
     }
 
+    fn render_battery(
+        headline: &[&str],
+        action: &[&str],
+        percent: Option<u8>,
+        half_size: bool,
+    ) -> io::Result<Image> {
+        render_notice(
+            Some(&test_font()),
+            headline,
+            action,
+            Mark::Battery(percent),
+            half_size,
+        )
+    }
+
     fn pixel(image: &Image, x: usize, y: usize) -> [u8; 4] {
         let index = (y * image.width as usize + x) * 4;
         image.rgba[index..index + 4].try_into().unwrap()
@@ -509,7 +559,6 @@ mod tests {
                 0xdf95ae64127bb39e,
             ],
         ];
-        let font = test_font();
         for (case, (half, grouped, width, height)) in [
             (false, false, 1120, 218),
             (false, true, 1120, 284),
@@ -535,9 +584,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
             {
-                let image =
-                    render_battery(Some(&font), headline, &["充電してください"], percent, half)
-                        .unwrap();
+                let image = render_battery(headline, &["充電してください"], percent, half).unwrap();
                 assert_eq!((image.width, image.height), (width, height));
                 let hash = image.rgba.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
                     (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
@@ -553,8 +600,7 @@ mod tests {
     #[test]
     fn battery_icon_keeps_its_approved_shape_and_state_color() {
         for (half, divisor) in [(false, 1), (true, 2)] {
-            let font = test_font();
-            let battery = render_battery(Some(&font), &["電池"], &[], Some(18), half).unwrap();
+            let battery = render_battery(&["電池"], &[], Some(18), half).unwrap();
             assert!(color_count(&battery, FAULT, 0, battery.height as usize) > 0);
             assert_eq!(
                 pixel(&battery, 103 / divisor, 73 / divisor)[..3],
@@ -573,11 +619,50 @@ mod tests {
     }
 
     #[test]
+    fn power_sign_is_an_open_ring_with_a_bar_and_leaves_the_rest_of_the_notice_alone() {
+        for (half, divisor) in [(false, 1), (true, 2)] {
+            let render = |mark| {
+                render_notice(
+                    Some(&test_font()),
+                    &["電源"],
+                    &["電源を入れてください"],
+                    mark,
+                    half,
+                )
+                .unwrap()
+            };
+            let power = render(Mark::Power);
+            // In 64ths of the sign's box, whose corner is at (44, 41).
+            let at = |x: usize, y: usize| pixel(&power, (44 + x) / divisor, (41 + y) / divisor);
+            for (x, y) in [(9, 35), (55, 35), (32, 58), (18, 17), (46, 17)] {
+                assert_eq!(at(x, y)[..3], HEADLINE_INK, "ring at {x}, {y}");
+            }
+            for y in [8, 20, 31] {
+                assert_eq!(at(32, y)[..3], FAULT, "bar at {y}");
+            }
+            // The opening to both sides of the bar, the middle and the corners.
+            for (x, y) in [(24, 12), (40, 12), (32, 42), (20, 35), (2, 2), (62, 62)] {
+                assert_eq!(at(x, y), PANEL, "clear at {x}, {y}");
+            }
+            let battery = render(Mark::Battery(Some(18)));
+            assert_eq!((power.width, power.height), (battery.width, battery.height));
+            for y in 0..power.height as usize {
+                for x in 0..power.width as usize {
+                    let sign = (44 / divisor..108 / divisor).contains(&x)
+                        && (40 / divisor..=106 / divisor).contains(&y);
+                    if !sign {
+                        assert_eq!(pixel(&power, x, y), pixel(&battery, x, y));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn battery_level_controls_the_fill_but_zero_still_has_a_visible_warning() {
-        let font = test_font();
         let mut counts = Vec::new();
         for percent in [0, 18, 80, 100, 255] {
-            let image = render_battery(Some(&font), &["電池"], &[], Some(percent), false).unwrap();
+            let image = render_battery(&["電池"], &[], Some(percent), false).unwrap();
             counts.push(color_count(&image, FAULT, 0, image.height as usize));
         }
         assert!(counts[0] > 0);

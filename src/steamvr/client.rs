@@ -277,10 +277,14 @@ pub struct OverlayHandles {
     pub thumbnail: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CreatedOverlay {
     Dashboard(OverlayHandles),
-    Notice(u64),
+    Notice {
+        handle: u64,
+        /// The notice works, but other screens may cover it.
+        layer_error: Option<String>,
+    },
     /// The dashboard's actual image path and upload time, without queueing or rasterization.
     ImageUploaded {
         elapsed: Duration,
@@ -299,6 +303,10 @@ pub enum OverlayCommand {
         name: String,
         width_m: f32,
         transform: [[f32; 4]; 3],
+        /// Overlays with a higher order are drawn over the others.
+        sort_order: u32,
+        /// Otherwise an open dashboard hides the overlay.
+        visible_in_dashboard: bool,
     },
     SetImage {
         handle: u64,

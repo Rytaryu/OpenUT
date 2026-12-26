@@ -125,7 +125,10 @@ impl Backend for MockBackend {
             }
             OverlayCommand::CreateNotice { .. } => {
                 self.notice_created = true;
-                Ok(Some(CreatedOverlay::Notice(3)))
+                Ok(Some(CreatedOverlay::Notice {
+                    handle: 3,
+                    layer_error: None,
+                }))
             }
             OverlayCommand::SetImage { handle: 1 | 2, .. } if self.dashboard_created => Ok(None),
             OverlayCommand::SetTextureImage { handle: 1, .. } if self.dashboard_created => Ok(None),
@@ -1735,8 +1738,13 @@ fn dashboard_and_notice_commands_share_one_connected_worker() {
                 [0.0, 0.98303, 0.18344, -0.28],
                 [0.0, -0.18344, 0.98303, -1.5],
             ],
+            sort_order: u32::MAX,
+            visible_in_dashboard: true,
         }),
-        Ok(Some(CreatedOverlay::Notice(3)))
+        Ok(Some(CreatedOverlay::Notice {
+            handle: 3,
+            layer_error: None,
+        }))
     );
     let upload = |handle| OverlayCommand::SetImage {
         handle,

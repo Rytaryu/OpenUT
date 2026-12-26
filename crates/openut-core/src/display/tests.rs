@@ -122,7 +122,7 @@ fn notice(
             RuleId::R3 => 3,
             RuleId::R4 => 2,
             RuleId::R5 => 1,
-            RuleId::B1 => 0,
+            RuleId::B1 | RuleId::N2 => 0,
         },
     }
 }

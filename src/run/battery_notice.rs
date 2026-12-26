@@ -1,4 +1,5 @@
-//! Deliver the low-battery notices of the integrated runtime.
+//! Deliver the notices of the integrated runtime: a low battery, and a tracker
+//! that switched itself off after a long loss.
 
 #[cfg(any(windows, test))]
 use std::io;
@@ -9,11 +10,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(windows, test))]
 use openut_core::notice::{Channel, Notice};
 #[cfg(any(windows, test))]
+use openut_core::rules::RuleId;
+#[cfg(any(windows, test))]
 use openut_dongle::record::TrackerLabel;
 
 use crate::config::{NotifyConfig, WatchConfig};
 #[cfg(any(windows, test))]
 use crate::notify::NoticeSink;
+#[cfg(any(windows, test))]
+use crate::steamvr::client::ClientState;
 
 /// The notification switches shared by the settings screen and the running loop.
 /// The screen saves a choice before setting it here, and the loop reads it for
@@ -52,6 +57,19 @@ impl NotifyControl {
     }
 }
 
+/// Whether a tracker that switches itself off now is announced in VR (N2). Its
+/// position is still being estimated, so only a user in the headset needs it.
+#[cfg(any(windows, test))]
+pub(super) fn standby_notices_allowed(
+    switches: NotifyConfig,
+    vr: Option<ClientState>,
+    creating_map: bool,
+) -> bool {
+    switches.steamvr
+        && !creating_map
+        && vr.is_some_and(|state| state.connected && state.hmd_worn == Some(true))
+}
+
 /// Show one notice where the engine sent it, or nowhere if that switch is off.
 /// The returned line records the result with the tracker's anonymous name.
 #[cfg(any(windows, test))]
@@ -70,16 +88,21 @@ pub(super) fn deliver(
         _ => ("なし（設定でオフ）", Ok(())),
     };
     let tracker = tracker.map_or('?', super::pipeline::safe_label);
-    let percent = notice
-        .battery_percent
-        .map_or_else(|| "不明".to_owned(), |percent| format!("{percent}%"));
+    let (name, percent) = if notice.rule == RuleId::N2 {
+        ("スタンバイの通知", String::new())
+    } else {
+        let percent = notice
+            .battery_percent
+            .map_or_else(|| "不明".to_owned(), |percent| format!("{percent}%"));
+        ("電池の通知", format!("　残り {percent}"))
+    };
     let others = if notice.other_count > 0 {
         format!("　ほか {} 件", notice.other_count)
     } else {
         String::new()
     };
     (
-        format!("電池の通知: トラッカー {tracker}　残り {percent}{others}　出し先 {outlet}"),
+        format!("{name}: トラッカー {tracker}{percent}{others}　出し先 {outlet}"),
         result,
     )
 }

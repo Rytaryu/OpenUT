@@ -699,11 +699,21 @@ impl Session {
                 name,
                 width_m,
                 transform,
+                sort_order,
+                visible_in_dashboard,
             } => {
-                return self
-                    .create_notice(key, name, width_m, transform)
-                    .map(CreatedOverlay::Notice)
-                    .map(Some);
+                let handle = self.create_notice(key, name, width_m, transform)?;
+                let layer_error = [
+                    self.set_sort_order(handle, sort_order),
+                    self.set_visible_in_dashboard(handle, visible_in_dashboard),
+                ]
+                .into_iter()
+                .filter_map(Result::err)
+                .reduce(|first, second| format!("{first}, {second}"));
+                return Ok(Some(CreatedOverlay::Notice {
+                    handle,
+                    layer_error,
+                }));
             }
             OverlayCommand::SetImage {
                 handle,
@@ -786,6 +796,22 @@ impl Session {
             return Err(error);
         }
         Ok(handle)
+    }
+
+    fn set_sort_order(&self, handle: u64, order: u32) -> Result<(), String> {
+        let set = interface_method(self.overlay().SetOverlaySortOrder)?;
+        // SAFETY: The session owns the handle, and the setter takes plain values.
+        overlay_result("set notice overlay sort order", unsafe {
+            set(handle, order)
+        })
+    }
+
+    fn set_visible_in_dashboard(&self, handle: u64, visible: bool) -> Result<(), String> {
+        let set = interface_method(self.overlay().SetOverlayFlag)?;
+        // SAFETY: The session owns the handle, and the flag is one of the SDK's constants.
+        overlay_result("show notice overlay in the dashboard", unsafe {
+            set(handle, vr::VROverlayFlags_VisibleInDashboard, visible)
+        })
     }
 
     fn create_dashboard(&mut self, key: String, name: String) -> Result<OverlayHandles, String> {

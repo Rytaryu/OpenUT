@@ -17,6 +17,9 @@ pub enum RuleId {
     R4,
     R5,
     B1,
+    /// A tracker switched itself off after a long loss. Only OpenUT's own runtime
+    /// raises it; it is not one of the log watcher's rules.
+    N2,
 }
 
 impl RuleId {
@@ -28,6 +31,7 @@ impl RuleId {
             Self::R4 => "R4",
             Self::R5 => "R5",
             Self::B1 => "B1",
+            Self::N2 => "N2",
         }
     }
 }
@@ -284,7 +288,9 @@ impl Rules {
                     self.tracking
                         .fire(at, state, output, &mut self.next_episode);
                 }
-                RuleId::B1 => unreachable!("battery notices do not use fault rule timers"),
+                RuleId::B1 | RuleId::N2 => {
+                    unreachable!("battery and standby notices do not use fault rule timers")
+                }
             }
         }
         power_offs

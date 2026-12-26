@@ -9,6 +9,7 @@ use crate::time::LogTime;
 use crate::tracker::{Serial, TrackerKey, TrackerLabel, host_label, target_label};
 
 pub(crate) mod battery;
+pub(crate) mod standby;
 #[cfg(test)]
 mod tests;
 
@@ -35,7 +36,9 @@ impl Channel {
 pub const fn route(rule: RuleId, steamvr_running: bool) -> Option<Channel> {
     match rule {
         RuleId::R4 | RuleId::R5 => None,
-        RuleId::B1 if steamvr_running => Some(Channel::Vr),
+        RuleId::B1 | RuleId::N2 if steamvr_running => Some(Channel::Vr),
+        // The main window already says so on the desktop.
+        RuleId::N2 => None,
         RuleId::R1 | RuleId::R2 | RuleId::R3 | RuleId::B1 => Some(Channel::Desktop),
     }
 }
@@ -45,7 +48,10 @@ pub struct NoticeConfig {
     pub cooldown_s: u64,
     pub min_gap_s: u64,
     pub battery_low_percent: u8,
-    /// Only B1 reaches an outlet, so it gets a minimum gap and grouping of its own.
+    /// How long VR shows a notice. The next one waits at least this long, so that
+    /// waiting notices can still be withdrawn, grouped and ordered here.
+    pub vr_show_s: u64,
+    /// Only B1 and N2 reach an outlet, so they get a minimum gap and grouping of their own.
     /// The other notices keep theirs, and SteamVR's state does not affect them.
     pub battery_only_outlets: bool,
 }
@@ -56,6 +62,7 @@ impl Default for NoticeConfig {
             cooldown_s: 300,
             min_gap_s: 10,
             battery_low_percent: 20,
+            vr_show_s: 0,
             battery_only_outlets: false,
         }
     }
@@ -289,9 +296,28 @@ impl NoticeScheduler {
         }
     }
 
-    pub(crate) fn cancel_battery(&mut self, episode: u64) {
+    /// Hands over an N2 for VR. There is no other outlet for it, so without
+    /// SteamVR it is dropped instead of being recorded for later.
+    pub(crate) fn standby(&mut self, detection: &Detection, snapshot: &Snapshot) -> bool {
+        let channel =
+            route(RuleId::N2, self.steamvr_running).filter(|_| !self.catching_up && !self.hub_down);
+        if channel.is_some() {
+            self.emit(Notice::from_detection(detection, snapshot), channel);
+        }
+        channel.is_some()
+    }
+
+    /// Withdraws a B1 or N2 that the caller has not taken yet.
+    pub(crate) fn cancel(&mut self, episode: u64) {
         self.waiting.remove(&episode);
         self.cancel_prepared(episode);
+    }
+
+    fn gap_s(&self, channel: Channel) -> u64 {
+        match channel {
+            Channel::Vr => self.cfg.min_gap_s.max(self.cfg.vr_show_s),
+            Channel::Desktop => self.cfg.min_gap_s,
+        }
     }
 
     fn count_disconnect(&mut self, notice: &mut Notice) {
@@ -329,7 +355,7 @@ impl NoticeScheduler {
         if let Some(channel) = destination {
             let gap_elapsed = self
                 .last_push(channel)
-                .is_none_or(|last| after(last, self.cfg.min_gap_s) <= notice.at);
+                .is_none_or(|last| after(last, self.gap_s(channel)) <= notice.at);
             if gap_elapsed && self.waiting.values().all(|entry| entry.channel != channel) {
                 let at = notice.at;
                 self.prepare(vec![notice], channel, at);
@@ -375,7 +401,7 @@ impl NoticeScheduler {
             .min()?;
         Some(
             self.last_push(channel)
-                .map_or(first, |last| first.max(after(last, self.cfg.min_gap_s))),
+                .map_or(first, |last| first.max(after(last, self.gap_s(channel)))),
         )
     }
 
@@ -413,9 +439,16 @@ impl NoticeScheduler {
     }
 
     fn prepare_batch(&mut self, channel: Channel, at: LogTime) {
+        let due = |entry: &Waiting| entry.channel == channel && entry.since <= at;
+        // An N2 goes first and is only counted together with other N2s, because a
+        // low battery asks for something else. The rest waits for the next gap.
+        let standby = self
+            .waiting
+            .values()
+            .any(|entry| due(entry) && entry.notice.rule == RuleId::N2);
         let mut waiting = Vec::new();
         self.waiting.retain(|_, entry| {
-            if entry.channel == channel && entry.since <= at {
+            if due(entry) && (!standby || entry.notice.rule == RuleId::N2) {
                 waiting.push(entry.notice.clone());
                 false
             } else {
@@ -423,7 +456,7 @@ impl NoticeScheduler {
             }
         });
         waiting.sort_by_key(|notice| (Reverse(notice.priority), notice.at, notice.episode));
-        if self.cfg.min_gap_s == 0 {
+        if self.gap_s(channel) == 0 {
             for notice in waiting {
                 self.prepare(vec![notice], channel, at);
             }
@@ -674,7 +707,8 @@ impl NoticeScheduler {
         self.drain_with(|_| {})
     }
 
-    pub(crate) fn drain_with(&mut self, mut battery_delivered: impl FnMut(u64)) -> Vec<Notice> {
+    /// Reports the episode of every B1 and N2 taken, including grouped ones.
+    pub(crate) fn drain_with(&mut self, mut delivered: impl FnMut(u64)) -> Vec<Notice> {
         let mut output = Vec::new();
         for outgoing in std::mem::take(&mut self.outbox) {
             match outgoing {
@@ -687,8 +721,8 @@ impl NoticeScheduler {
                     self.last_delivered[channel.index()] = Some(at);
                     for candidate in &candidates {
                         self.mark_delivered(candidate);
-                        if candidate.rule == RuleId::B1 {
-                            battery_delivered(candidate.episode);
+                        if matches!(candidate.rule, RuleId::B1 | RuleId::N2) {
+                            delivered(candidate.episode);
                         }
                     }
                     let other_count = candidates.len().saturating_sub(1);
@@ -741,6 +775,6 @@ fn priority(rule: RuleId) -> u8 {
         RuleId::R3 => 3,
         RuleId::R2 => 2,
         RuleId::R5 => 1,
-        RuleId::B1 => 0,
+        RuleId::B1 | RuleId::N2 => 0,
     }
 }

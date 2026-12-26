@@ -75,7 +75,7 @@ fn recorded_battery_reports_follow_connections_without_changing_advice_or_comman
             // The engine only receives the values the rows show at this point.
             low.extend(
                 display
-                    .take_battery_notices()
+                    .take_outlet_notices()
                     .into_iter()
                     .map(|notice| (at_ms, notice.target.serial_tail, notice.battery_percent)),
             );
@@ -268,7 +268,7 @@ fn a_waiting_battery_notice_never_reaches_a_replaced_or_unpaired_tracker() {
         let mut apply = |tracker: &TrackerEvents, at_ms: u64, output: Vec<Output>| {
             display.update_batteries(tracker);
             display.apply(at_ms, output);
-            for notice in display.take_battery_notices() {
+            for notice in display.take_outlet_notices() {
                 let slot = openut_runtime::Slot::new(notice.tracker.unwrap().0 as u8).unwrap();
                 notices.push((
                     at_ms,
