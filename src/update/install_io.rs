@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +12,7 @@ use std::time::Duration;
 use semver::Version;
 
 use super::install::{ArchiveHash, InstallContext, InstallFailure, may_install, verify_checksum};
+use super::provenance::{self, BUNDLE_LIMIT, ProvenanceFailure, TRUSTED_ROOT};
 use super::{CHECKSUM_LIMIT, DownloadAsset, INSTALLER_LIMIT, InstallAssets};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,6 +47,7 @@ pub trait DownloadTransport: Send {
 pub enum DownloadEvent {
     Progress { read: u64, total: u64 },
     Preparing,
+    ProvenanceVerified,
     Ready(PreparedUpdate),
     Failed(InstallFailure),
 }
@@ -129,7 +132,17 @@ pub fn start_download_with(
     version: String,
     assets: InstallAssets,
     updates_dir: PathBuf,
+    transport: impl DownloadTransport + 'static,
+) -> DownloadHandle {
+    start_download_with_verifier(version, assets, updates_dir, transport, provenance::verify)
+}
+
+fn start_download_with_verifier(
+    version: String,
+    assets: InstallAssets,
+    updates_dir: PathBuf,
     mut transport: impl DownloadTransport + 'static,
+    verify: impl FnOnce(&str, &[u8], [u8; 32], &str) -> Result<(), ProvenanceFailure> + Send + 'static,
 ) -> DownloadHandle {
     let cancel = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicBool::new(false));
@@ -137,7 +150,7 @@ pub fn start_download_with(
     let worker_cancel = Arc::clone(&cancel);
     let worker_finished = Arc::clone(&finished);
     std::thread::spawn(move || {
-        let result = prepare_with(
+        let result = prepare_with_verifier(
             &version,
             &assets,
             &updates_dir,
@@ -146,6 +159,7 @@ pub fn start_download_with(
             |event| {
                 let _ = sender.send(event);
             },
+            verify,
         );
         let event = match result {
             Ok(prepared) if !worker_cancel.load(Ordering::Acquire) => {
@@ -170,7 +184,27 @@ pub fn prepare_with(
     updates_dir: &Path,
     transport: &mut impl DownloadTransport,
     cancel: &AtomicBool,
+    emit: impl FnMut(DownloadEvent),
+) -> Result<PreparedUpdate, InstallFailure> {
+    prepare_with_verifier(
+        version,
+        assets,
+        updates_dir,
+        transport,
+        cancel,
+        emit,
+        provenance::verify,
+    )
+}
+
+fn prepare_with_verifier(
+    version: &str,
+    assets: &InstallAssets,
+    updates_dir: &Path,
+    transport: &mut impl DownloadTransport,
+    cancel: &AtomicBool,
     mut emit: impl FnMut(DownloadEvent),
+    verify: impl FnOnce(&str, &[u8], [u8; 32], &str) -> Result<(), ProvenanceFailure>,
 ) -> Result<PreparedUpdate, InstallFailure> {
     validate_assets(version, assets)?;
     cancelled(cancel)?;
@@ -184,6 +218,7 @@ pub fn prepare_with(
     let checksum = updates_dir.join(&assets.checksum.name);
     let partial_installer = updates_dir.join(format!("{}.partial", assets.installer.name));
     let partial_checksum = updates_dir.join(format!("{}.partial", assets.checksum.name));
+    let partial_provenance = updates_dir.join(format!("{}.partial", assets.provenance.name));
     let result = (|| {
         let actual = download_file(
             transport,
@@ -207,6 +242,22 @@ pub fn prepare_with(
         cancelled(cancel)?;
         let checksum_bytes = read_small(&partial_checksum, CHECKSUM_LIMIT)?;
         verify_checksum(actual, assets.digest, &checksum_bytes)?;
+        download_file(
+            transport,
+            &assets.provenance,
+            &partial_provenance,
+            cancel,
+            |_| {},
+        )?;
+        let bundle = read_small(&partial_provenance, BUNDLE_LIMIT)?;
+        cancelled(cancel)?;
+        catch_unwind(AssertUnwindSafe(|| {
+            verify(TRUSTED_ROOT, &bundle, actual, version)
+        }))
+        .unwrap_or(Err(ProvenanceFailure::Component))
+        .map_err(InstallFailure::Provenance)?;
+        cancelled(cancel)?;
+        emit(DownloadEvent::ProvenanceVerified);
         emit(DownloadEvent::Preparing);
         cancelled(cancel)?;
         fs::rename(&partial_checksum, &checksum).map_err(|_| InstallFailure::CannotPlace)?;
@@ -216,6 +267,7 @@ pub fn prepare_with(
     })();
     remove_known_file(&partial_installer);
     remove_known_file(&partial_checksum);
+    remove_known_file(&partial_provenance);
     match result {
         Ok(()) => Ok(PreparedUpdate {
             version: version.to_owned(),
@@ -238,14 +290,18 @@ fn valid_version(version: &str) -> bool {
 fn validate_assets(version: &str, assets: &InstallAssets) -> Result<(), InstallFailure> {
     let installer_name = format!("OpenUT-{version}-windows-x64-setup.exe");
     let checksum_name = format!("{installer_name}.sha256");
+    let provenance_name = format!("{installer_name}.sigstore.json");
     let prefix = format!("https://github.com/Rytaryu/OpenUT/releases/download/v{version}/");
     if !valid_version(version)
         || assets.installer.name != installer_name
         || assets.checksum.name != checksum_name
+        || assets.provenance.name != provenance_name
         || assets.installer.url != format!("{prefix}{installer_name}")
         || assets.checksum.url != format!("{prefix}{checksum_name}")
+        || assets.provenance.url != format!("{prefix}{provenance_name}")
         || !(1..=INSTALLER_LIMIT).contains(&assets.installer.size)
         || !(1..=CHECKSUM_LIMIT).contains(&assets.checksum.size)
+        || !(1..=BUNDLE_LIMIT).contains(&assets.provenance.size)
     {
         return Err(InstallFailure::InvalidFile);
     }
@@ -290,7 +346,10 @@ fn known_download_name(name: &str, include_logs: bool) -> bool {
         return valid_version(version);
     }
     let name = name.strip_suffix(".partial").unwrap_or(name);
-    let name = name.strip_suffix(".sha256").unwrap_or(name);
+    let name = name
+        .strip_suffix(".sha256")
+        .or_else(|| name.strip_suffix(".sigstore.json"))
+        .unwrap_or(name);
     name.strip_prefix("OpenUT-")
         .and_then(|name| name.strip_suffix("-windows-x64-setup.exe"))
         .is_some_and(valid_version)

@@ -2,7 +2,7 @@
 
 use sha2::{Digest, Sha256};
 
-use super::parse_digest;
+use super::{parse_digest, provenance::ProvenanceFailure};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InstallContext {
@@ -46,10 +46,23 @@ pub enum InstallFailure {
     CannotPlace,
     Download,
     InvalidFile,
+    Provenance(ProvenanceFailure),
     Cancelled,
 }
 
 impl InstallFailure {
+    pub fn log_line(self) -> String {
+        match self {
+            Self::Provenance(reason) => {
+                format!(
+                    "更新　来歴の証明を確認できませんでした　{}",
+                    reason.log_category()
+                )
+            }
+            _ => format!("更新　失敗　{}", self.log_category()),
+        }
+    }
+
     /// Fixed log categories keep filesystem paths, URLs and OS messages private.
     pub fn log_category(self) -> &'static str {
         match self {
@@ -57,6 +70,7 @@ impl InstallFailure {
             Self::CannotPlace => "置けない",
             Self::Download => "ダウンロードできない",
             Self::InvalidFile => "ファイルが正しくない",
+            Self::Provenance(reason) => reason.log_category(),
             Self::Cancelled => "やめた",
         }
     }

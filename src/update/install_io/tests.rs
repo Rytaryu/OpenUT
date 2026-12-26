@@ -51,7 +51,7 @@ impl DownloadTransport for Fake {
         assert!(
             asset
                 .url
-                .starts_with("https://github.com/Rytaryu/OpenUT/releases/download/v0.2.0/")
+                .starts_with("https://github.com/Rytaryu/OpenUT/releases/download/v")
         );
         Ok(Box::new(Cursor::new(self.replies.pop_front().unwrap())))
     }
@@ -72,20 +72,41 @@ fn inputs(bytes: Vec<u8>) -> (InstallAssets, Fake) {
     let assets = InstallAssets {
         installer: asset(name, bytes.len() as u64),
         checksum: asset(&format!("{name}.sha256"), checksum.len() as u64),
+        provenance: asset(&format!("{name}.sigstore.json"), 15),
         digest,
     };
     (
         assets,
         Fake {
-            replies: VecDeque::from([bytes, checksum]),
+            replies: VecDeque::from([bytes, checksum, b"synthetic proof".to_vec()]),
             calls: 0,
         },
     )
 }
 
+// Existing IO tests use synthetic installer bytes; only the verifier result is replaced.
+fn prepare_synthetic(
+    version: &str,
+    assets: &InstallAssets,
+    directory: &Path,
+    transport: &mut impl DownloadTransport,
+    cancel: &AtomicBool,
+    emit: impl FnMut(DownloadEvent),
+) -> Result<PreparedUpdate, InstallFailure> {
+    prepare_with_verifier(
+        version,
+        assets,
+        directory,
+        transport,
+        cancel,
+        emit,
+        |_, _, _, _| Ok(()),
+    )
+}
+
 fn prepared(temp: &Temp) -> PreparedUpdate {
     let (assets, mut fake) = inputs(b"synthetic installer bytes".to_vec());
-    prepare_with(
+    prepare_synthetic(
         "0.2.0",
         &assets,
         &temp.cache(),
@@ -105,7 +126,7 @@ fn verifies_exact_downloaded_bytes_and_commits_the_setup_in_updates() {
     let bytes: Vec<_> = (0..=255).cycle().take(150_000).collect();
     let (assets, mut fake) = inputs(bytes.clone());
     let mut progress = Vec::new();
-    let update = prepare_with(
+    let update = prepare_synthetic(
         "0.2.0",
         &assets,
         &temp.cache(),
@@ -118,7 +139,7 @@ fn verifies_exact_downloaded_bytes_and_commits_the_setup_in_updates() {
         },
     )
     .unwrap();
-    assert_eq!(fake.calls, 2);
+    assert_eq!(fake.calls, 3);
     assert_eq!(
         progress.last(),
         Some(&(assets.installer.size, assets.installer.size))
@@ -179,7 +200,7 @@ fn declared_lengths_and_both_hash_sources_are_required_and_failures_remove_downl
             _ => unreachable!(),
         }
         assert!(
-            prepare_with(
+            prepare_synthetic(
                 "0.2.0",
                 &assets,
                 &temp.cache(),
@@ -219,7 +240,7 @@ fn invalid_asset_metadata_and_version_are_rejected_before_io() {
         }
         assert!(
             matches!(
-                prepare_with(
+                prepare_synthetic(
                     version,
                     &assets,
                     &temp.cache(),
@@ -242,7 +263,7 @@ fn cancellation_is_checked_before_reads_verification_and_finalization() {
         let temp = Temp::new();
         let (assets, mut fake) = inputs(vec![2; 150_000]);
         let cancel = AtomicBool::new(when == 0);
-        let result = prepare_with(
+        let result = prepare_synthetic(
             "0.2.0",
             &assets,
             &temp.cache(),
@@ -257,7 +278,7 @@ fn cancellation_is_checked_before_reads_verification_and_finalization() {
             },
         );
         assert!(matches!(result, Err(InstallFailure::Cancelled)));
-        assert_eq!(fake.calls, [0, 1, 2][when]);
+        assert_eq!(fake.calls, [0, 1, 3][when]);
         if temp.cache().exists() {
             assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
         }
@@ -287,7 +308,7 @@ fn a_read_timeout_keeps_private_errors_out_of_the_failure_and_removes_partial_fi
     }
     let temp = Temp::new();
     let (assets, _) = inputs(vec![1]);
-    let failure = prepare_with(
+    let failure = prepare_synthetic(
         "0.2.0",
         &assets,
         &temp.cache(),
@@ -312,6 +333,8 @@ fn cleanup_matches_complete_versioned_names_and_startup_retains_setup_logs() {
         format!("{setup}.sha256"),
         format!("{setup}.partial"),
         format!("{setup}.sha256.partial"),
+        format!("{setup}.sigstore.json"),
+        format!("{setup}.sigstore.json.partial"),
     ] {
         fs::write(temp.cache().join(&name), b"discard").unwrap();
     }
@@ -322,6 +345,9 @@ fn cleanup_matches_complete_versioned_names_and_startup_retains_setup_logs() {
         "OpenUT-0.2.0+meta-windows-x64-setup.exe",
         "OpenUT-0.2.0-windows-x64-setup.exe.bak",
         "notes.partial",
+        "unrelated.sigstore.json",
+        "OpenUT-0.2.0-windows-x64-setup.exe.sigstore.json.bak",
+        "OpenUT-0.2.0-windows-x64-setup.exe.sigstore.json.sha256",
         "keep.txt",
     ];
     for name in retained {
@@ -331,7 +357,16 @@ fn cleanup_matches_complete_versioned_names_and_startup_retains_setup_logs() {
     fs::create_dir(&nested).unwrap();
     fs::write(nested.join(setup), b"nested keep").unwrap();
     cleanup_after_update(&temp.cache());
-    assert!(!temp.setup().exists());
+    for suffix in [
+        "",
+        ".sha256",
+        ".partial",
+        ".sha256.partial",
+        ".sigstore.json",
+        ".sigstore.json.partial",
+    ] {
+        assert!(!temp.cache().join(format!("{setup}{suffix}")).exists());
+    }
     for name in retained {
         assert_eq!(fs::read(temp.cache().join(name)).unwrap(), b"keep");
     }
@@ -391,7 +426,7 @@ fn same_name_leftovers_are_replaced_but_an_unwritable_partial_is_never_reused() 
     fs::write(partial.join("keep"), b"keep").unwrap();
     let (assets, mut fake) = inputs(vec![3]);
     assert!(matches!(
-        prepare_with(
+        prepare_synthetic(
             "0.2.0",
             &assets,
             &temp.cache(),
@@ -429,7 +464,7 @@ fn cleanup_unlinks_known_file_and_directory_symlinks_without_touching_targets() 
     cleanup_after_update(&temp.cache());
     let (assets, mut fake) = inputs(vec![1]);
     assert!(matches!(
-        prepare_with(
+        prepare_synthetic(
             "0.2.0",
             &assets,
             &temp.cache(),
@@ -441,4 +476,284 @@ fn cleanup_unlinks_known_file_and_directory_symlinks_without_touching_targets() 
     ));
     assert_eq!(fake.calls, 0);
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
+}
+
+#[test]
+fn verifier_receives_embedded_root_exact_proof_computed_digest_and_target_version() {
+    let temp = Temp::new();
+    let bytes = b"synthetic installer bytes".to_vec();
+    let (assets, mut fake) = inputs(bytes.clone());
+    let mut hash = ArchiveHash::default();
+    hash.add(&bytes);
+    let expected = hash.finish();
+    let mut events = Vec::new();
+    let prepared = prepare_with_verifier(
+        "0.2.0",
+        &assets,
+        &temp.cache(),
+        &mut fake,
+        &AtomicBool::new(false),
+        |event| events.push(event),
+        |root, proof, actual, version| {
+            assert_eq!(root, TRUSTED_ROOT);
+            assert_eq!(proof, b"synthetic proof");
+            assert_eq!(actual, expected);
+            assert_eq!(version, "0.2.0");
+            assert!(!temp.setup().exists());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(fake.calls, 3);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, DownloadEvent::ProvenanceVerified))
+            .count(),
+        1
+    );
+    assert!(matches!(events.last(), Some(DownloadEvent::Preparing)));
+    assert_eq!(fs::read_dir(temp.cache()).unwrap().count(), 2);
+    assert!(!temp.cache().join(&assets.provenance.name).exists());
+    assert!(
+        !temp
+            .cache()
+            .join(format!("{}.partial", assets.provenance.name))
+            .exists()
+    );
+    drop(prepared);
+    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+}
+
+const REASONS: [ProvenanceFailure; 7] = [
+    ProvenanceFailure::DifferentFile,
+    ProvenanceFailure::DifferentSource,
+    ProvenanceFailure::Signature,
+    ProvenanceFailure::UnreadableBundle,
+    ProvenanceFailure::NotInTrustedRoot,
+    ProvenanceFailure::Component,
+    ProvenanceFailure::Clock,
+];
+
+#[test]
+fn every_provenance_failure_cleans_all_files_without_preparing_or_handoff() {
+    for reason in REASONS {
+        let temp = Temp::new();
+        let (assets, mut fake) = inputs(vec![1]);
+        let mut events = Vec::new();
+        let result = prepare_with_verifier(
+            "0.2.0",
+            &assets,
+            &temp.cache(),
+            &mut fake,
+            &AtomicBool::new(false),
+            |event| events.push(event),
+            |_, _, _, _| Err(reason),
+        );
+        assert!(matches!(result, Err(InstallFailure::Provenance(found)) if found == reason));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            DownloadEvent::Preparing | DownloadEvent::ProvenanceVerified | DownloadEvent::Ready(_)
+        )));
+        assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+    }
+}
+
+fn terminal(handle: &DownloadHandle) -> DownloadEvent {
+    loop {
+        let event = handle.events.recv_timeout(Duration::from_secs(10)).unwrap();
+        if matches!(event, DownloadEvent::Ready(_) | DownloadEvent::Failed(_)) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !handle.is_finished() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            return event;
+        }
+    }
+}
+
+#[test]
+fn verifier_panic_finishes_the_worker_cleans_downloads_and_allows_retry() {
+    let temp = Temp::new();
+    let (assets, fake) = inputs(vec![3]);
+    let failed =
+        start_download_with_verifier("0.2.0".into(), assets, temp.cache(), fake, |_, _, _, _| {
+            panic!("synthetic verifier panic")
+        });
+    assert!(matches!(
+        terminal(&failed),
+        DownloadEvent::Failed(InstallFailure::Provenance(ProvenanceFailure::Component))
+    ));
+    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+    let (assets, fake) = inputs(vec![3]);
+    let retry =
+        start_download_with_verifier("0.2.0".into(), assets, temp.cache(), fake, |_, _, _, _| {
+            Ok(())
+        });
+    let DownloadEvent::Ready(prepared) = terminal(&retry) else {
+        panic!("retry did not finish")
+    };
+    drop(prepared);
+    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+}
+
+#[test]
+fn cancellation_during_verification_removes_downloads_and_never_prepares() {
+    let temp = Temp::new();
+    let (assets, mut fake) = inputs(vec![2]);
+    let cancel = AtomicBool::new(false);
+    let mut events = Vec::new();
+    let result = prepare_with_verifier(
+        "0.2.0",
+        &assets,
+        &temp.cache(),
+        &mut fake,
+        &cancel,
+        |event| events.push(event),
+        |_, _, _, _| {
+            cancel.store(true, Ordering::Release);
+            Ok(())
+        },
+    );
+    assert!(matches!(result, Err(InstallFailure::Cancelled)));
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event, DownloadEvent::Progress { .. }))
+    );
+    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+}
+
+#[test]
+fn missing_or_invalid_proof_asset_is_rejected_before_network_and_filesystem_io() {
+    for kind in 0..5 {
+        let temp = Temp::new();
+        let (mut assets, mut fake) = inputs(vec![1]);
+        match kind {
+            0 => assets.provenance.name = "../proof.sigstore.json".into(),
+            1 => assets.provenance.url = "https://example.invalid/proof".into(),
+            2 => assets.provenance.size = 0,
+            3 => assets.provenance.size = BUNDLE_LIMIT + 1,
+            4 => assets.provenance.url.push_str("?extra=1"),
+            _ => unreachable!(),
+        }
+        assert!(matches!(
+            prepare_with(
+                "0.2.0",
+                &assets,
+                &temp.cache(),
+                &mut fake,
+                &AtomicBool::new(false),
+                |_| {}
+            ),
+            Err(InstallFailure::InvalidFile)
+        ));
+        assert_eq!(fake.calls, 0);
+        assert!(!temp.cache().exists());
+    }
+}
+
+#[test]
+fn proof_read_lengths_are_bounded_and_failed_reads_clean_the_installer_too() {
+    for difference in [-1_i64, 1] {
+        let temp = Temp::new();
+        let (mut assets, mut fake) = inputs(vec![1]);
+        assets.provenance.size = (assets.provenance.size as i64 + difference) as u64;
+        assert!(matches!(
+            prepare_with(
+                "0.2.0",
+                &assets,
+                &temp.cache(),
+                &mut fake,
+                &AtomicBool::new(false),
+                |_| {}
+            ),
+            Err(InstallFailure::Download)
+        ));
+        assert_eq!(fake.calls, 3);
+        assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+    }
+}
+
+#[test]
+fn published_proof_does_not_accept_a_different_installer_with_matching_metadata_and_checksum() {
+    let temp = Temp::new();
+    let (mut assets, mut fake) = inputs(b"synthetic installer bytes".to_vec());
+    let bundle = include_bytes!("../provenance/testdata/v0.1.6.sigstore.json");
+    for asset in [
+        &mut assets.installer,
+        &mut assets.checksum,
+        &mut assets.provenance,
+    ] {
+        asset.name = asset.name.replace("0.2.0", "0.1.6");
+        asset.url = asset.url.replace("0.2.0", "0.1.6");
+    }
+    assets.provenance.size = bundle.len() as u64;
+    fake.replies[2] = bundle.to_vec();
+    let mut events = Vec::new();
+    let result = prepare_with(
+        "0.1.6",
+        &assets,
+        &temp.cache(),
+        &mut fake,
+        &AtomicBool::new(false),
+        |event| events.push(event),
+    );
+    assert!(matches!(
+        result,
+        Err(InstallFailure::Provenance(ProvenanceFailure::DifferentFile))
+    ));
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event, DownloadEvent::Progress { .. }))
+    );
+    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+}
+
+#[test]
+fn cancelling_while_reading_the_proof_never_calls_the_verifier() {
+    struct CancelReader(Arc<AtomicBool>);
+    impl Read for CancelReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0.store(true, Ordering::Release);
+            buffer[0] = b'x';
+            Ok(1)
+        }
+    }
+    struct CancelProof {
+        fake: Fake,
+        cancel: Arc<AtomicBool>,
+    }
+    impl DownloadTransport for CancelProof {
+        fn open(
+            &mut self,
+            asset: &DownloadAsset,
+            policy: DownloadPolicy,
+        ) -> Result<Box<dyn Read + Send>, InstallFailure> {
+            if asset.name.ends_with(".sigstore.json") {
+                return Ok(Box::new(CancelReader(Arc::clone(&self.cancel))));
+            }
+            self.fake.open(asset, policy)
+        }
+    }
+    let temp = Temp::new();
+    let (assets, fake) = inputs(vec![1]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut transport = CancelProof {
+        fake,
+        cancel: Arc::clone(&cancel),
+    };
+    let result = prepare_with_verifier(
+        "0.2.0",
+        &assets,
+        &temp.cache(),
+        &mut transport,
+        &cancel,
+        |_| {},
+        |_, _, _, _| panic!("verifier must not run after cancellation"),
+    );
+    assert!(matches!(result, Err(InstallFailure::Cancelled)));
+    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
 }

@@ -113,3 +113,28 @@ fn streaming_sha256_is_identical_for_every_chunk_size_including_block_boundaries
         assert_eq!(hash.finish(), expected, "chunk size {size}");
     }
 }
+
+#[test]
+fn provenance_failures_have_only_the_designated_fixed_log_line() {
+    for (reason, category) in [
+        (ProvenanceFailure::DifferentFile, "ファイルが違う"),
+        (ProvenanceFailure::DifferentSource, "作成元が違う"),
+        (ProvenanceFailure::Signature, "署名が合わない"),
+        (ProvenanceFailure::UnreadableBundle, "証明を読めない"),
+        (ProvenanceFailure::NotInTrustedRoot, "信頼の根にない"),
+        (ProvenanceFailure::Component, "検証の部品"),
+        (ProvenanceFailure::Clock, "PC の時計"),
+    ] {
+        let failure = InstallFailure::Provenance(reason);
+        assert_eq!(failure.log_category(), category);
+        assert_eq!(
+            failure.log_line(),
+            format!("更新　来歴の証明を確認できませんでした　{category}")
+        );
+        assert_eq!(failure.log_line().lines().count(), 1);
+    }
+    assert_eq!(
+        InstallFailure::InvalidFile.log_line(),
+        "更新　失敗　ファイルが正しくない"
+    );
+}

@@ -11,6 +11,7 @@ use openut::report_io::{ReportError, ReportRequest, ReportResult};
 use openut::steamvr_settings::{HubDriverError, HubDriverState, HubToggle};
 use openut::update::install::{BlockReason, InstallContext, InstallFailure};
 use openut::update::install_io::{DownloadEvent, DownloadHandle, ReadyUpdate};
+use openut::update::provenance::ProvenanceFailure;
 use openut::update::{CheckFailure, CheckSchedule, CheckTicket, ReleaseNotice};
 use openut_core::display::DisplayModel;
 
@@ -219,6 +220,9 @@ impl ReleaseDesktop {
                     }
                     DownloadEvent::Preparing if !cancelled => {
                         state.install_phase = InstallPhase::Preparing
+                    }
+                    DownloadEvent::ProvenanceVerified => {
+                        openut::run::restart_notice("更新　来歴の証明を確認しました");
                     }
                     DownloadEvent::Ready(prepared) if !cancelled => {
                         state.installed = openut::installer_io::is_installed();
@@ -499,7 +503,7 @@ fn install_context(busy: Busy) -> InstallContext {
 }
 
 fn fail_install(state: &mut ReleaseState, failure: InstallFailure) {
-    openut::run::restart_notice(&format!("更新　失敗　{}", failure.log_category()));
+    openut::run::restart_notice(&failure.log_line());
     let failure = match failure {
         InstallFailure::Blocked(reason) => match reason {
             BlockReason::SteamVr => UpdateFailure::SteamVr,
@@ -511,6 +515,8 @@ fn fail_install(state: &mut ReleaseState, failure: InstallFailure) {
         InstallFailure::CannotPlace => UpdateFailure::Location,
         InstallFailure::Download => UpdateFailure::Download,
         InstallFailure::InvalidFile => UpdateFailure::InvalidFile,
+        InstallFailure::Provenance(ProvenanceFailure::Clock) => UpdateFailure::Clock,
+        InstallFailure::Provenance(_) => UpdateFailure::InvalidFile,
         InstallFailure::Cancelled => {
             state.cancel_install();
             return;
@@ -528,6 +534,34 @@ mod tests {
     use openut::language::Language;
     use openut::update::{ReleaseTransport, RequestSpec, Response, check_with};
     use openut_core::display::Overall;
+
+    #[test]
+    fn provenance_reasons_leave_the_app_idle_and_show_only_the_approved_notice() {
+        for reason in [
+            ProvenanceFailure::DifferentFile,
+            ProvenanceFailure::DifferentSource,
+            ProvenanceFailure::Signature,
+            ProvenanceFailure::UnreadableBundle,
+            ProvenanceFailure::NotInTrustedRoot,
+            ProvenanceFailure::Component,
+            ProvenanceFailure::Clock,
+        ] {
+            let mut state = ReleaseState {
+                install_phase: InstallPhase::Preparing,
+                ..ReleaseState::default()
+            };
+            fail_install(&mut state, InstallFailure::Provenance(reason));
+            assert_eq!(state.install_phase, InstallPhase::Idle);
+            let notice = state.update_notice.unwrap();
+            let expected = if reason == ProvenanceFailure::Clock {
+                UpdateFailure::Clock
+            } else {
+                UpdateFailure::InvalidFile
+            }
+            .inline("0.2.0");
+            assert_eq!(notice, expected);
+        }
+    }
 
     #[test]
     fn failed_beta_save_keeps_the_saved_switch_notification_and_install_state() {
