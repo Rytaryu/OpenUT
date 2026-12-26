@@ -812,8 +812,10 @@ export async function run({
       // Sends an approved PR back: the label, the wake, then the comment with
       // the marker. A sweep cut short before the marker is written does it
       // again, but gives the label only once (the role may have moved it on).
-      const handBack = async (role, body, since = latestReview(comments, owner)?.created_at) => {
-        const given = givenByHandoff(await gh.list(`/issues/${n}/events`), role, since);
+      const conflictNeedsAssignment = (role) => !labels.includes(role)
+        && !labels.some((label) => label.startsWith('role:') && label !== 'role:review');
+      const handBack = async (role, body, since = latestReview(comments, owner)?.created_at, rearm = false) => {
+        const given = givenByHandoff(await gh.list(`/issues/${n}/events`), role, since) && !rearm;
         if (!given) await setRole(gh, n, labels, role);
         if ((!given || labels.includes(role)) && !(await wake(role, n, body))) return;
         // A successful wake must not be repeated merely because its completion
@@ -902,10 +904,14 @@ export async function run({
             || !trustedRevision(fresh)
             || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
         const conflictMarker = docsPr ? reviewMarker('review-conflict') : marker('conflict', sha);
-        const conflictNoted = docsPr ? botNoted('review-conflict') : noted('conflict');
+        // A renewed review request (or an unassigned conflict) is not
+        // discharged by an earlier author's label or completion marker.
+        // Preserve an assignment the author has passed to another role.
+        const rearm = conflictNeedsAssignment(repairRole);
+        const conflictNoted = (docsPr ? botNoted('review-conflict') : noted('conflict')) && !rearm;
         if (!conflictNoted) await handBack(repairRole,
           `${main} と競合していてマージできません。\`${repairRole}\` の担当は、${main} を取り込んでからレビューを依頼してください。\n\n${SIGN}\n${conflictMarker}`,
-          docsPr ? publication?.created_at ?? review?.created_at : review?.created_at);
+          docsPr ? publication?.created_at ?? review?.created_at : review?.created_at, rearm);
         continue;
       }
       let checks;
@@ -986,10 +992,12 @@ export async function run({
       if (pr.base.ref !== main) { log(`#${n}: base is ${pr.base.ref} (stacked): wait`); continue; }
       if (pr.mergeable === null) { log(`#${n}: mergeability unknown: next run`); continue; }
       if (pr.mergeable === false) {
-        if (noted('conflict')) continue;
+        const rearm = conflictNeedsAssignment(role);
+        if (noted('conflict') && !rearm) continue;
         await handBack(
           role,
           `承認済みですが、${main} と競合していてマージできません。\`${role}\` の担当は、${main} を取り込んでください（そのあと、もう一度レビューが要ります）。\n\n${SIGN}\n${marker('conflict', sha)}`,
+          review?.created_at, rearm,
         );
         log(`#${n}: conflict -> ${role}`);
         continue;
