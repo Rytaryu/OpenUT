@@ -82,18 +82,22 @@ fn low_or_missing_map_quality_uses_approved_copy_with_a_fault_picture() {
         let shown = screen(&view);
         assert_eq!(shown.heading, heading);
         assert_eq!(shown.heading, mock_word("fail: {", key));
-        assert_eq!(shown.detail, Some("もう一度|セットアップしてください"));
-        assert_eq!(shown.detail, Some(mock_word("failNext: {", key)));
+        assert_eq!(
+            shown.detail,
+            Some("もう一度|セットアップしてください".into())
+        );
+        assert_eq!(shown.detail, Some(mock_word("failNext: {", key).into()));
         assert_eq!(shown.mark, Mark::Fault);
         assert_eq!(shown.picture, Picture::Fault);
         assert_eq!(shown.room, None);
         assert_eq!(shown.steps[5], StepState::Stopped);
         assert_eq!(shown.buttons, RESTART);
         assert_eq!(shown.focus, Some(Action::Retry));
-        let stopped = present_with_restart(&view, None, Some(Failure::DongleStopped)).unwrap();
+        let stopped =
+            present_with_restart(Language::Ja, &view, None, Some(Failure::DongleStopped)).unwrap();
         assert_eq!(
             stopped.heading,
-            failed(Failure::DongleStopped, None).heading
+            failed(Language::Ja, Failure::DongleStopped, None).heading
         );
         assert_eq!(stopped.picture, Picture::Fault);
         assert_eq!(stopped.buttons, CLOSE);
@@ -113,7 +117,7 @@ fn area(index: u8) -> SetupArea {
 }
 
 fn screen(view: &SetupView) -> Screen {
-    present(view, None).expect("visible setup stage")
+    present(Language::Ja, view, None).expect("visible setup stage")
 }
 
 fn mock_word(section: &str, key: &str) -> &'static str {
@@ -171,7 +175,10 @@ fn holding_and_centering_words_match_the_approved_mock_character_for_character()
         assert_eq!(mock_word("", key), expected);
     }
     let expected = "胸の高さで、|トラッカーを|コンピューターに|向けてください";
-    assert_eq!(screen(&snapshot(Stage::Center, 3)).detail, Some(expected));
+    assert_eq!(
+        screen(&snapshot(Stage::Center, 3)).detail,
+        Some(expected.into())
+    );
     assert_eq!(mock_word("", "centerNote"), expected);
 }
 
@@ -201,13 +208,13 @@ fn scan_and_camera_words_match_the_approved_mock_character_for_character() {
 
     view.failure = Some(Failure::NotTracking);
     let expected = "トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください";
-    assert_eq!(screen(&view).detail, Some(expected));
+    assert_eq!(screen(&view).detail, Some(expected.into()));
     assert_eq!(mock_word("      failNext: {", "noPose"), expected);
 }
 
 #[test]
 fn setup_steps_keep_their_places_and_only_identify_esc_cancels() {
-    assert_eq!(TITLE, "トラッカーのセットアップ");
+    assert_eq!(title(Language::Ja), "トラッカーのセットアップ");
     let cases = [
         (Stage::Identify, 1, Picture::Identify),
         (Stage::Starting, 2, Picture::HoldStill),
@@ -222,7 +229,12 @@ fn setup_steps_keep_their_places_and_only_identify_esc_cancels() {
     for (stage, step, picture) in cases {
         let setup = screen(&snapshot(stage, step));
         let index = usize::from(step - 1);
-        assert_eq!(setup.steps[index], StepState::Current, "{}", STEPS[index]);
+        assert_eq!(
+            setup.steps[index],
+            StepState::Current,
+            "{}",
+            step_labels(Language::Ja)[index]
+        );
         assert!(
             setup.steps[..index]
                 .iter()
@@ -391,12 +403,12 @@ fn cancelled_start_stays_uncertain_until_runtime_reports_a_result() {
         assert_eq!(cancelled.room, None);
     }
     let idle = snapshot(Stage::Idle, 0);
-    assert!(present(&idle, None).is_none());
+    assert!(present(Language::Ja, &idle, None).is_none());
     assert_eq!(
         [
-            Action::Cancel.label(),
-            Action::Close.label(),
-            Action::Retry.label()
+            Action::Cancel.label(Language::Ja),
+            Action::Close.label(Language::Ja),
+            Action::Retry.label(Language::Ja)
         ],
         ["取り消す", "閉じる", "やり直す"]
     );
@@ -441,7 +453,7 @@ fn failures_preserve_the_stop_reason_without_making_a_map_claim() {
             let mut view = snapshot(Stage::LowScan, 4);
             view.failure = Some(failure);
             view.start_sent = sent;
-            let stopped = present(&view, Some("トラッカー2（…TEST）")).unwrap();
+            let stopped = present(Language::Ja, &view, Some("トラッカー2（…TEST）")).unwrap();
             assert_eq!(stopped.heading.replace('|', ""), heading);
             assert_eq!(stopped.mark, Mark::Fault);
             assert_eq!(stopped.picture, Picture::Fault);
@@ -480,7 +492,7 @@ fn blocked_starts_stay_off_the_setup_screen() {
         ),
     ] {
         view.failure = Some(reason);
-        assert!(present(&view, None).is_none());
+        assert!(present(Language::Ja, &view, None).is_none());
         let dialog = blocked(JA, reason);
         assert_eq!(dialog.heading.replace('|', ""), heading);
         assert!(!dialog.detail.is_empty());
@@ -507,10 +519,10 @@ fn operation_conflicts_and_attached_trackers_have_close_only_guidance() {
         assert_eq!(blocked(JA, restart_required(reason)), expected);
         let mut view = snapshot(Stage::Idle, 0);
         view.failure = Some(reason);
-        assert!(present(&view, None).is_none());
+        assert!(present(Language::Ja, &view, None).is_none());
         view.stage = Stage::LowScan;
         view.step = 4;
-        let stopped = present_with_restart(&view, None, Some(reason)).unwrap();
+        let stopped = present_with_restart(Language::Ja, &view, None, Some(reason)).unwrap();
         assert_eq!(stopped.heading, expected.heading);
         assert_eq!(stopped.detail, Some(expected.detail));
         assert_eq!(stopped.buttons, CLOSE);
@@ -527,9 +539,9 @@ fn stopped_reason_aliases_keep_the_same_setup_screen() {
         (Failure::DongleRemoved, Failure::DongleStopped),
     ] {
         view.failure = Some(first);
-        let first_screen = present(&view, None).unwrap();
+        let first_screen = present(Language::Ja, &view, None).unwrap();
         view.failure = Some(second);
-        assert_eq!(present(&view, None).unwrap(), first_screen);
+        assert_eq!(present(Language::Ja, &view, None).unwrap(), first_screen);
         assert_eq!(first_screen.buttons, CLOSE);
     }
 }
@@ -561,11 +573,11 @@ fn latched_stops_use_setup_specific_headings_and_only_the_filled_close_action() 
         assert_eq!(restart_required(reason), reason);
         let mut view = snapshot(Stage::Idle, 0);
         view.failure = Some(reason);
-        assert!(present(&view, None).is_none());
+        assert!(present(Language::Ja, &view, None).is_none());
 
         view.stage = Stage::LowScan;
         view.step = 4;
-        let stopped = present_with_restart(&view, None, Some(reason)).unwrap();
+        let stopped = present_with_restart(Language::Ja, &view, None, Some(reason)).unwrap();
         assert_eq!(stopped.heading.replace('|', ""), heading);
         assert_eq!(
             stopped.detail.map(|s| s.replace('|', "")),
@@ -575,7 +587,7 @@ fn latched_stops_use_setup_specific_headings_and_only_the_filled_close_action() 
         assert_eq!(stopped.picture, Picture::Fault);
         assert_eq!(stopped.steps[3], StepState::Stopped);
         assert_eq!(stopped.buttons, CLOSE);
-        assert_eq!(stopped.buttons[0].action.label(), "閉じる");
+        assert_eq!(stopped.buttons[0].action.label(Language::Ja), "閉じる");
         assert_eq!(stopped.focus, Some(Action::Close));
         assert_eq!(stopped.escape, Some(Action::Close));
     }
@@ -600,7 +612,10 @@ fn restart_dialogs_use_the_approved_reason_specific_heading_and_details() {
         assert_eq!(restart_required(reason), mapped);
         assert_eq!(
             blocked(JA, restart_required(reason)),
-            Blocked { heading, detail }
+            Blocked {
+                heading: heading.into(),
+                detail: detail.into()
+            }
         );
     }
     for reason in [
@@ -633,8 +648,9 @@ fn latched_snapshot_cause_replaces_the_actual_gate_failure_screen_and_retry() {
             ] {
                 let mut view = snapshot(stage, step);
                 view.failure = Some(gate_failure);
-                assert_eq!(present(&view, None).unwrap().buttons, RESTART);
-                let stopped = present_with_restart(&view, None, Some(latched)).unwrap();
+                assert_eq!(present(Language::Ja, &view, None).unwrap().buttons, RESTART);
+                let stopped =
+                    present_with_restart(Language::Ja, &view, None, Some(latched)).unwrap();
                 assert_eq!(stopped.heading.replace('|', ""), heading);
                 assert_eq!(
                     stopped.detail.map(|s| s.replace('|', "")),
@@ -660,7 +676,8 @@ fn currently_running_hub_replaces_a_previous_stop_reason_on_the_stopped_screen()
     ] {
         let mut view = snapshot(Stage::LowScan, 4);
         view.failure = Some(first);
-        let shown = present_with_restart(&view, None, Some(Failure::HubAppeared)).unwrap();
+        let shown =
+            present_with_restart(Language::Ja, &view, None, Some(Failure::HubAppeared)).unwrap();
         assert_eq!(shown.heading.replace('|', ""), stop_cases()[0].1);
         assert_eq!(
             shown.detail.map(|s| s.replace('|', "")),
@@ -692,10 +709,10 @@ fn late_latches_preserve_cancelled_and_saved_map_outcomes_including_stage_ten_sa
     failed.failure = Some(Failure::SaveFailed);
     cases.push(failed);
     for view in cases {
-        let before = present(&view, None).unwrap();
+        let before = present(Language::Ja, &view, None).unwrap();
         for (latched, _, _) in stop_cases() {
             assert_eq!(
-                present_with_restart(&view, None, Some(latched)).unwrap(),
+                present_with_restart(Language::Ja, &view, None, Some(latched)).unwrap(),
                 before,
                 "{:?}/{:?}",
                 view.stage,
@@ -792,7 +809,7 @@ fn current_hints_and_result_quality_use_the_design_words() {
             AreaQuality::Poor,
             AreaQuality::Unknown
         ]
-        .map(quality_label),
+        .map(|quality| quality_label(Language::Ja, quality)),
         ["良好", "普通", "悪い", "分からない"]
     );
 }
@@ -826,7 +843,7 @@ fn loss_uses_the_approved_words_and_keeps_the_current_step_without_a_countdown()
         let lost = screen(&view);
         assert!(lost.lost);
         assert_eq!(lost.heading, heading);
-        assert_eq!(lost.detail, Some(detail));
+        assert_eq!(lost.detail, Some(detail.into()));
         assert_eq!(lost.hint, None);
         assert_eq!(lost.mark, Mark::Fault);
         assert_eq!(lost.picture, ordinary.picture);
@@ -959,7 +976,10 @@ fn tracking_not_recovered_has_its_approved_failure_copy_and_retry_controls() {
         view.failure = Some(Failure::TrackingNotRecovered);
         let stopped = screen(&view);
         assert_eq!(stopped.heading, mock_word("      fail: {", "lost"));
-        assert_eq!(stopped.detail, Some(mock_word("      failNext: {", "lost")));
+        assert_eq!(
+            stopped.detail,
+            Some(mock_word("      failNext: {", "lost").into())
+        );
         assert_eq!(stopped.picture, Picture::Fault);
         assert_eq!(stopped.mark, Mark::Fault);
         assert!(!stopped.lost);
@@ -975,7 +995,7 @@ fn tracking_not_recovered_has_its_approved_failure_copy_and_retry_controls() {
         assert_eq!(not_tracking.heading, mock_word("      fail: {", "noPose"));
         assert_eq!(
             not_tracking.detail,
-            Some(mock_word("      failNext: {", "noPose"))
+            Some(mock_word("      failNext: {", "noPose").into())
         );
         assert_ne!(stopped, not_tracking);
     }

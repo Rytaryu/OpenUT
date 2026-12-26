@@ -148,6 +148,7 @@ fn draw(
         let mut current = ctx.run_ui(input, |ui| {
             bar.reserve(ui);
             setup::draw(
+                openut::language::Language::Ja,
                 ui,
                 view,
                 None,
@@ -172,7 +173,8 @@ fn lost_and_recovered_setup_text_fits_minimum_windows_with_system_fonts() {
     for (width, height) in [(1000.0, 632.0), (1120.0, 672.0)] {
         for dpi in [1.0, 1.5] {
             for (name, view) in snapshots() {
-                let screen = setup::model::present(&view, None).unwrap();
+                let screen =
+                    setup::model::present(openut::language::Language::Ja, &view, None).unwrap();
                 if setup::model::tracking_lost(&view) {
                     assert_eq!(
                         screen.heading.replace('|', ""),

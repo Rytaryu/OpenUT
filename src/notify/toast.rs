@@ -3,7 +3,8 @@
 use openut_core::notice::{Channel, Notice};
 use openut_core::rules::{RuleId, Step};
 
-use super::message::notice_text;
+use super::message::grouped_text;
+use crate::language::Language;
 
 #[cfg(windows)]
 mod windows;
@@ -61,27 +62,37 @@ impl Logo {
     }
 }
 
-fn toast_text(notice: &Notice, tracking_wait_s: u64, identity: ToastIdentity) -> Option<ToastText> {
+fn toast_text(
+    language: Language,
+    notice: &Notice,
+    tracking_wait_s: u64,
+    identity: ToastIdentity,
+) -> Option<ToastText> {
     if !notice.push || notice.channel != Some(Channel::Desktop) {
         return None;
     }
-    let message = notice_text(notice, tracking_wait_s)?;
-    let mut title = message.headline;
-    if notice.other_count > 0 {
-        let grouped = format!("（ほか{}件）", notice.other_count);
-        for (index, character) in grouped.chars().enumerate() {
-            if index != 0 {
-                title.push('\u{2060}');
-            }
-            title.push(character);
-        }
+    let message = grouped_text(language, notice, tracking_wait_s, true)?;
+    let mut phrases: Vec<_> = message.headline.split('|').map(str::to_owned).collect();
+    // Japanese keeps the count phrase together, including each digit. This is
+    // a wrapping hint applied to the complete translated headline.
+    if language == Language::Ja
+        && notice.other_count > 0
+        && let Some(grouped) = phrases.last_mut()
+    {
+        *grouped = grouped
+            .chars()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>()
+            .join("\u{2060}");
     }
+    let title = phrases.concat();
     Some(ToastText {
         app_id: identity.app_id,
         title,
-        body: message
-            .action
-            .map(|action| format!("{}。\n", action.replace('。', "。\n"))),
+        body: message.action.map(|mut action| {
+            action.push('\n');
+            action
+        }),
         attribution: identity.attribution,
         logo: if notice.rule == RuleId::B1 {
             Logo::Battery
@@ -108,8 +119,20 @@ mod tests {
         for step in [Step::Raised, Step::Resolved] {
             let mut notice = notice(RuleId::R1);
             notice.step = step;
-            let installed = toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).unwrap();
-            let portable = toast_text(&notice, 30, toast_identity(false, POWERSHELL_ID)).unwrap();
+            let installed = toast_text(
+                Language::Ja,
+                &notice,
+                30,
+                toast_identity(true, POWERSHELL_ID),
+            )
+            .unwrap();
+            let portable = toast_text(
+                Language::Ja,
+                &notice,
+                30,
+                toast_identity(false, POWERSHELL_ID),
+            )
+            .unwrap();
             assert_eq!(installed.app_id, "Rytaryu.OpenUT");
             assert_eq!(installed.attribution, None);
             assert_eq!(portable.app_id, POWERSHELL_ID);
@@ -123,7 +146,13 @@ mod tests {
     #[test]
     fn formats_the_title_action_and_optional_powershell_attribution() {
         let mut notice = notice(RuleId::R1);
-        let toast = toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).unwrap();
+        let toast = toast_text(
+            Language::Ja,
+            &notice,
+            30,
+            toast_identity(true, POWERSHELL_ID),
+        )
+        .unwrap();
         assert_eq!(toast.app_id, "Rytaryu.OpenUT");
         assert_eq!(toast.title, "トラッキングが始まりません");
         assert_eq!(
@@ -133,7 +162,13 @@ mod tests {
         assert_eq!(toast.attribution, None);
 
         notice.step = Step::Resolved;
-        let toast = toast_text(&notice, 30, toast_identity(false, POWERSHELL_ID)).unwrap();
+        let toast = toast_text(
+            Language::Ja,
+            &notice,
+            30,
+            toast_identity(false, POWERSHELL_ID),
+        )
+        .unwrap();
         assert_eq!(toast.app_id, POWERSHELL_ID);
         assert_eq!(toast.title, "トラッキングが始まりました");
         assert_eq!(toast.body, None);
@@ -144,7 +179,13 @@ mod tests {
     fn keeps_the_grouped_count_together_and_filters_other_notices() {
         let mut notice = notice(RuleId::B1);
         notice.other_count = 12;
-        let toast = toast_text(&notice, 30, toast_identity(false, POWERSHELL_ID)).unwrap();
+        let toast = toast_text(
+            Language::Ja,
+            &notice,
+            30,
+            toast_identity(false, POWERSHELL_ID),
+        )
+        .unwrap();
         assert_eq!(
             toast.title,
             "トラッカー2（…0001）の電池が少なくなっています（残り19%）（\u{2060}ほ\u{2060}か\u{2060}1\u{2060}2\u{2060}件\u{2060}）"
@@ -154,13 +195,56 @@ mod tests {
         assert_eq!(toast.logo, Logo::Battery);
 
         notice.channel = Some(Channel::Vr);
-        assert!(toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).is_none());
+        assert!(
+            toast_text(
+                Language::Ja,
+                &notice,
+                30,
+                toast_identity(true, POWERSHELL_ID)
+            )
+            .is_none()
+        );
         notice.channel = Some(Channel::Desktop);
         notice.push = false;
-        assert!(toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).is_none());
+        assert!(
+            toast_text(
+                Language::Ja,
+                &notice,
+                30,
+                toast_identity(true, POWERSHELL_ID)
+            )
+            .is_none()
+        );
         notice.push = true;
         notice.channel = None;
-        assert!(toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).is_none());
+        assert!(
+            toast_text(
+                Language::Ja,
+                &notice,
+                30,
+                toast_identity(true, POWERSHELL_ID)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_single_grouped_battery_notice_without_a_percentage_keeps_the_old_joiners() {
+        let mut notice = notice(RuleId::B1);
+        notice.other_count = 1;
+        notice.battery_percent = None;
+        let toast = toast_text(
+            Language::Ja,
+            &notice,
+            30,
+            toast_identity(true, POWERSHELL_ID),
+        )
+        .unwrap();
+        assert_eq!(
+            toast.title,
+            "トラッカー2（…0001）の電池が少なくなっています（\u{2060}ほ\u{2060}か\u{2060}1\u{2060}件\u{2060}）"
+        );
+        assert_eq!(toast.body.as_deref(), Some("充電してください。\n"));
     }
 
     #[test]
@@ -187,7 +271,13 @@ mod tests {
         ] {
             let mut notice = notice(rule);
             notice.step = step;
-            let text = toast_text(&notice, 30, toast_identity(false, POWERSHELL_ID)).unwrap();
+            let text = toast_text(
+                Language::Ja,
+                &notice,
+                30,
+                toast_identity(false, POWERSHELL_ID),
+            )
+            .unwrap();
             assert_eq!(text.logo.asset(), (expected, bytes));
         }
     }

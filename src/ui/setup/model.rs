@@ -18,19 +18,19 @@ pub(super) fn scan_model_orientation(aim: Option<Aim>, orientation: Option<Quat>
     aim.and(orientation).unwrap_or(Quat::IDENTITY)
 }
 
-pub(in crate::ui) const TITLE: &str = "トラッカーのセットアップ";
-pub(in crate::ui) const STEPS: [&str; 6] = [
-    "トラッカーを選ぶ",
-    "静止させる",
-    "中心を決める",
-    "低い位置",
-    "高い位置",
-    "結果と保存",
-];
-
-const WAIT: &str = "このまま|待ってください";
-const RETRY: &str = "もう一度|セットアップしてください";
-const TRACKER_RETRY: &str = "トラッカーの電源を入れてから、やり直してください";
+pub(in crate::ui) fn title(language: Language) -> &'static str {
+    text::common::setup(language)
+}
+pub(in crate::ui) fn step_labels(language: Language) -> [&'static str; 6] {
+    [
+        text::setup::step_tracker(language),
+        text::setup::step_still(language),
+        text::setup::step_center(language),
+        text::setup::step_low(language),
+        text::setup::step_high(language),
+        text::setup::step_result(language),
+    ]
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::ui) enum StepState {
@@ -85,11 +85,11 @@ pub(in crate::ui) enum Action {
 }
 
 impl Action {
-    pub(in crate::ui) fn label(self) -> &'static str {
+    pub(in crate::ui) fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Cancel => "取り消す",
-            Self::Close => "閉じる",
-            Self::Retry => "やり直す",
+            Self::Cancel => text::setup::cancel(language),
+            Self::Close => text::common::close(language),
+            Self::Retry => text::common::retry(language),
         }
     }
 }
@@ -136,7 +136,7 @@ const RESTART: &[Button] = &[
 pub(in crate::ui) struct Screen {
     pub(in crate::ui) steps: [StepState; 6],
     pub(in crate::ui) heading: Cow<'static, str>,
-    pub(in crate::ui) detail: Option<&'static str>,
+    pub(in crate::ui) detail: Option<Cow<'static, str>>,
     pub(in crate::ui) hint: Option<&'static str>,
     pub(in crate::ui) mark: Mark,
     pub(in crate::ui) picture: Picture,
@@ -164,24 +164,33 @@ impl Screen {
         }
     }
 
-    fn status(mut self, mark: Mark, detail: &'static str, buttons: &'static [Button]) -> Self {
+    fn status(
+        mut self,
+        mark: Mark,
+        detail: impl Into<Cow<'static, str>>,
+        buttons: &'static [Button],
+    ) -> Self {
         self.mark = mark;
-        self.detail = Some(detail);
+        self.detail = Some(detail.into());
         self.buttons = buttons;
         self
     }
 }
 
-pub(in crate::ui) fn present(view: &SetupView, host_name: Option<&str>) -> Option<Screen> {
+pub(in crate::ui) fn present(
+    language: Language,
+    view: &SetupView,
+    host_name: Option<&str>,
+) -> Option<Screen> {
     if view.stage == Stage::Idle {
         return None;
     }
     let (mut screen, step) = if let Some(reason) = view.failure {
-        (failed(reason, host_name), StepState::Stopped)
+        (failed(language, reason, host_name), StepState::Stopped)
     } else if view.cancelled {
-        (cancelled(view.start_sent), StepState::Stopped)
+        (cancelled(language, view.start_sent), StepState::Stopped)
     } else {
-        let screen = running(view);
+        let screen = running(language, view);
         let step = match (view.stage, view.saving) {
             (Stage::Done, _) => StepState::Done,
             (Stage::SaveUnconfirmed, Some(Saving::Unknown)) => StepState::Stopped,
@@ -220,58 +229,53 @@ pub(in crate::ui) fn tracking_lost(view: &SetupView) -> bool {
         )
 }
 
-fn running(view: &SetupView) -> Screen {
+fn running(language: Language, view: &SetupView) -> Screen {
     let mut screen = match view.stage {
         Stage::Identify => {
-            let mut screen = Screen::new(
-                "緑に|点滅している|トラッカーを|1つ|持って、|電源ボタンを|押してください",
-                Picture::Identify,
-            );
-            screen.detail = Some("ボタンを|押すと、|いまの|トラッカーマップは|消えます");
+            let mut screen =
+                Screen::new(text::setup::identify_tracker(language), Picture::Identify);
+            screen.detail = Some(text::setup::replace_existing_map(language).into());
             screen
         }
         Stage::Starting => Screen::new(
-            "トラッカーを|コンピューターに|向けて、|動かさずに|持ってください",
+            text::setup::hold_tracker_still(language),
             Picture::HoldStill,
         ),
         Stage::Center => {
             let mut screen =
-                Screen::new("部屋の中心で、|電源ボタンを押してください", Picture::Center);
-            screen.detail = Some("胸の高さで、|トラッカーを|コンピューターに|向けてください");
+                Screen::new(text::setup::select_room_center(language), Picture::Center);
+            screen.detail = Some(text::setup::hold_at_chest(language).into());
             screen
         }
-        Stage::LowIntro => intro(
-            "しゃがんで、|トラッカーを|コンピューターに|向けてください",
-            Picture::Lower,
-            0,
-        ),
-        Stage::HighIntro => intro(
-            "立ち上がって、|トラッカーを|コンピューターに|向けてください",
-            Picture::Raise,
-            4,
-        ),
-        Stage::LowScan | Stage::HighScan => scan(view),
-        Stage::Refining => Screen::new("スキャンが|終わりました", Picture::Room),
-        Stage::Result => Screen::new("スキャンが|終わりました", Picture::Result),
+        Stage::LowIntro => intro(text::setup::crouch(language), Picture::Lower, 0),
+        Stage::HighIntro => intro(text::setup::stand_up(language), Picture::Raise, 4),
+        Stage::LowScan | Stage::HighScan => scan(language, view),
+        Stage::Refining => Screen::new(text::setup::scan_finished(language), Picture::Room),
+        Stage::Result => Screen::new(text::setup::scan_finished(language), Picture::Result),
         Stage::Saving => {
-            let mut screen = Screen::new("トラッカーマップを|保存しています", Picture::Result);
+            let mut screen = Screen::new(text::setup::saving_map(language), Picture::Result);
             screen.mark = Mark::Busy;
             screen
         }
-        Stage::Done => Screen::new("トラッカーマップを|保存しました", Picture::Result).status(
+        Stage::Done => Screen::new(text::setup::map_saved(language), Picture::Result).status(
             Mark::Ok,
-            "SteamVRの|ダッシュボードで、|OpenUTを|開いて、|キャリブレーションしてください",
+            text::setup::calibrate_in_dashboard(language),
             CLOSE,
         ),
-        Stage::SaveUnconfirmed if view.saving == Some(Saving::Unknown) => {
-            Screen::new("保存できたかを|確かめられませんでした", Picture::Result).status(
-                Mark::Fault,
-                "トラッキングが|始まらなければ、|もう一度|セットアップしてください",
-                RESTART,
-            )
-        }
-        Stage::SaveUnconfirmed => Screen::new("保存できたかを|確かめています", Picture::Result)
-            .status(Mark::Wait, WAIT, WAIT_CLOSE),
+        Stage::SaveUnconfirmed if view.saving == Some(Saving::Unknown) => Screen::new(
+            text::setup::save_could_not_be_confirmed(language),
+            Picture::Result,
+        )
+        .status(
+            Mark::Fault,
+            text::setup::retry_if_tracking_does_not_start(language),
+            RESTART,
+        ),
+        Stage::SaveUnconfirmed => Screen::new(
+            text::setup::confirming_save(language),
+            Picture::Result,
+        )
+        .status(Mark::Wait, text::setup::wait(language), WAIT_CLOSE),
         Stage::Idle => Screen::new("", Picture::None),
     };
     if view.can_cancel
@@ -283,21 +287,20 @@ fn running(view: &SetupView) -> Screen {
         screen.buttons = CANCEL;
     }
     screen.hint = view.hint.and_then(|hint| match (view.stage, hint) {
-        (Stage::Center, SetupHint::HoldLevel) => Some("まっすぐ|持ってください"),
+        (Stage::Center, SetupHint::HoldLevel) => Some(text::setup::hold_level(language)),
         (
             Stage::Center | Stage::LowIntro | Stage::LowScan | Stage::HighIntro | Stage::HighScan,
             SetupHint::TrackingLost,
-        ) => Some("トラッカーのカメラを|部屋に向けてください"),
+        ) => Some(text::setup::point_camera_into_room(language)),
         (Stage::LowScan | Stage::HighScan, SetupHint::MoveSlowly) => {
-            Some("ゆっくり|動かしてください")
+            Some(text::setup::move_slowly(language))
         }
         _ => None,
     });
     screen.lost = tracking_lost(view);
     if screen.lost {
-        screen.heading = "トラッカーが|位置を|見失いました".into();
-        screen.detail =
-            Some("胸の高さで、|トラッカーを|コンピューターに|向けて、|動かさずに持ってください");
+        screen.heading = text::setup::tracking_lost(language).into();
+        screen.detail = Some(text::setup::hold_still_to_recover(language).into());
         screen.mark = Mark::Fault;
         screen.hint = None;
     }
@@ -313,17 +316,14 @@ fn intro(heading: &'static str, picture: Picture, next: u8) -> Screen {
     screen
 }
 
-fn scan(view: &SetupView) -> Screen {
+fn scan(language: Language, view: &SetupView) -> Screen {
     let area = view.area.map(|area| area.index).filter(|index| *index < 8);
     let done = view.area_done && !view.next_area_started;
     let next = area.filter(|area| area % 4 != 3).map(|area| area + 1);
     let (cue, heading) = match (done, next.is_some()) {
-        (true, true) => (ScanCue::TurnRight, "右へ|90度|向きを|変えてください"),
-        (true, false) => (ScanCue::AreaFinished, "スキャンが|終わりました"),
-        (false, _) => (
-            ScanCue::Swing,
-            "トラッカーを|上、|下、|左、|右に|振ってください",
-        ),
+        (true, true) => (ScanCue::TurnRight, text::setup::turn_right(language)),
+        (true, false) => (ScanCue::AreaFinished, text::setup::scan_finished(language)),
+        (false, _) => (ScanCue::Swing, text::setup::swing_tracker(language)),
     };
     let mut screen = Screen::new(heading, Picture::Scan(cue));
     screen.room = Some(if done {
@@ -340,79 +340,88 @@ fn scan(view: &SetupView) -> Screen {
     screen
 }
 
-fn cancelled(start_sent: StartSent) -> Screen {
+fn cancelled(language: Language, start_sent: StartSent) -> Screen {
     match start_sent {
-        StartSent::Maybe => Screen::new("トラッカーマップが|ありません", Picture::Fault).status(
+        StartSent::Maybe => Screen::new(text::setup::map_absent(language), Picture::Fault).status(
             Mark::Fault,
-            RETRY,
+            text::setup::retry_setup(language),
             RESTART,
         ),
         StartSent::Pending => Screen::new(
-            "トラッカーマップが|残っているかを|確かめています",
+            text::setup::checking_previous_map(language),
             Picture::Wait,
         )
-        .status(Mark::Wait, WAIT, WAIT_CANCELLED),
+        .status(Mark::Wait, text::setup::wait(language), WAIT_CANCELLED),
         StartSent::NotYet | StartSent::No => {
-            let mut screen = Screen::new("トラッカーマップは、|始める前のままです", Picture::None);
+            let mut screen = Screen::new(text::setup::map_unchanged(language), Picture::None);
             screen.buttons = CANCELLED_KEPT;
             screen
         }
     }
 }
 
-fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
-    // The other texts of this screen are still Japanese in every language.
-    let language = Language::Ja;
-    let (heading, detail) = match reason {
+fn failed(language: Language, reason: Failure, host_name: Option<&str>) -> Screen {
+    let (heading, detail): (Cow<'static, str>, Cow<'static, str>) = match reason {
         Failure::HostDisconnected => (
             host_name.map_or_else(
-                || Cow::Borrowed("トラッカーの|接続が|切れました"),
+                || text::setup::tracker_disconnected(language).into(),
                 |name| {
-                    Cow::Owned(format!(
-                        "{}の|接続が|切れました",
+                    let tracker = if language == Language::Ja {
                         name.replacen('（', "|（", 1)
-                    ))
+                    } else {
+                        name.to_owned()
+                    };
+                    disconnected_heading(language, &tracker).into()
                 },
             ),
-            RETRY,
+            text::setup::retry_setup(language).into(),
         ),
         Failure::HubRunning | Failure::HubAppeared => (
-            "VIVE Hubが|起動したので、|セットアップを|止めました".into(),
-            "VIVE Hubを終了してから、|OpenUTを再起動してください",
+            text::setup::hub_stopped_setup(language).into(),
+            comma_break(language, text::common::quit_hub_and_restart(language)),
         ),
         Failure::CaptureOverflow => (
-            "ドングルとの|通信に|問題が起きたので、|セットアップを|止めました".into(),
+            text::setup::dongle_fault_stopped_setup(language).into(),
             blocked(language, Failure::CaptureOverflow).detail,
         ),
         Failure::Conflict(_) | Failure::AttachedTrackers => {
             let notice = blocked(language, reason);
-            (notice.heading.into(), notice.detail)
+            (notice.heading, notice.detail)
         }
         Failure::DongleRemoved | Failure::DongleStopped => (
-            "ドングルが|外れたので、|セットアップを|止めました".into(),
-            "ドングルをPCに接続し、|OpenUTを再起動してください",
+            text::setup::dongle_removed_stopped_setup(language).into(),
+            comma_break(language, text::common::connect_dongle_and_restart(language)),
         ),
         Failure::NotTracking => (
-            "トラッカーが|位置を|出せませんでした".into(),
-            "トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください",
+            text::setup::tracker_did_not_track(language).into(),
+            text::setup::point_camera_and_retry(language).into(),
         ),
-        Failure::TrackingNotRecovered => ("トラッカーが|位置を|取り戻せませんでした".into(), RETRY),
-        Failure::TimedOut => ("セットアップが|時間内に|終わりませんでした".into(), RETRY),
-        Failure::SaveFailed => ("トラッカーマップを|保存できませんでした".into(), RETRY),
+        Failure::TrackingNotRecovered => (
+            text::setup::tracking_did_not_recover(language).into(),
+            text::setup::retry_setup(language).into(),
+        ),
+        Failure::TimedOut => (
+            text::setup::setup_timed_out(language).into(),
+            text::setup::retry_setup(language).into(),
+        ),
+        Failure::SaveFailed => (
+            text::setup::map_save_failed(language).into(),
+            text::setup::retry_setup(language).into(),
+        ),
         Failure::MapQualityLow => (
-            "スキャンが|足りないので、|トラッカーマップを|保存しませんでした".into(),
-            RETRY,
+            text::setup::not_enough_scan(language).into(),
+            text::setup::retry_setup(language).into(),
         ),
         Failure::MapQualityMissing => (
-            "トラッカーマップの|品質を|確認できなかったので、|保存しませんでした".into(),
-            RETRY,
+            text::setup::quality_not_confirmed(language).into(),
+            text::setup::retry_setup(language).into(),
         ),
         Failure::SendingDisabled | Failure::NoTrackers => (
-            "セットアップを|完了できませんでした".into(),
+            text::setup::setup_not_completed(language).into(),
             if reason == Failure::NoTrackers {
-                TRACKER_RETRY
+                text::setup::retry_after_tracker_power(language).into()
             } else {
-                RETRY
+                text::setup::retry_setup(language).into()
             },
         ),
     };
@@ -438,11 +447,40 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
     Screen::new(heading, picture).status(Mark::Fault, detail, buttons)
 }
 
+// Setup keeps its approved soft break after the particle, while the notice
+// catalog places it before the particle. The sentence itself is shared.
+fn disconnected_heading(language: Language, tracker: &str) -> String {
+    let text = text::common::connection_lost(language, tracker);
+    if let Some(rest) = text.strip_prefix(&format!("{tracker}|"))
+        && let Some(first) = rest.chars().next()
+    {
+        let boundary = first.len_utf8();
+        return format!("{tracker}{}|{}", &rest[..boundary], &rest[boundary..]);
+    }
+    text
+}
+
+// Break markers are layout metadata; shared wording remains one catalog item.
+fn comma_break(language: Language, text: &'static str) -> Cow<'static, str> {
+    if language == Language::Ja {
+        text.replace('、', "、|").into()
+    } else {
+        text.into()
+    }
+}
+fn flat(text: &'static str) -> Cow<'static, str> {
+    if text.contains('|') {
+        text.replace('|', "").into()
+    } else {
+        text.into()
+    }
+}
+
 /// Why the setup does not start, worded for the frame that draws the dialog.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::ui) struct Blocked {
-    pub(in crate::ui) heading: &'static str,
-    pub(in crate::ui) detail: &'static str,
+    pub(in crate::ui) heading: Cow<'static, str>,
+    pub(in crate::ui) detail: Cow<'static, str>,
 }
 
 pub(in crate::ui) fn blocked(language: Language, reason: Failure) -> Blocked {
@@ -450,17 +488,26 @@ pub(in crate::ui) fn blocked(language: Language, reason: Failure) -> Blocked {
         Failure::Conflict(running) => text::operation_running(language, running),
         Failure::DongleStopped => text::dongle_stopped(language),
         Failure::AttachedTrackers => (
-            "OpenUTの起動前につながったトラッカーがあります",
-            "トラッカーの電源を入れ直してから、やり直してください",
+            text::common::connected_before_start(language),
+            text::setup::restart_tracker_and_retry(language),
         ),
         Failure::HubRunning => text::hub_running(language),
         Failure::HubAppeared => text::hub_started(language),
         Failure::CaptureOverflow => text::dongle_fault(language),
         Failure::DongleRemoved => text::dongle_missing(language),
-        Failure::NoTrackers => ("トラッカーが接続されていません", TRACKER_RETRY),
-        _ => ("セットアップを開始できませんでした", RETRY),
+        Failure::NoTrackers => (
+            text::setup::no_tracker_connected(language),
+            text::setup::retry_after_tracker_power(language),
+        ),
+        _ => (
+            text::setup::setup_could_not_start(language),
+            text::setup::retry_setup(language),
+        ),
     };
-    Blocked { heading, detail }
+    Blocked {
+        heading: flat(heading),
+        detail: detail.into(),
+    }
 }
 
 /// The reason to show when OpenUT has to restart before a setup can start.
@@ -473,6 +520,7 @@ pub(in crate::ui) const fn restart_required(reason: Failure) -> Failure {
 }
 
 pub(in crate::ui) fn present_with_restart(
+    language: Language,
     view: &SetupView,
     failed_tracker: Option<&str>,
     restart: Option<Failure>,
@@ -482,7 +530,7 @@ pub(in crate::ui) fn present_with_restart(
         || matches!(view.stage, Stage::Done | Stage::SaveUnconfirmed)
         || view.failure == Some(Failure::SaveFailed)
     {
-        return present(view, failed_tracker);
+        return present(language, view, failed_tracker);
     }
     if let Some(reason) = restart.filter(|reason| {
         view.failure.is_some()
@@ -497,20 +545,20 @@ pub(in crate::ui) fn present_with_restart(
     }) {
         let mut stopped = *view;
         stopped.failure = Some(reason);
-        return present(&stopped, failed_tracker);
+        return present(language, &stopped, failed_tracker);
     }
-    let mut screen = present(view, failed_tracker)?;
+    let mut screen = present(language, view, failed_tracker)?;
     if let Some(reason) = restart.filter(|_| view.failure.is_some()) {
-        screen.detail = Some(blocked(Language::Ja, restart_required(reason)).detail);
+        screen.detail = Some(blocked(language, restart_required(reason)).detail);
     }
     Some(screen)
 }
 
-pub(in crate::ui) fn quality_label(quality: AreaQuality) -> &'static str {
+pub(in crate::ui) fn quality_label(language: Language, quality: AreaQuality) -> &'static str {
     match quality {
-        AreaQuality::Good => "良好",
-        AreaQuality::Fair => "普通",
-        AreaQuality::Poor => "悪い",
-        AreaQuality::Unknown => "分からない",
+        AreaQuality::Good => text::setup::quality_good(language),
+        AreaQuality::Fair => text::setup::quality_fair(language),
+        AreaQuality::Poor => text::setup::quality_poor(language),
+        AreaQuality::Unknown => text::setup::quality_unknown(language),
     }
 }

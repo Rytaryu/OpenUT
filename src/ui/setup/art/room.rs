@@ -86,8 +86,11 @@ fn fit(width: f32, height: f32) -> Vec2 {
     vec2(height * ROOM_ASPECT, height)
 }
 
-pub(super) fn result(painter: &Painter, rect: Rect, data: &SetupResult) {
-    let summary = format!("スキャンの結果：{}", quality_label(data.overall));
+pub(super) fn result(language: Language, painter: &Painter, rect: Rect, data: &SetupResult) {
+    let summary = text::setup::scan_summary(
+        language,
+        super::super::model::quality_label(language, data.overall),
+    );
     let kind = match data.overall {
         AreaQuality::Good => Some(Mark::Ok),
         AreaQuality::Fair => Some(Mark::Fair),
@@ -142,20 +145,11 @@ pub(super) fn result(painter: &Painter, rect: Rect, data: &SetupResult) {
         let text = painter.text(
             pos2(x + 30.0, y),
             Align2::LEFT_CENTER,
-            quality_label(grade),
+            super::super::model::quality_label(language, grade),
             FontId::proportional(16.0),
             INK,
         );
         x = text.right() + 24.0;
-    }
-}
-
-fn quality_label(grade: AreaQuality) -> &'static str {
-    match grade {
-        AreaQuality::Good => "良好",
-        AreaQuality::Fair => "普通",
-        AreaQuality::Poor => "悪い",
-        AreaQuality::Unknown => "分からない",
     }
 }
 

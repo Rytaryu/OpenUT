@@ -44,7 +44,7 @@ pub const fn connection_advice(
             main_window::pair_in_hub(language),
         ),
         ConnectionAdvice::UnknownHost => (
-            main_window::connected_before_start(language),
+            common::connected_before_start(language),
             main_window::restart_all_trackers(language),
         ),
     }

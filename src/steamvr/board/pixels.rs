@@ -4,7 +4,9 @@ use std::path::Path;
 
 use crate::calib_flow::devices::{CalibrationDeviceKind, CalibrationDeviceState};
 use crate::calib_flow::{CalibrationStatus, CalibrationView};
+use crate::language::Language;
 use crate::steamvr::font;
+use crate::text::calibration;
 use fontdue::Font;
 
 use super::layout::{self, FigureEight, Rect};
@@ -98,23 +100,25 @@ pub(super) fn load_font(bytes: &[u8], family: &str) -> Option<DashboardFont> {
 }
 
 pub(super) fn button_text_widths(
+    language: Language,
     font: &DashboardFont,
     view: CalibrationView,
     pre_retry: bool,
 ) -> [Option<f32>; 2] {
-    let screen = model::screen_for(view, pre_retry);
+    let screen = model::screen_for(language, view, pre_retry);
     [screen.button, screen.side]
         .map(|button| button.map(|button| text_width(font, button.label, 32.0, true)))
 }
 
 pub(super) fn hovered_buttons(
+    language: Language,
     font: &DashboardFont,
     view: CalibrationView,
     pre_retry: bool,
     pointer: Option<(f32, f32)>,
 ) -> [bool; 2] {
-    let screen = model::screen_for(view, pre_retry);
-    let widths = button_text_widths(font, view, pre_retry);
+    let screen = model::screen_for(language, view, pre_retry);
+    let widths = button_text_widths(language, font, view, pre_retry);
     std::array::from_fn(|index| {
         [screen.button, screen.side][index]
             .zip(widths[index])
@@ -127,21 +131,30 @@ pub(super) fn hovered_buttons(
 }
 
 #[cfg(test)]
-pub(super) fn button_text_width(font: &DashboardFont, view: CalibrationView) -> Option<f32> {
-    button_text_widths(font, view, false)[0]
+pub(super) fn button_text_width(
+    language: Language,
+    font: &DashboardFont,
+    view: CalibrationView,
+) -> Option<f32> {
+    button_text_widths(language, font, view, false)[0]
 }
 
-pub(super) fn same_content(left: CalibrationView, right: CalibrationView) -> bool {
-    same_screen(left, false, right, false)
+pub(super) fn same_content(
+    language: Language,
+    left: CalibrationView,
+    right: CalibrationView,
+) -> bool {
+    same_screen(language, left, false, right, false)
 }
 
 pub(super) fn same_screen(
+    language: Language,
     left: CalibrationView,
     left_retry: bool,
     right: CalibrationView,
     right_retry: bool,
 ) -> bool {
-    model::screen_for(left, left_retry) == model::screen_for(right, right_retry)
+    model::screen_for(language, left, left_retry) == model::screen_for(language, right, right_retry)
         && model::cards_for(left, left_retry) == model::cards_for(right, right_retry)
         && progress_values(left) == progress_values(right)
 }
@@ -161,16 +174,26 @@ fn progress_values(view: CalibrationView) -> Option<(u8, bool, u64, u64)> {
 
 #[cfg(test)]
 pub(super) fn board(
+    language: Language,
     font: &DashboardFont,
     view: CalibrationView,
     frame: u64,
     interval_ms: u64,
     hovered: bool,
 ) -> Vec<u8> {
-    board_with_controls(font, view, false, frame, interval_ms, [hovered, false])
+    board_with_controls(
+        language,
+        font,
+        view,
+        false,
+        frame,
+        interval_ms,
+        [hovered, false],
+    )
 }
 
 pub(super) fn board_with_controls(
+    language: Language,
     font: &DashboardFont,
     view: CalibrationView,
     pre_retry: bool,
@@ -179,7 +202,7 @@ pub(super) fn board_with_controls(
     hovered: [bool; 2],
 ) -> Vec<u8> {
     let mut canvas = Canvas::new(WIDTH, HEIGHT, Some(BG));
-    let screen = model::screen_for(view, pre_retry);
+    let screen = model::screen_for(language, view, pre_retry);
     canvas.state_mark(layout::STATUS_MARK, screen.mark, mark_color(screen.mark));
     canvas.text(font, screen.headline, layout::HEADLINE, 44.0, true, INK);
     canvas.text(font, screen.action, layout::ACTION, 30.0, false, INK_2);
@@ -278,10 +301,10 @@ pub(super) fn board_with_controls(
                     counting,
                     WAIT,
                 );
-                canvas.progress(font, progress, Some(remaining_s));
+                canvas.progress(language, font, progress, Some(remaining_s));
             }
         }
-        Center::Progress => canvas.progress(font, 100, None),
+        Center::Progress => canvas.progress(language, font, 100, None),
         Center::None => {}
     }
     for (index, button) in [screen.button, screen.side].into_iter().enumerate() {
@@ -672,11 +695,24 @@ impl Canvas {
             self.ring(dot, line * 2.1, line * 0.8, INK_2);
         }
     }
-    fn progress(&mut self, font: &DashboardFont, progress: u8, remaining: Option<u64>) {
+    fn progress(
+        &mut self,
+        language: Language,
+        font: &DashboardFont,
+        progress: u8,
+        remaining: Option<u64>,
+    ) {
         let p = progress.min(100);
-        self.text(font, &format!("{p}%"), layout::PROGRESS, 56.0, true, INK);
+        self.text(
+            font,
+            &calibration::progress(language, p),
+            layout::PROGRESS,
+            56.0,
+            true,
+            INK,
+        );
         if let Some(remaining) = remaining {
-            let text = format!("残り{remaining}秒");
+            let text = calibration::remaining(language, remaining);
             let width = text_width(font, &text, 30.0, false);
             let y = layout::PROGRESS.y + text_baseline(font, 56.0, 68.0, true)
                 - text_baseline(font, 30.0, 42.0, false);

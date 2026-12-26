@@ -136,7 +136,7 @@ fn all_states_rasterize_opaque_rgba_and_all_lines_fit_the_approved_boxes() {
         return;
     };
     for (name, view) in scenes() {
-        let screen = model::screen(view);
+        let screen = model::screen(Language::Ja, view);
         assert!(
             text_width(font, screen.headline, 44.0, true) <= 1088.0,
             "{name} headline"
@@ -158,7 +158,7 @@ fn all_states_rasterize_opaque_rgba_and_all_lines_fit_the_approved_boxes() {
                 "missing glyph in {name}"
             );
         }
-        let image = board(font, view, 0, 100, false);
+        let image = board(Language::Ja, font, view, 0, 100, false);
         assert_eq!(image.len(), WIDTH as usize * HEIGHT as usize * 4);
         assert!(
             image.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
@@ -285,7 +285,14 @@ fn bold_uses_the_local_bold_face_and_remaining_seconds_stay_in_the_progress_row(
         );
         assert!(!font.synthetic_bold(true));
     }
-    let image = board(font, collecting(35, true, None), 0, 100, false);
+    let image = board(
+        Language::Ja,
+        font,
+        collecting(35, true, None),
+        0,
+        100,
+        false,
+    );
     let mut pixels = Vec::new();
     for y in 371..455 {
         for x in 600..1216 {
@@ -315,15 +322,15 @@ fn counted_time_moves_the_dot_without_changing_progress_and_stopping_changes_its
     if let CalibrationStatus::Collecting { counted_ms, .. } = &mut later.status {
         *counted_ms += 100;
     }
-    assert!(!same_content(first, later));
-    let a = board(font, first, 0, 100, false);
-    let b = board(font, later, 0, 100, false);
+    assert!(!same_content(Language::Ja, first, later));
+    let a = board(Language::Ja, font, first, 0, 100, false);
+    let b = board(Language::Ja, font, later, 0, 100, false);
     assert_ne!(a, b);
     let mut stopped = first;
     if let CalibrationStatus::Collecting { counting, .. } = &mut stopped.status {
         *counting = false;
     }
-    assert_ne!(a, board(font, stopped, 0, 100, false));
+    assert_ne!(a, board(Language::Ja, font, stopped, 0, 100, false));
 }
 
 #[test]
@@ -331,22 +338,22 @@ fn rocking_and_hover_change_pixels_and_no_button_is_drawn_while_saving() {
     let Some(font) = local_font() else { return };
     let view = collecting(35, true, None);
     assert_ne!(
-        board(font, view, 0, 100, false),
-        board(font, view, 1, 100, false)
+        board(Language::Ja, font, view, 0, 100, false),
+        board(Language::Ja, font, view, 1, 100, false)
     );
     assert_ne!(
-        board(font, view, 0, 100, false),
-        board_with_controls(font, view, false, 0, 100, [false, true])
+        board(Language::Ja, font, view, 0, 100, false),
+        board_with_controls(Language::Ja, font, view, false, 0, 100, [false, true])
     );
     let saving = self::view(CalibrationStatus::Saving);
-    let image = board(font, saving, 0, 100, true);
+    let image = board(Language::Ja, font, saving, 0, 100, true);
     for y in 584..664 {
         for x in 64..600 {
             let offset = (y * WIDTH as usize + x) * 4;
             assert_eq!(&image[offset..offset + 3], &BG);
         }
     }
-    assert_eq!(button_text_width(font, saving), None);
+    assert_eq!(button_text_width(Language::Ja, font, saving), None);
 }
 
 #[test]
@@ -361,7 +368,7 @@ fn eight_tracker_cards_fit_and_use_no_device_identifiers_as_text() {
             moving: index % 2 == 0,
         });
     }
-    let image = board(font, view, 0, 100, false);
+    let image = board(Language::Ja, font, view, 0, 100, false);
     assert_eq!(layout::device_row_width(8), 1092.0);
     for y in 190..290 {
         for x in 1156..1216 {
@@ -373,7 +380,7 @@ fn eight_tracker_cards_fit_and_use_no_device_identifiers_as_text() {
     for device in other_ids.devices.trackers.iter_mut().flatten() {
         device.id = device.id.map(|id| id + 1000);
     }
-    assert_eq!(image, board(font, other_ids, 0, 100, false));
+    assert_eq!(image, board(Language::Ja, font, other_ids, 0, 100, false));
 }
 
 #[test]
@@ -407,10 +414,10 @@ fn finish_calibrated_and_retry_render_the_approved_buttons_marks_and_guidance() 
         ("calibrated-unknown", unknown, false),
         ("retry", calibrated, true),
     ] {
-        let screen = model::screen_for(current, retry);
+        let screen = model::screen_for(Language::Ja, current, retry);
         assert!(text_width(font, screen.headline, 44.0, true) <= layout::HEADLINE.width);
         assert!(text_width(font, screen.action, 30.0, false) <= layout::ACTION.width);
-        let image = board_with_controls(font, current, retry, 0, 100, [false; 2]);
+        let image = board_with_controls(Language::Ja, font, current, retry, 0, 100, [false; 2]);
         let pixel = |x: usize, y: usize| &image[(y * WIDTH as usize + x) * 4..][..3];
         assert_eq!(
             pixel(80, 620),
@@ -438,7 +445,7 @@ fn finish_calibrated_and_retry_render_the_approved_buttons_marks_and_guidance() 
                 hovered[index] = true;
                 assert_ne!(
                     image,
-                    board_with_controls(font, current, retry, 0, 100, hovered),
+                    board_with_controls(Language::Ja, font, current, retry, 0, 100, hovered),
                     "{name}: hover {index}"
                 );
             }
@@ -455,18 +462,27 @@ fn finish_calibrated_and_retry_render_the_approved_buttons_marks_and_guidance() 
 fn hover_uses_the_drawn_buttons_including_the_narrower_back_button() {
     let Some(font) = local_font() else { return };
     let current = view(CalibrationStatus::Calibrated);
-    let width = button_text_widths(font, current, false)[1].unwrap();
+    let width = button_text_widths(Language::Ja, font, current, false)[1].unwrap();
     let retry = layout::control_rect(width, false, true);
     let point = Some((retry.x + 1.0, 624.0));
-    assert_eq!(hovered_buttons(font, current, false, point), [false, true]);
-    assert_eq!(hovered_buttons(font, current, true, point), [false, false]);
     assert_eq!(
-        hovered_buttons(font, current, true, Some((1150.0, 624.0))),
+        hovered_buttons(Language::Ja, font, current, false, point),
         [false, true]
     );
     assert_eq!(
-        hovered_buttons(font, current, true, Some((100.0, 624.0))),
+        hovered_buttons(Language::Ja, font, current, true, point),
+        [false, false]
+    );
+    assert_eq!(
+        hovered_buttons(Language::Ja, font, current, true, Some((1150.0, 624.0))),
+        [false, true]
+    );
+    assert_eq!(
+        hovered_buttons(Language::Ja, font, current, true, Some((100.0, 624.0))),
         [true, false]
     );
-    assert_eq!(hovered_buttons(font, current, true, None), [false; 2]);
+    assert_eq!(
+        hovered_buttons(Language::Ja, font, current, true, None),
+        [false; 2]
+    );
 }

@@ -82,6 +82,7 @@ pub(super) fn identify(canvas: &Canvas<'_>, blinking: bool, alpha: f32) {
 }
 
 pub(super) fn side(
+    language: Language,
     canvas: &Canvas<'_>,
     picture: Picture,
     level_ok: bool,
@@ -99,11 +100,20 @@ pub(super) fn side(
         Picture::Raise => 1.0 - t,
         _ => 0.0,
     };
-    side_at(canvas, picture, level_ok, elapsed, animate, crouch);
+    side_at(
+        language, canvas, picture, level_ok, elapsed, animate, crouch,
+    );
 }
 
-pub(super) fn recovery(canvas: &Canvas<'_>, crouched: bool, elapsed: f64, animate: bool) {
+pub(super) fn recovery(
+    language: Language,
+    canvas: &Canvas<'_>,
+    crouched: bool,
+    elapsed: f64,
+    animate: bool,
+) {
     side_at(
+        language,
         canvas,
         Picture::HoldStill,
         false,
@@ -114,6 +124,7 @@ pub(super) fn recovery(canvas: &Canvas<'_>, crouched: bool, elapsed: f64, animat
 }
 
 fn side_at(
+    language: Language,
     canvas: &Canvas<'_>,
     picture: Picture,
     level_ok: bool,
@@ -179,7 +190,7 @@ fn side_at(
             );
         }
         Picture::Center => {
-            dimensions(canvas, ty);
+            dimensions(language, canvas, ty);
             plan(canvas);
         }
         Picture::Lower => vertical_arrow(canvas, 130.0, 250.0, -18.0),
@@ -197,7 +208,7 @@ fn vertical_arrow(canvas: &Canvas<'_>, from: f32, to: f32, tip: f32) {
     );
 }
 
-fn dimensions(canvas: &Canvas<'_>, tracker_y: f32) {
+fn dimensions(language: Language, canvas: &Canvas<'_>, tracker_y: f32) {
     for rule in [
         [(78.0, 362.0), (290.0, 362.0)],
         [(78.0, 354.0), (78.0, 370.0)],
@@ -215,14 +226,14 @@ fn dimensions(canvas: &Canvas<'_>, tracker_y: f32) {
     canvas.painter.text(
         canvas.point(184.0, 394.0),
         Align2::CENTER_BOTTOM,
-        "約150cm",
+        text::setup::distance_about_150_cm(language),
         font.clone(),
         INK,
     );
     canvas.painter.text(
         canvas.point(396.0, tracker_y - 12.0),
         Align2::RIGHT_BOTTOM,
-        "120cm以上",
+        text::setup::height_minimum_120_cm(language),
         font,
         INK,
     );

@@ -188,7 +188,7 @@ fn window_with_devices<'a>(
         _ => None,
     });
     let mut line = if let Some(row) = selected {
-        format_fault(row, tracking_wait_s)
+        format_fault(language, row, tracking_wait_s)
     } else {
         status_action(language, display.line.as_ref()).map(|headline| ActionText {
             headline: headline.to_owned(),
@@ -205,7 +205,7 @@ fn window_with_devices<'a>(
             Some(*index) != shown
                 && (active_fault(row) || (row.rule, row.step) == (RuleId::R4, Step::Resolved))
         })
-        .filter_map(|(_, row)| format_fault(row, tracking_wait_s))
+        .filter_map(|(_, row)| format_fault(language, row, tracking_wait_s))
         .collect();
     for target in &display.client_wifi_failures {
         let (headline, action) = text::tracker_not_linked(
@@ -312,8 +312,8 @@ fn active_fault(row: &FaultRow) -> bool {
     row.rule != RuleId::B1 && matches!(row.step, Step::Raised | Step::Escalated)
 }
 
-fn format_fault(row: &FaultRow, tracking_wait_s: u64) -> Option<ActionText> {
-    let NoticeText { headline, action } = fault_text(row, tracking_wait_s)?;
+fn format_fault(language: Language, row: &FaultRow, tracking_wait_s: u64) -> Option<ActionText> {
+    let NoticeText { headline, action } = fault_text(language, row, tracking_wait_s)?;
     Some(ActionText {
         headline,
         action,
@@ -433,7 +433,7 @@ fn device_with_serial<'a>(
                         language,
                         loss_duration(language, elapsed),
                     ),
-                    action: Some(main_window::check_camera(language).to_owned()),
+                    action: Some(common::check_camera(language).to_owned()),
                     tone: None,
                 })
         } else {

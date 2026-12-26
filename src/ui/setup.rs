@@ -1,6 +1,9 @@
 //! Desktop presentation of the live tracker setup snapshot.
 
 use super::text::wrap_phrases;
+use openut::language::Language;
+use openut::text;
+use openut_core::tracker::HubNumber;
 
 pub(in crate::ui) mod audio;
 pub(in crate::ui) mod model;
@@ -55,6 +58,7 @@ pub(in crate::ui) struct SetupUi {
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct HostHeader<'a> {
     pub(in crate::ui) name: &'a str,
+    pub(in crate::ui) number: Option<HubNumber>,
     pub(in crate::ui) serial: Option<(&'a str, &'a str)>,
     pub(in crate::ui) notice_tail: Option<&'a str>,
 }
@@ -75,7 +79,9 @@ fn logical_zoom(width: f32, height: f32) -> f32 {
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::ui) fn draw(
+    language: Language,
     ui: &mut egui::Ui,
     view: &SetupView,
     tracker: Option<HostHeader<'_>>,
@@ -86,8 +92,9 @@ pub(in crate::ui) fn draw(
 ) -> Option<Action> {
     let failed_tracker = tracker
         .filter(|_| view.failure == Some(Failure::HostDisconnected))
-        .map(|tracker| short_tracker_name(tracker.name, tracker.notice_tail));
-    let screen = model::present_with_restart(view, failed_tracker.as_deref(), restart_required)?;
+        .map(|tracker| short_tracker_name(language, tracker.number, tracker.notice_tail));
+    let screen =
+        model::present_with_restart(language, view, failed_tracker.as_deref(), restart_required)?;
     // The tracker pose continues to update when Windows animation effects are off.
     if matches!(
         screen.picture,
@@ -104,11 +111,11 @@ pub(in crate::ui) fn draw(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let tracker = tracker.filter(|_| view.host.is_some() && view.step >= 2);
-            let clicked = header(ui, &screen, tracker, state);
+            let clicked = header(language, ui, &screen, tracker, state);
             ui.add_space(8.0);
-            steps(ui, screen.steps);
+            steps(language, ui, screen.steps);
             ui.add_space(12.0);
-            stage_panel(ui, view, &screen, state, animations, reach_angles);
+            stage_panel(language, ui, view, &screen, state, animations, reach_angles);
             clicked.or_else(|| {
                 screen.escape.filter(|_| {
                     ui.is_enabled()
@@ -123,6 +130,7 @@ pub(in crate::ui) fn draw(
 
 #[cfg(windows)]
 fn header(
+    language: Language,
     ui: &mut egui::Ui,
     screen: &Screen,
     tracker: Option<HostHeader<'_>>,
@@ -133,7 +141,7 @@ fn header(
         ui,
         "title",
         row.left_center(),
-        model::TITLE,
+        model::title(language),
         22.0,
         true,
         INK,
@@ -142,7 +150,7 @@ fn header(
         .buttons
         .iter()
         .map(|button| {
-            (text_width(ui.painter(), button.action.label(), 14.0, true) + 28.0).max(78.0)
+            (text_width(ui.painter(), button.action.label(language), 14.0, true) + 28.0).max(78.0)
         })
         .collect();
     let buttons_width =
@@ -167,7 +175,7 @@ fn header(
     if state.button_entry != Some(entry) {
         let default_id = screen
             .focus
-            .map(|action| ui.scope_id().with(action.label()));
+            .map(|action| ui.scope_id().with(action.label(language)));
         ui.memory_mut(|memory| {
             if let Some(id) = default_id {
                 memory.request_focus(id);
@@ -181,7 +189,7 @@ fn header(
     let mut clicked = None;
     for (button, width) in screen.buttons.iter().zip(button_widths) {
         let rect = Rect::from_min_size(pos2(x, row.center().y - 17.0), vec2(width, 34.0));
-        if render::pill(ui, rect, button.action.label(), true, button.filled) {
+        if render::pill(ui, rect, button.action.label(language), true, button.filled) {
             clicked = Some(button.action);
         }
         x += width + 8.0;
@@ -234,25 +242,25 @@ fn draw_host(ui: &egui::Ui, rect: Rect, tracker: HostHeader<'_>) {
     accessible_label(ui, "selected_tracker", rect, &name);
 }
 
-fn short_tracker_name(name: &str, notice_tail: Option<&str>) -> String {
-    let mut name = name.strip_prefix("VIVE Ultimate Tracker").map_or_else(
-        || name.to_owned(),
-        |number| format!("トラッカー{}", number.trim()),
-    );
-    if let Some(tail) = notice_tail {
-        name.push_str("（…");
-        name.push_str(tail);
-        name.push('）');
-    }
-    name
+fn short_tracker_name(
+    language: Language,
+    number: Option<HubNumber>,
+    notice_tail: Option<&str>,
+) -> String {
+    text::tracker_name(language, number, notice_tail)
 }
 
 #[cfg(windows)]
-fn steps(ui: &mut egui::Ui, steps: [StepState; 6]) {
+fn steps(language: Language, ui: &mut egui::Ui, steps: [StepState; 6]) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     let p = ui.painter();
     let widths = std::array::from_fn::<_, 6, _>(|index| {
-        32.0 + text_width(p, model::STEPS[index], 14.0, step_emphasized(steps[index]))
+        32.0 + text_width(
+            p,
+            model::step_labels(language)[index],
+            14.0,
+            step_emphasized(steps[index]),
+        )
     });
     let connector = ((row.width() - widths.iter().sum::<f32>()) / 5.0 - 24.0).max(16.0);
     let center_y = row.center().y;
@@ -260,10 +268,10 @@ fn steps(ui: &mut egui::Ui, steps: [StepState; 6]) {
     for (index, step) in steps.into_iter().enumerate() {
         let center = pos2(x + 12.0, center_y);
         let (fill, verb) = match step {
-            StepState::Upcoming => (None, "これから"),
-            StepState::Current => (Some(WAIT), "進行中"),
-            StepState::Done => (Some(OK), "完了"),
-            StepState::Stopped => (Some(FAULT), "中断"),
+            StepState::Upcoming => (None, text::setup::step_upcoming(language)),
+            StepState::Current => (Some(WAIT), text::setup::step_current(language)),
+            StepState::Done => (Some(OK), text::common::done(language)),
+            StepState::Stopped => (Some(FAULT), text::setup::step_stopped(language)),
         };
         if let Some(fill) = fill {
             p.circle_filled(center, 12.0, fill);
@@ -288,7 +296,7 @@ fn steps(ui: &mut egui::Ui, steps: [StepState; 6]) {
                 if fill.is_some() { ON_STATE } else { INK_2 },
             );
         }
-        let text = model::STEPS[index];
+        let text = model::step_labels(language)[index];
         let emphasized = step_emphasized(step);
         p.text(
             pos2(x + 32.0, center_y),
@@ -302,7 +310,7 @@ fn steps(ui: &mut egui::Ui, steps: [StepState; 6]) {
             ui,
             ("step", index),
             bounds,
-            &format!("{number} {text} {verb}"),
+            &text::setup::step_accessible(language, number, text, verb),
         );
         x += widths[index];
         if index + 1 < widths.len() {
@@ -325,6 +333,7 @@ fn step_emphasized(step: StepState) -> bool {
 
 #[cfg(windows)]
 fn stage_panel(
+    language: Language,
     ui: &mut egui::Ui,
     view: &SetupView,
     screen: &Screen,
@@ -368,19 +377,26 @@ fn stage_panel(
         );
         if height > 0.0 {
             if holding {
-                art::paint_recovery(ui, rect, view, animations);
+                art::paint_recovery(language, ui, rect, view, animations);
             } else {
                 art::paint_room(ui, rect, room, view, animations);
             }
         }
     }
-    state
-        .art
-        .paint_right(ui, square, screen.picture, view, reach_angles, animations);
+    state.art.paint_right(
+        language,
+        ui,
+        square,
+        screen.picture,
+        view,
+        reach_angles,
+        animations,
+    );
     if screen.picture == Picture::Result
         && let Some(result) = view.result
     {
-        let label = format!("スキャンの結果：{}", model::quality_label(result.overall));
+        let label =
+            text::setup::scan_summary(language, model::quality_label(language, result.overall));
         accessible_label(ui, "scan_result", square, &label);
     }
 }
@@ -405,7 +421,7 @@ fn instructions(ui: &egui::Ui, rect: Rect, step: u8, screen: &Screen, animations
     let heading_bottom = at.y + heading.size().y;
     show_galley(ui, "instruction", at, heading, INK, &screen.heading);
     let mut bottom = heading_bottom;
-    if let Some(detail) = screen.detail {
+    if let Some(detail) = screen.detail.as_deref() {
         let (gap, size, line, color) = if step == 1 && screen.picture == Picture::Identify {
             (12.0, 16.0, 22.0, INK)
         } else {
@@ -554,22 +570,19 @@ fn accessible_label(ui: &egui::Ui, id: impl egui::AsIdSalt, rect: Rect, label: &
 
 #[cfg(test)]
 mod tests {
-    use super::{logical_zoom, short_tracker_name, wrap_phrases};
+    use super::{HubNumber, Language, logical_zoom, short_tracker_name, wrap_phrases};
 
     #[test]
     fn setup_guidance_uses_only_the_separately_sanitized_notice_tail() {
         assert_eq!(
-            short_tracker_name("VIVE Ultimate Tracker 2", Some("0002")),
+            short_tracker_name(Language::Ja, Some(HubNumber(2)), Some("0002")),
             "トラッカー2（…0002）"
         );
         assert_eq!(
-            short_tracker_name("VIVE Ultimate Tracker 2", None),
+            short_tracker_name(Language::Ja, Some(HubNumber(2)), None),
             "トラッカー2"
         );
-        assert_eq!(
-            short_tracker_name("VIVE Ultimate Tracker", None),
-            "トラッカー"
-        );
+        assert_eq!(short_tracker_name(Language::Ja, None, None), "トラッカー");
     }
 
     #[test]

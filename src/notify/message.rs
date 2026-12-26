@@ -1,121 +1,210 @@
 use openut_core::display::FaultRow;
 use openut_core::notice::Notice;
 use openut_core::rules::{RuleId, Step};
-use openut_core::tracker::{HubNumber, TrackerLabel};
+use openut_core::tracker::TrackerLabel;
 
-const UNKNOWN_HOST: &str = "★マークのトラッカー";
+use crate::language::Language;
+use crate::text::{common, notice};
 
 pub struct NoticeText {
     pub headline: String,
     pub action: Option<String>,
 }
 
-pub(super) fn notice_text(notice: &Notice, tracking_wait_s: u64) -> Option<NoticeText> {
-    rule_text(
-        notice.rule,
-        notice.step,
-        &notice.target,
-        notice.host.as_ref(),
-        notice.battery_percent,
-        tracking_wait_s,
-    )
+pub(super) fn notice_text(
+    language: Language,
+    notice: &Notice,
+    tracking_wait_s: u64,
+) -> Option<NoticeText> {
+    rule_text(language, notice, tracking_wait_s, false, false).map(plain)
+}
+
+/// Grouping belongs to the complete headline, not to an appended sentence part.
+#[cfg(any(windows, test))]
+pub(super) fn grouped_text(
+    language: Language,
+    notice: &Notice,
+    tracking_wait_s: u64,
+    toast: bool,
+) -> Option<NoticeText> {
+    rule_text(language, notice, tracking_wait_s, true, toast)
 }
 
 /// Uses the labels currently shown by the watcher window.
-pub fn fault_text(row: &FaultRow, tracking_wait_s: u64) -> Option<NoticeText> {
-    rule_text(
+pub fn fault_text(language: Language, row: &FaultRow, tracking_wait_s: u64) -> Option<NoticeText> {
+    headline_and_action(
+        language,
         row.rule,
         row.step,
         &row.target,
         row.host.as_ref(),
         None,
         tracking_wait_s,
+        0,
+        false,
     )
+    .map(plain)
+}
+
+fn plain(mut text: NoticeText) -> NoticeText {
+    text.headline = text.headline.replace('|', "");
+    text.action = text.action.map(|action| action.replace('|', ""));
+    text
 }
 
 fn rule_text(
+    language: Language,
+    value: &Notice,
+    tracking_wait_s: u64,
+    grouped: bool,
+    toast: bool,
+) -> Option<NoticeText> {
+    headline_and_action(
+        language,
+        value.rule,
+        value.step,
+        &value.target,
+        value.host.as_ref(),
+        value.battery_percent,
+        tracking_wait_s,
+        if grouped { value.other_count } else { 0 },
+        toast,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn headline_and_action(
+    language: Language,
     rule: RuleId,
     step: Step,
     target: &TrackerLabel,
     host: Option<&TrackerLabel>,
     battery_percent: Option<u8>,
     tracking_wait_s: u64,
+    count: usize,
+    toast: bool,
 ) -> Option<NoticeText> {
-    let target = tracker_label(target);
-    let (headline, action) = match (rule, step) {
-        (RuleId::R1, step @ (Step::Raised | Step::Escalated)) => (
-            match step {
-                Step::Raised => "トラッキングが始まりません",
-                _ => "まだトラッキングが始まりません",
-            }
-            .into(),
-            Some(format!("{target}の電源だけを入れ直してください")),
-        ),
-        (RuleId::R1, Step::Resolved) => ("トラッキングが始まりました".into(), None),
-        (RuleId::R2, Step::Raised) => {
-            let host = host.map_or_else(|| UNKNOWN_HOST.into(), tracker_label);
-            (
-                format!("{target}の準備に時間がかかっています"),
-                Some(format!("{host}の近くに置いて、待ってください")),
-            )
-        }
-        (RuleId::R3, Step::Raised) => (
-            format!("{target}のトラッキングが始まりません"),
-            Some("カメラを外向きにして、胸の前に持ってください".into()),
-        ),
-        (RuleId::R4, Step::Raised) => (
-            format!("{target}の接続が切れました"),
-            Some("電源が入っているか確かめてください".into()),
-        ),
-        (RuleId::R4, Step::Resolved) => (format!("{target}がつながりました"), None),
-        (RuleId::R5, Step::Raised) => (
-            format!(
-                "{target}のトラッキングが{}以上止まっています",
-                duration(tracking_wait_s)
+    let target = tracker_label(language, target);
+    // Each branch selects a complete sentence, including its optional count.
+    let headline = match (rule, step) {
+        (RuleId::R1, Step::Raised) => match count {
+            0 => notice::tracking_not_started(language).into(),
+            1 => notice::tracking_not_started_one(language, count),
+            _ => notice::tracking_not_started_many(language, count),
+        },
+        (RuleId::R1, Step::Escalated) => match count {
+            0 => notice::tracking_still_not_started(language).into(),
+            1 => notice::tracking_still_not_started_one(language, count),
+            _ => notice::tracking_still_not_started_many(language, count),
+        },
+        (RuleId::R1, Step::Resolved) => match count {
+            0 => notice::tracking_started(language).into(),
+            1 => notice::tracking_started_one(language, count),
+            _ => notice::tracking_started_many(language, count),
+        },
+        (RuleId::R2, Step::Raised) => match count {
+            0 => notice::preparing_slowly(language, &target),
+            1 => notice::preparing_slowly_one(language, &target, count),
+            _ => notice::preparing_slowly_many(language, &target, count),
+        },
+        (RuleId::R3, Step::Raised) => match count {
+            0 => notice::tracker_not_started(language, &target),
+            1 => notice::tracker_not_started_one(language, &target, count),
+            _ => notice::tracker_not_started_many(language, &target, count),
+        },
+        (RuleId::R4 | RuleId::N2, Step::Raised) => match count {
+            0 => common::connection_lost(language, &target),
+            1 => notice::connection_lost_one(language, &target, count),
+            _ => notice::connection_lost_many(language, &target, count),
+        },
+        (RuleId::R4, Step::Resolved) => match count {
+            0 => notice::connected(language, &target),
+            1 => notice::connected_one(language, &target, count),
+            _ => notice::connected_many(language, &target, count),
+        },
+        (RuleId::R5, Step::Raised) => match count {
+            0 => notice::tracking_stopped(language, &target, duration(language, tracking_wait_s)),
+            1 => notice::tracking_stopped_one(
+                language,
+                &target,
+                duration(language, tracking_wait_s),
+                count,
             ),
-            Some("カメラが隠れていないか、周りが暗くないかを確認してください".into()),
-        ),
-        (RuleId::B1, Step::Raised) => {
-            let mut headline = format!("{target}の電池が少なくなっています");
-            if let Some(percent) = battery_percent {
-                headline.push_str(&format!("（残り{percent}%）"));
-            }
-            (headline, Some("充電してください".into()))
-        }
-        (RuleId::N2, Step::Raised) => (
-            format!("{target}の接続が切れました"),
-            Some("電源ボタンを押して、電源を入れてください".into()),
-        ),
+            _ => notice::tracking_stopped_many(
+                language,
+                &target,
+                duration(language, tracking_wait_s),
+                count,
+            ),
+        },
+        (RuleId::B1, Step::Raised) => match battery_percent {
+            Some(percent) => match count {
+                0 => notice::battery_low_percent(language, &target, percent),
+                1 => notice::battery_low_percent_one(language, &target, percent, count),
+                _ => notice::battery_low_percent_many(language, &target, percent, count),
+            },
+            None => match count {
+                0 => notice::battery_low(language, &target),
+                1 => notice::battery_low_one(language, &target, count),
+                _ => notice::battery_low_many(language, &target, count),
+            },
+        },
         _ => return None,
+    };
+    let action = if step == Step::Resolved {
+        None
+    } else {
+        Some(match (rule, toast) {
+            (RuleId::R1, false) => notice::restart_tracker(language, &target),
+            (RuleId::R1, true) => notice::restart_tracker_toast(language, &target),
+            (RuleId::R2, _) => {
+                let host = host.map_or_else(
+                    || common::tracker_host(language).to_owned(),
+                    |host| tracker_label(language, host),
+                );
+                if toast {
+                    notice::wait_near_host_toast(language, host)
+                } else {
+                    notice::wait_near_host(language, host)
+                }
+            }
+            (RuleId::R3, false) => notice::show_cameras(language).into(),
+            (RuleId::R3, true) => notice::show_cameras_toast(language).into(),
+            (RuleId::R4, false) => notice::check_power(language).into(),
+            (RuleId::R4, true) => notice::check_power_toast(language).into(),
+            (RuleId::R5, false) => common::check_camera(language).replace('|', ""),
+            (RuleId::R5, true) => notice::check_camera_toast(language).into(),
+            (RuleId::B1, false) => notice::charge(language).into(),
+            (RuleId::B1, true) => notice::charge_toast(language).into(),
+            (RuleId::N2, false) => common::press_power_button(language).into(),
+            (RuleId::N2, true) => notice::press_power_button_toast(language).into(),
+        })
     };
     Some(NoticeText { headline, action })
 }
 
-fn tracker_label(label: &TrackerLabel) -> String {
+fn tracker_label(language: Language, label: &TrackerLabel) -> String {
     match (&label.serial_tail, label.hub_number) {
-        (Some(tail), Some(HubNumber(number))) => format!("トラッカー{number}（…{tail}）"),
-        (Some(tail), None) => format!("トラッカー（…{tail}）"),
-        (None, _) if label.host => UNKNOWN_HOST.into(),
-        (None, _) => "トラッカー".into(),
+        (Some(tail), Some(number)) => common::tracker_number_tail(language, number.0, tail),
+        (Some(tail), None) => common::tracker_tail(language, tail),
+        (None, _) if label.host => common::tracker_host(language).into(),
+        (None, _) => common::tracker(language).into(),
     }
 }
 
-fn duration(seconds: u64) -> String {
-    let mut duration = String::new();
-    for (count, unit) in [
-        (seconds / 3600, "時間"),
-        (seconds / 60 % 60, "分"),
-        (seconds % 60, "秒"),
-    ] {
-        if count > 0 {
-            duration.push_str(&count.to_string());
-            duration.push_str(unit);
+fn duration(language: Language, seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match (hours > 0, minutes > 0, seconds > 0) {
+        (true, true, true) => {
+            common::duration_hours_minutes_seconds(language, hours, minutes, seconds)
         }
+        (true, true, false) => common::duration_hours_minutes(language, hours, minutes),
+        (true, false, true) => common::duration_hours_seconds(language, hours, seconds),
+        (true, false, false) => common::duration_hours(language, hours),
+        (false, true, true) => common::duration_minutes_seconds(language, minutes, seconds),
+        (false, true, false) => common::duration_minutes(language, minutes),
+        (false, false, _) => common::duration_seconds(language, seconds),
     }
-    if duration.is_empty() {
-        duration.push_str("0秒");
-    }
-    duration
 }
 
 #[cfg(test)]
@@ -124,6 +213,8 @@ pub(super) mod tests {
     use openut_core::time::LogTime;
 
     use super::*;
+    use openut_core::tracker::HubNumber;
+    const JA: Language = Language::Ja;
 
     pub(in crate::notify) fn notice(rule: RuleId) -> Notice {
         Notice {
@@ -222,7 +313,7 @@ pub(super) mod tests {
         for (rule, step, headline, action) in cases {
             let mut notice = notice(rule);
             notice.step = step;
-            let text = notice_text(&notice, 3690).unwrap();
+            let text = notice_text(JA, &notice, 3690).unwrap();
             assert_eq!(text.headline, headline);
             assert_eq!(text.action.as_deref(), action);
             for word in forbidden {
@@ -232,7 +323,7 @@ pub(super) mod tests {
         }
         let mut ended = notice(R1);
         ended.step = Ended;
-        assert!(notice_text(&ended, 3690).is_none());
+        assert!(notice_text(JA, &ended, 3690).is_none());
     }
 
     #[test]
@@ -254,7 +345,7 @@ pub(super) mod tests {
                 serial_tail: tail.map(str::to_owned),
                 host,
             };
-            assert_eq!(tracker_label(&label), expected);
+            assert_eq!(tracker_label(JA, &label), expected);
         }
         let mut test_notice = notice(RuleId::R1);
         test_notice.target = TrackerLabel {
@@ -262,7 +353,7 @@ pub(super) mod tests {
             ..TrackerLabel::default()
         };
         assert!(
-            notice_text(&test_notice, 90)
+            notice_text(JA, &test_notice, 90)
                 .unwrap()
                 .action
                 .unwrap()
@@ -272,7 +363,7 @@ pub(super) mod tests {
         let mut test_notice = notice(RuleId::R2);
         test_notice.host = Some(host);
         assert_eq!(
-            notice_text(&test_notice, 90).unwrap().action.as_deref(),
+            notice_text(JA, &test_notice, 90).unwrap().action.as_deref(),
             Some("トラッカー2（…0001）の近くに置いて、待ってください")
         );
     }
@@ -287,7 +378,13 @@ pub(super) mod tests {
             (3600, "1時間"),
             (3690, "1時間1分30秒"),
         ] {
-            assert_eq!(duration(seconds), expected);
+            assert_eq!(duration(JA, seconds), expected);
         }
+    }
+
+    #[test]
+    fn duration_uses_complete_items_when_only_minutes_or_seconds_are_zero() {
+        assert_eq!(duration(JA, 3601), "1時間1秒");
+        assert_eq!(duration(JA, 3660), "1時間1分");
     }
 }

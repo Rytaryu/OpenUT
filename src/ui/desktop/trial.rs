@@ -510,10 +510,12 @@ impl Window {
             let action = ui
                 .add_enabled_ui(!exit_visible, |ui| {
                     setup::draw(
+                        language,
                         ui,
                         &snapshot.view,
                         host.as_ref().map(|host| HostHeader {
                             name: &host.name,
+                            number: host.number,
                             serial: host.serial,
                             notice_tail: host.notice_tail,
                         }),

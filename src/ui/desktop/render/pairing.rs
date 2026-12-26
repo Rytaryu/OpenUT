@@ -235,7 +235,7 @@ fn steps(ui: &mut egui::Ui, language: Language, view: &PairingView) {
         );
     } else {
         for (index, (number, text)) in [
-            ("1", dialogs::press_power_button(language)),
+            ("1", common::press_power_button(language)),
             ("2", dialogs::hold_power_button(language)),
         ]
         .into_iter()
