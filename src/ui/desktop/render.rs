@@ -5,7 +5,7 @@ use eframe::egui::{
     StrokeKind, Vec2, pos2, vec2,
 };
 use openut::language::Language;
-use openut::text::main_window;
+use openut::text::{common, main_window};
 use openut_core::state::Connection;
 
 use openut_runtime::pairing::PairingAction;
@@ -119,9 +119,12 @@ pub(super) fn draw(
                 let mut first_notice = view.notices.is_empty();
                 for (index, device) in view.devices.iter().enumerate() {
                     let row_action = controls.row_actions.get(index).copied().flatten();
-                    if let Some(notice) =
-                        crate::ui::power::failure_notice(device, row_action, controls.view)
-                    {
+                    if let Some(notice) = crate::ui::power::failure_notice(
+                        view.language,
+                        device,
+                        row_action,
+                        controls.view,
+                    ) {
                         if first_notice {
                             ui.add_space(4.0);
                             first_notice = false;
@@ -139,7 +142,7 @@ pub(super) fn draw(
                     ))
                 })
                 .unwrap_or_default();
-            release::cards(ui, &release_cards);
+            release::cards(ui, view.language, &release_cards);
             ui.add_space(12.0);
             if let Some(clicked) =
                 operations(ui, view.language, pairing_mode, open_available, setup_mode)
@@ -162,7 +165,7 @@ pub(super) fn draw(
                 }
 
                 if let Some(controls) = &power
-                    && power::all_off(ui, count_box, controls.view)
+                    && power::all_off(ui, view.language, count_box, controls.view)
                 {
                     action = Some(Action::Power(PowerAction::AllOff));
                 }
@@ -348,7 +351,7 @@ fn operations(
     let mut visible_column = 0;
     for (i, (description, button)) in [
         (
-            main_window::pairing(language),
+            common::pairing(language),
             main_window::new_pairing(language),
         ),
         (
@@ -397,7 +400,7 @@ fn operations(
         });
     }
     let settings = Rect::from_min_size(row.right_top() - vec2(52.0, 0.0), vec2(52.0, 52.0));
-    let name = main_window::settings(language);
+    let name = common::settings(language);
     let response = hover_text(
         ui.interact(settings, ui.scope_id().with("settings"), Sense::click()),
         name,
@@ -548,6 +551,7 @@ fn table(
                     let row_action = controls.row_actions.get(row_index).copied().flatten();
                     if power::row(
                         ui,
+                        view.language,
                         row,
                         row_index,
                         device.connection,
@@ -563,13 +567,17 @@ fn table(
                     Some(UnpairControl::Ready(
                         unpair @ PairingAction::Unpair { slot, rev, .. },
                     )) => {
-                        if unpair::row(ui, row, (row_index, slot.index(), rev.0)) {
+                        if unpair::row(ui, view.language, row, (row_index, slot.index(), rev.0)) {
                             action = Some(Action::Pairing(unpair.clone()));
                         }
                     }
-                    Some(UnpairControl::Busy) => {
-                        unpair::busy(ui, unpair::row_bounds(row), 20.0, ("row", row_index))
-                    }
+                    Some(UnpairControl::Busy) => unpair::busy(
+                        ui,
+                        view.language,
+                        unpair::row_bounds(row),
+                        20.0,
+                        ("row", row_index),
+                    ),
                     _ => {}
                 }
             }

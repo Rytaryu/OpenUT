@@ -1,5 +1,7 @@
 //! The UI carries the slot revision and identity from the rendered snapshot to the runtime.
 
+use openut::language::Language;
+use openut::text::{common, main_window};
 use openut_core::tracker::Serial;
 use openut_runtime::ConnId;
 use openut_runtime::pairing::{
@@ -8,28 +10,29 @@ use openut_runtime::pairing::{
 };
 
 /// The dialog repeats only unpair failures; main-window recovery copy stays separate.
-pub(super) fn dialog_notice_text(notice: Option<PairingNotice>) -> Option<&'static str> {
+pub(super) fn dialog_notice_text(
+    language: Language,
+    notice: Option<PairingNotice>,
+) -> Option<&'static str> {
     match notice {
         Some(PairingNotice::TrackerChanged | PairingNotice::UnpairFailed) => {
-            notice_text(notice, false)
+            notice_text(language, notice, false)
         }
         _ => None,
     }
 }
 
 pub(super) fn notice_text(
+    language: Language,
     notice: Option<PairingNotice>,
     open_available: bool,
 ) -> Option<&'static str> {
     match notice {
-        Some(PairingNotice::CloseFailed) if open_available => Some(
-            "ペアリングを完了できませんでした。新規ペアリングを開いて、「これで完了です」を押してください",
-        ),
-        Some(PairingNotice::TrackerChanged) => {
-            Some("ペアリングを解除できませんでした。もう一度押してください")
+        Some(PairingNotice::CloseFailed) if open_available => {
+            Some(main_window::pairing_not_closed(language))
         }
-        Some(PairingNotice::UnpairFailed) => {
-            Some("ペアリングを解除できませんでした。もう一度押してください")
+        Some(PairingNotice::TrackerChanged | PairingNotice::UnpairFailed) => {
+            Some(common::unpair_failed(language))
         }
         _ => None,
     }
@@ -121,16 +124,18 @@ impl CardMotion {
 
 #[cfg(test)]
 mod tests {
+    const JA: Language = Language::Ja;
+
     #[test]
     fn dialog_repeats_only_unpair_failures_with_the_approved_copy() {
         for notice in [PairingNotice::TrackerChanged, PairingNotice::UnpairFailed] {
             assert_eq!(
-                dialog_notice_text(Some(notice)),
+                dialog_notice_text(JA, Some(notice)),
                 Some("ペアリングを解除できませんでした。もう一度押してください")
             );
             assert_eq!(
-                dialog_notice_text(Some(notice)),
-                notice_text(Some(notice), true)
+                dialog_notice_text(JA, Some(notice)),
+                notice_text(JA, Some(notice), true)
             );
         }
         for notice in [
@@ -140,28 +145,28 @@ mod tests {
             Some(PairingNotice::CloseFailed),
             Some(PairingNotice::Unpaired),
         ] {
-            assert_eq!(dialog_notice_text(notice), None);
+            assert_eq!(dialog_notice_text(JA, notice), None);
         }
     }
 
     #[test]
     fn close_failure_recovery_is_shown_only_while_pairing_can_be_opened() {
         let failed = Some(PairingNotice::CloseFailed);
-        assert_eq!(notice_text(failed, false), None);
+        assert_eq!(notice_text(JA, failed, false), None);
         assert_eq!(
-            notice_text(failed, true),
+            notice_text(JA, failed, true),
             Some(
                 "ペアリングを完了できませんでした。新規ペアリングを開いて、「これで完了です」を押してください"
             )
         );
         // A temporary block hides the instruction without consuming it.
-        assert_eq!(notice_text(failed, false), None);
-        assert!(notice_text(failed, true).is_some());
-        assert_eq!(notice_text(None, true), None);
+        assert_eq!(notice_text(JA, failed, false), None);
+        assert!(notice_text(JA, failed, true).is_some());
+        assert_eq!(notice_text(JA, None, true), None);
         for notice in [PairingNotice::TrackerChanged, PairingNotice::UnpairFailed] {
             assert_eq!(
-                notice_text(Some(notice), false),
-                notice_text(Some(notice), true)
+                notice_text(JA, Some(notice), false),
+                notice_text(JA, Some(notice), true)
             );
         }
     }

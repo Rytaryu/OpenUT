@@ -2,10 +2,13 @@
 
 use eframe::egui::{self, Color32, Id, Margin, Rect, RichText, Sense, Stroke, pos2, vec2};
 
+use openut::language::Language;
+use openut::text::{common, dialogs};
+
 use super::{INK, INK_2, LINE, PANEL, font, pill};
 use crate::ui::release::{Card, HubChoice, HubQuestion, Tone};
 
-pub(super) fn cards(ui: &mut egui::Ui, cards: &[Card]) {
+pub(super) fn cards(ui: &mut egui::Ui, language: Language, cards: &[Card]) {
     for card in cards {
         ui.add_space(8.0);
         let available = ui.available_width();
@@ -16,9 +19,9 @@ pub(super) fn cards(ui: &mut egui::Ui, cards: &[Card]) {
             INK,
             (available - 56.0 - right_button).max(1.0),
         );
-        let action = card.action.as_ref().map(|text| {
+        let action = card.action.map(|text| {
             ui.painter().layout(
-                text.clone(),
+                text.to_owned(),
                 font(14.0, false),
                 INK_2,
                 (available - 56.0 - right_button).max(1.0),
@@ -49,7 +52,7 @@ pub(super) fn cards(ui: &mut egui::Ui, cards: &[Card]) {
                     pos2(bounds.right() - 120.0, bounds.top() + 11.0),
                     vec2(104.0, 30.0),
                 ),
-                "手順を開く",
+                common::open_steps(language),
                 true,
                 false,
             )
@@ -63,7 +66,8 @@ pub(super) fn cards(ui: &mut egui::Ui, cards: &[Card]) {
 
 pub(in crate::ui::desktop) fn hub_question(
     ui: &mut egui::Ui,
-    state: &mut HubQuestion,
+    language: Language,
+    state: &HubQuestion,
 ) -> Option<HubChoice> {
     let modal = egui::Modal::new(Id::unique("release-hub-question"))
         .backdrop_color(Color32::from_rgba_unmultiplied(8, 10, 14, 158))
@@ -77,21 +81,30 @@ pub(in crate::ui::desktop) fn hub_question(
     let result = super::super::frame::show_modal(ui, modal, |ui| {
         ui.set_width(432.0);
         ui.label(
-            RichText::new("VIVE HubのSteamVRドライバーが有効です")
+            RichText::new(dialogs::hub_driver_is_on(language))
                 .font(font(16.0, true))
                 .color(INK),
         );
         ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new("無効にすると、VIVE Hubを起動しても、SteamVRにトラッカーが二重に出ません。\n設定のSteamVRから、いつでも元に戻せます").font(font(14.0, false)).color(INK_2)).wrap());
-        if let Some(notice) = &state.notice {
+        ui.add(
+            egui::Label::new(
+                RichText::new(dialogs::hub_driver_explained(language))
+                    .font(font(14.0, false))
+                    .color(INK_2),
+            )
+            .wrap(),
+        );
+        if let Some(notice) = state.notice {
+            let notice = notice.inline(language);
             ui.add_space(12.0);
             let height = notice.text.lines().count() as f32 * 20.0;
             let (bounds, _) = ui.allocate_exact_size(vec2(432.0, height), Sense::hover());
             super::settings::release::notice(
                 ui,
+                language,
                 Rect::from_min_size(bounds.min - vec2(16.0, 0.0), bounds.size()),
                 bounds.top(),
-                notice,
+                &notice,
             );
         }
         ui.add_space(24.0);
@@ -99,9 +112,14 @@ pub(in crate::ui::desktop) fn hub_question(
         let mut action = None;
         let mut right = row.right();
         for (text, width, choice, primary) in [
-            ("無効にする", 104.0, HubChoice::Disable, true),
-            ("今はしない", 98.0, HubChoice::Later, false),
-            ("今後は聞かない", 130.0, HubChoice::NeverAsk, false),
+            (common::disable(language), 104.0, HubChoice::Disable, true),
+            (dialogs::not_now(language), 98.0, HubChoice::Later, false),
+            (
+                dialogs::never_ask(language),
+                130.0,
+                HubChoice::NeverAsk,
+                false,
+            ),
         ] {
             let bounds = Rect::from_min_size(pos2(right - width, row.top()), vec2(width, 34.0));
             if pill(ui, bounds, text, true, primary) {

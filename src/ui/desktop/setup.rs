@@ -3,8 +3,18 @@
 use super::{fonts, render};
 use crate::ui::setup::model;
 use eframe::egui;
+use openut::language::Language;
+use openut::text::common;
+use openut_runtime::setup::Failure;
 
-pub(super) fn blocked_dialog(ui: &mut egui::Ui, message: model::Blocked, focus: bool) -> bool {
+pub(super) fn blocked_dialog(
+    ui: &mut egui::Ui,
+    language: Language,
+    reason: Failure,
+    focus: bool,
+) -> bool {
+    let message = model::blocked(language, reason);
+    let close = common::close(language);
     let modal = egui::Modal::new(egui::Id::unique("setup-entry-blocked"))
         .backdrop_color(egui::Color32::from_rgba_unmultiplied(8, 10, 14, 158))
         .frame(
@@ -34,9 +44,9 @@ pub(super) fn blocked_dialog(ui: &mut egui::Ui, message: model::Blocked, focus: 
             egui::vec2(88.0, 34.0),
         );
         if focus {
-            ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with("閉じる")));
+            ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(close)));
         }
-        render::pill(ui, rect, "閉じる", true, true)
+        render::pill(ui, rect, close, true, true)
     });
     modal.inner
         || modal.is_top_modal

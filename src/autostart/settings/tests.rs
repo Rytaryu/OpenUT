@@ -429,22 +429,22 @@ fn failures_report_the_error_and_keep_the_readable_state() {
 
     let too_long = Switch::set(&registry, None, true);
     assert!(!too_long.enabled);
-    assert_eq!(too_long.error, Some(WRITE_FAILED));
+    assert_eq!(too_long.error, Some(SwitchError::Write));
 
     registry.write_failure.set(true);
     let denied = Switch::set(&registry, Some(&command), true);
     assert!(!denied.enabled);
-    assert_eq!(denied.error, Some(WRITE_FAILED));
+    assert_eq!(denied.error, Some(SwitchError::Write));
 
     registry.write_failure.set(false);
     assert!(Switch::set(&registry, Some(&command), true).enabled);
     registry.write_failure.set(true);
     let still_enabled = Switch::set(&registry, Some(&command), false);
     assert!(still_enabled.enabled);
-    assert_eq!(still_enabled.error, Some(WRITE_FAILED));
+    assert_eq!(still_enabled.error, Some(SwitchError::Write));
 
     registry.read_failure.set(true);
     let unreadable = Switch::read(&registry);
     assert!(!unreadable.enabled);
-    assert_eq!(unreadable.error, Some(READ_FAILED));
+    assert_eq!(unreadable.error, Some(SwitchError::Read));
 }

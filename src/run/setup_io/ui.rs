@@ -9,6 +9,7 @@ use openut_runtime::setup::scan::ReachAngles;
 use openut_runtime::setup::{Failure, SetupView};
 
 use super::SetupStartError;
+use crate::run::ActionRejected;
 use crate::run::frequency::FrequencySettings;
 use crate::run::setup_cue::SetupCue;
 
@@ -66,10 +67,8 @@ impl SetupUiControl {
         self.latest.lock().ok()?.start_reply.take()
     }
 
-    pub(in crate::run) fn action(&self, action: SetupAction) -> Result<(), String> {
-        self.actions
-            .try_send(action)
-            .map_err(|_| "操作を受け付けられませんでした。もう一度押してください".to_owned())
+    pub(in crate::run) fn action(&self, action: SetupAction) -> Result<(), ActionRejected> {
+        self.actions.try_send(action).map_err(|_| ActionRejected)
     }
 }
 

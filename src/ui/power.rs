@@ -1,5 +1,7 @@
 //! Presents power-operation results without changing the tracker or overall state.
 
+use openut::language::Language;
+use openut::text::{self, common, main_window};
 use openut_core::display::Overall;
 use openut_core::state::Connection;
 use openut_runtime::power::{PowerAction, PowerBlock, PowerState, PowerView};
@@ -34,6 +36,7 @@ pub(super) fn row_control(
 }
 
 pub(super) fn failure_notice(
+    language: Language,
     device: &DeviceView<'_>,
     action: Option<PowerAction>,
     view: &PowerView,
@@ -44,53 +47,39 @@ pub(super) fn failure_notice(
     if device.connection != Connection::Dongle || !view.failures[slot.index()] {
         return None;
     }
-    let number = device
-        .name
-        .strip_prefix("VIVE Ultimate Tracker ")
-        .unwrap_or("");
-    let tail = device.notice_tail.unwrap_or("");
-    let name = if tail.is_empty() {
-        format!("トラッカー{number}")
-    } else {
-        format!("トラッカー{number}（…{tail}）")
-    };
+    let tail = device.notice_tail.filter(|tail| !tail.is_empty());
+    let name = text::tracker_name(language, device.number, tail);
     Some(ActionText {
-        headline: format!("{name}の電源を切れませんでした"),
-        action: Some("トラッカーの電源ボタンで切ってください".to_owned()),
+        headline: main_window::power_off_failed(language, name),
+        action: Some(common::use_power_button(language).to_owned()),
         tone: Some(Overall::Fault),
     })
 }
 
-pub(super) const fn reason(block: PowerBlock) -> Option<(&'static str, &'static str)> {
+pub(super) const fn reason(
+    language: Language,
+    block: PowerBlock,
+) -> Option<(&'static str, &'static str)> {
     Some(match block {
-        PowerBlock::Conflict(reason) => super::operation_reason::conflict(reason),
-        PowerBlock::DongleStopped => super::operation_reason::DONGLE_STOPPED,
-        PowerBlock::HubRunning => (
-            "VIVE Hubが起動しています",
-            "VIVE Hubを終了してから、やり直してください",
-        ),
-        PowerBlock::HubAppeared => (
-            "VIVE Hubが起動したので、操作を止めています",
-            "VIVE Hubを終了してから、OpenUTを再起動してください",
-        ),
-        PowerBlock::CaptureOverflow => (
-            "ドングルとの通信に問題が起きたので、操作を止めています",
-            "OpenUTを再起動してください",
-        ),
-        PowerBlock::DongleMissing => (
-            "ドングルが接続されていません",
-            "ドングルをPCに接続してから、やり直してください",
-        ),
+        PowerBlock::Conflict(running) => text::operation_running(language, running),
+        PowerBlock::DongleStopped => text::dongle_stopped(language),
+        PowerBlock::HubRunning => text::hub_running(language),
+        PowerBlock::HubAppeared => text::hub_started(language),
+        PowerBlock::CaptureOverflow => text::dongle_fault(language),
+        PowerBlock::DongleMissing => text::dongle_missing(language),
         PowerBlock::FeatureUnavailable => return None,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use openut_core::tracker::HubNumber;
     use openut_runtime::{ConnId, Slot};
 
     use super::*;
     use crate::ui::view::DeviceTone;
+
+    const JA: Language = Language::Ja;
 
     fn action() -> PowerAction {
         PowerAction::Off {
@@ -113,6 +102,7 @@ mod tests {
         DeviceView {
             row_advice: None,
             name: "VIVE Ultimate Tracker 3".to_owned(),
+            number: Some(HubNumber(3)),
             serial: Some(("SYNTHETIC-", "0003")),
             notice_tail: Some("0003"),
             host: false,
@@ -167,9 +157,9 @@ mod tests {
     fn failure_guidance_uses_current_short_name_and_never_the_serial_prefix() {
         let mut view = view();
         let mut device = device();
-        assert!(failure_notice(&device, Some(action()), &view).is_none());
+        assert!(failure_notice(JA, &device, Some(action()), &view).is_none());
         view.failures[2] = true;
-        let notice = failure_notice(&device, Some(action()), &view).unwrap();
+        let notice = failure_notice(JA, &device, Some(action()), &view).unwrap();
         assert_eq!(
             notice.headline,
             "トラッカー3（…0003）の電源を切れませんでした"
@@ -181,48 +171,50 @@ mod tests {
         assert_eq!(notice.tone, Some(Overall::Fault));
         assert!(!notice.headline.contains("SYNTHETIC"));
         device.name = "VIVE Ultimate Tracker 4".to_owned();
+        device.number = Some(HubNumber(4));
         device.serial = Some(("SYNTHETIC-", "0004"));
         device.notice_tail = Some("0004");
         assert_eq!(
-            failure_notice(&device, Some(action()), &view)
+            failure_notice(JA, &device, Some(action()), &view)
                 .unwrap()
                 .headline,
             "トラッカー4（…0004）の電源を切れませんでした"
         );
         device.name = "VIVE Ultimate Tracker".to_owned();
+        device.number = None;
         device.serial = None;
         device.notice_tail = None;
         assert_eq!(
-            failure_notice(&device, Some(action()), &view)
+            failure_notice(JA, &device, Some(action()), &view)
                 .unwrap()
                 .headline,
             "トラッカーの電源を切れませんでした"
         );
         device.connection = Connection::Disconnected;
-        assert!(failure_notice(&device, Some(action()), &view).is_none());
+        assert!(failure_notice(JA, &device, Some(action()), &view).is_none());
         device.connection = Connection::Usb;
-        assert!(failure_notice(&device, Some(action()), &view).is_none());
-        assert!(failure_notice(&device, Some(PowerAction::AllOff), &view).is_none());
-        assert!(failure_notice(&device, None, &view).is_none());
+        assert!(failure_notice(JA, &device, Some(action()), &view).is_none());
+        assert!(failure_notice(JA, &device, Some(PowerAction::AllOff), &view).is_none());
+        assert!(failure_notice(JA, &device, None, &view).is_none());
     }
 
     #[test]
     fn unavailable_features_have_no_reason_dialog() {
         assert_eq!(
-            reason(PowerBlock::HubRunning),
+            reason(JA, PowerBlock::HubRunning),
             Some((
                 "VIVE Hubが起動しています",
                 "VIVE Hubを終了してから、やり直してください"
             ))
         );
         assert_eq!(
-            reason(PowerBlock::DongleMissing),
+            reason(JA, PowerBlock::DongleMissing),
             Some((
                 "ドングルが接続されていません",
                 "ドングルをPCに接続してから、やり直してください"
             ))
         );
-        assert_eq!(reason(PowerBlock::FeatureUnavailable), None);
+        assert_eq!(reason(JA, PowerBlock::FeatureUnavailable), None);
     }
 
     #[test]
@@ -235,35 +227,35 @@ mod tests {
             Conflict::Unpair,
         ] {
             assert_eq!(
-                reason(PowerBlock::Conflict(conflict)),
-                Some(super::super::operation_reason::conflict(conflict))
+                reason(JA, PowerBlock::Conflict(conflict)),
+                Some(text::operation_running(JA, conflict))
             );
         }
         assert_eq!(
-            reason(PowerBlock::DongleStopped),
-            Some(super::super::operation_reason::DONGLE_STOPPED)
+            reason(JA, PowerBlock::DongleStopped),
+            Some(text::dongle_stopped(JA))
         );
     }
 
     #[test]
     fn latched_stop_reasons_keep_the_approved_distinct_restart_guidance() {
         assert_eq!(
-            reason(PowerBlock::HubAppeared),
+            reason(JA, PowerBlock::HubAppeared),
             Some((
                 "VIVE Hubが起動したので、操作を止めています",
                 "VIVE Hubを終了してから、OpenUTを再起動してください"
             ))
         );
         assert_eq!(
-            reason(PowerBlock::CaptureOverflow),
+            reason(JA, PowerBlock::CaptureOverflow),
             Some((
                 "ドングルとの通信に問題が起きたので、操作を止めています",
                 "OpenUTを再起動してください"
             ))
         );
         assert_ne!(
-            reason(PowerBlock::HubAppeared),
-            reason(PowerBlock::HubRunning)
+            reason(JA, PowerBlock::HubAppeared),
+            reason(JA, PowerBlock::HubRunning)
         );
     }
 }

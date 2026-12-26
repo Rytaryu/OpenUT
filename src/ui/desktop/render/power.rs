@@ -5,16 +5,13 @@ use crate::ui::power::RowControl;
 use eframe::egui::{Id, Key, Modifiers};
 use openut_runtime::power::PowerBlock;
 
-const OFF: &str = "電源を切る";
-const ALL_OFF: &str = "すべてオフにする";
-const CLOSE: &str = "閉じる";
-
 fn row_bounds(row: Rect) -> Rect {
     Rect::from_min_size(row.right_center() - vec2(96.0, 16.0), vec2(32.0, 32.0))
 }
 
 pub(super) fn row(
     ui: &mut egui::Ui,
+    language: Language,
     row: Rect,
     index: usize,
     connection: Connection,
@@ -22,6 +19,7 @@ pub(super) fn row(
     view: &PowerView,
 ) -> bool {
     let bounds = row_bounds(row);
+    let name = main_window::power_off(language);
     let state = crate::ui::power::row_control(connection, action, view);
     let enabled = state == RowControl::Enabled;
     let identity = match action {
@@ -38,9 +36,9 @@ pub(super) fn row(
                 Sense::hover()
             },
         ),
-        OFF,
+        name,
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, OFF));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     if state == RowControl::Busy {
         let mut spinner = ui.new_child(
             egui::UiBuilder::new()
@@ -79,10 +77,11 @@ fn power_icon(painter: &Painter, origin: Pos2, ink: Color32) {
     );
 }
 
-pub(super) fn all_off(ui: &mut egui::Ui, row: Rect, view: &PowerView) -> bool {
+pub(super) fn all_off(ui: &mut egui::Ui, language: Language, row: Rect, view: &PowerView) -> bool {
+    let name = main_window::power_off_all(language);
     let width = ui
         .painter()
-        .layout_no_wrap(ALL_OFF.to_owned(), font(13.0, true), INK)
+        .layout_no_wrap(name.to_owned(), font(13.0, true), INK)
         .size()
         .x
         + 28.0;
@@ -97,7 +96,7 @@ pub(super) fn all_off(ui: &mut egui::Ui, row: Rect, view: &PowerView) -> bool {
             Sense::hover()
         },
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, ALL_OFF));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     let painter = ui.painter();
     painter.rect(
         rect,
@@ -113,7 +112,7 @@ pub(super) fn all_off(ui: &mut egui::Ui, row: Rect, view: &PowerView) -> bool {
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
-        ALL_OFF,
+        name,
         font(13.0, true),
         if enabled { INK } else { MUTED },
     );
@@ -121,10 +120,16 @@ pub(super) fn all_off(ui: &mut egui::Ui, row: Rect, view: &PowerView) -> bool {
     enabled && response.clicked()
 }
 
-pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, block: PowerBlock, focus: bool) -> bool {
-    let Some((title, body)) = crate::ui::power::reason(block) else {
+pub(in crate::ui::desktop) fn reason(
+    ui: &mut egui::Ui,
+    language: Language,
+    block: PowerBlock,
+    focus: bool,
+) -> bool {
+    let Some((title, body)) = crate::ui::power::reason(language, block) else {
         return true;
     };
+    let close = common::close(language);
     let response = egui::Modal::new(Id::unique("power-reason"))
         .backdrop_color(Color32::from_rgba_unmultiplied(8, 10, 14, 158))
         .frame(
@@ -148,9 +153,9 @@ pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, block: PowerBlock, focus
         ui.add_space(24.0);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let button = Rect::from_min_size(row.right_top() - vec2(88.0, 0.0), vec2(88.0, 34.0));
-        let clicked = pill(ui, button, CLOSE, true, true);
+        let clicked = pill(ui, button, close, true, true);
         if focus {
-            ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(CLOSE)));
+            ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(close)));
         }
         clicked
     });
@@ -164,10 +169,15 @@ pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, block: PowerBlock, focus
 mod tests {
     use egui::epaint::ClippedShape;
     use egui::{Event, PointerButton};
+    use openut_core::tracker::HubNumber;
     use openut_runtime::power::PowerState;
     use openut_runtime::{ConnId, Slot};
 
     use super::*;
+
+    const JA: Language = Language::Ja;
+    const ALL_OFF: &str = "すべてオフにする";
+    const CLOSE: &str = "閉じる";
 
     fn view() -> PowerView {
         PowerView {
@@ -249,7 +259,8 @@ mod tests {
             view.slots[2] = state;
             view.identifying[2] = identifying;
             let context = egui::Context::default();
-            let paint = |ui: &mut egui::Ui| row(ui, row_rect, 0, connection, Some(action()), &view);
+            let paint =
+                |ui: &mut egui::Ui| row(ui, JA, row_rect, 0, connection, Some(action()), &view);
             frame(&context, 1_000.0, vec![], paint);
             frame(&context, 1_000.0, pointer(bounds.center(), true), paint);
             let (clicked, shapes) =
@@ -296,7 +307,7 @@ mod tests {
                 view.slots[0] = PowerState::Busy;
             }
             let row = Rect::from_min_size(pos2(20.0, 20.0), vec2(960.0, 36.0));
-            let paint = |ui: &mut egui::Ui| all_off(ui, row, &view);
+            let paint = |ui: &mut egui::Ui| all_off(ui, JA, row, &view);
             let (_, shapes) = frame(&context, 1_000.0, vec![], paint);
             let (rect, border) = shapes
                 .iter()
@@ -324,6 +335,7 @@ mod tests {
         DeviceView {
             row_advice: None,
             name: "VIVE Ultimate Tracker 3".to_owned(),
+            number: Some(HubNumber(3)),
             host: false,
             serial: Some(("SYNTHETIC-", "0003")),
             notice_tail: Some("0003"),
@@ -418,6 +430,7 @@ mod tests {
                     crate::ui::view::trial_window(openut::language::Language::Ja, &display, 10);
                 let mut second = device();
                 second.name = "VIVE Ultimate Tracker 4".to_owned();
+                second.number = Some(HubNumber(4));
                 second.serial = Some(("SYNTHETIC-", "0004"));
                 window.devices = vec![device(), second];
                 window.count = Some("2台が接続されています（全2台）".to_owned());
@@ -477,11 +490,11 @@ mod tests {
             PowerBlock::DongleMissing,
         ] {
             let context = egui::Context::default();
-            let mut paint = |ui: &mut egui::Ui| reason(ui, block, false);
+            let mut paint = |ui: &mut egui::Ui| reason(ui, JA, block, false);
             frame(&context, 1_000.0, vec![], &mut paint);
             let (closed, shapes) = frame(&context, 1_000.0, vec![], &mut paint);
             assert!(!closed);
-            let (title, body) = crate::ui::power::reason(block).unwrap();
+            let (title, body) = crate::ui::power::reason(JA, block).unwrap();
             for text in [title, body, CLOSE] {
                 assert!(
                     shapes.iter().any(|clipped| matches!(
@@ -510,7 +523,7 @@ mod tests {
     fn unavailable_power_closes_without_rendering_a_reason() {
         let context = egui::Context::default();
         let (closed, shapes) = frame(&context, 1_000.0, vec![], |ui| {
-            reason(ui, PowerBlock::FeatureUnavailable, true)
+            reason(ui, JA, PowerBlock::FeatureUnavailable, true)
         });
         assert!(closed);
         assert!(

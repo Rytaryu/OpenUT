@@ -55,11 +55,10 @@ impl EstimateControl {
         self.lock().mode
     }
 
-    pub fn select(&self, mode: EstimateMode) -> Result<(), String> {
+    pub fn select(&self, mode: EstimateMode) -> io::Result<()> {
         self.select_with(mode, RunConfig::save_estimate_mode)
-            .map_err(|error| {
+            .inspect_err(|error| {
                 crate::watcher::log_ui_failure("位置の推定の設定の保存", error.kind());
-                "設定を保存できませんでした".to_owned()
             })
     }
 

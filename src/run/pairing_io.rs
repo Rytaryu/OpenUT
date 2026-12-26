@@ -76,6 +76,7 @@ mod windows {
     use crate::run::send_safety::{SafetyReason, SendSafety};
 
     use super::{Exit, ExitStep, PairingAction, PairingState};
+    use crate::run::ActionRejected;
     use crate::run::display::pairing_row_visible;
     use crate::run::frequency::FrequencySettings;
 
@@ -130,10 +131,10 @@ mod windows {
             self.latest.lock().ok()?.open_replies.pop_front()
         }
 
-        pub(in crate::run) fn action(&self, action: PairingAction) -> Result<(), String> {
+        pub(in crate::run) fn action(&self, action: PairingAction) -> Result<(), ActionRejected> {
             self.requests
                 .send(Request::Action(action))
-                .map_err(|_| "操作を受け付けられませんでした。もう一度押してください".to_owned())
+                .map_err(|_| ActionRejected)
         }
 
         pub(in crate::run) fn quit(&self, user_quit: bool) {
