@@ -65,6 +65,26 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn mismatch_context(expected: &[u8], actual: &[u8]) -> String {
+    let offset = expected
+        .iter()
+        .zip(actual)
+        .position(|(left, right)| left != right)
+        .unwrap_or(expected.len().min(actual.len()));
+    let context = |bytes: &[u8]| {
+        let start = offset.saturating_sub(64);
+        let end = offset.saturating_add(64).min(bytes.len());
+        bytes[start..end].escape_ascii().to_string()
+    };
+    format!(
+        "first differing byte {offset}; expected length {}; actual length {}; expected context {:?}; actual context {:?}",
+        expected.len(),
+        actual.len(),
+        context(expected),
+        context(actual)
+    )
+}
+
 fn arguments(case: &Case, root: &Path, jobs: Option<&str>) -> Vec<OsString> {
     let mut args: Vec<_> = case
         .args
@@ -127,19 +147,21 @@ fn captured_pre_optimization_bytes(jobs: Option<&str>) {
             &mut diagnostics,
         );
         assert!(result.is_ok(), "{} with jobs {jobs:?}", case.name);
-        // Do not print the captured report on failure: it is deliberately
-        // tested as opaque bytes, without normalizing or reconstructing it.
+        check_privacy(&output, &root);
+        check_privacy(&expected, &root);
+        // Keep the byte comparison strict; show only bounded, escaped context
+        // after both reports pass the privacy guard.
         assert!(
             output == expected,
-            "captured output changed for {} with jobs {jobs:?}",
-            case.name
+            "captured output changed for {} with jobs {jobs:?}: {}",
+            case.name,
+            mismatch_context(&expected, &output)
         );
         assert!(
             diagnostics == expected_diagnostics,
             "diagnostics changed for {} with jobs {jobs:?}",
             case.name
         );
-        check_privacy(&output, &root);
     }
 }
 
