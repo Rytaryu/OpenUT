@@ -65,6 +65,7 @@ pub(super) struct NightPlan {
     /// In order of start; includes intervals too short to measure.
     pub runs: Vec<RunPlan>,
     pub skipped: ReadCounts,
+    pub refit_skipped: u64,
 }
 
 /// Something that ends an interval at `at`. It is only known at `seen`, so it
@@ -337,13 +338,21 @@ impl Scan<'_> {
 }
 
 pub(super) fn plan(path: &Path, settings: &LongSettings) -> Result<NightPlan, ReadError> {
+    plan_with_refits(path, settings, &[])
+}
+
+pub(super) fn plan_with_refits(
+    path: &Path,
+    settings: &LongSettings,
+    events: &[super::super::refit::Resolved],
+) -> Result<NightPlan, ReadError> {
     let mut estimator = Estimator::new(Params::default()).map_err(|_| ReadError::InvalidInput)?;
     // Parts are only told apart by the ridge method. Every variant uses these
     // parts and intervals, whatever its own method and parameters.
     estimator.set_method(Method::Ridge);
     let mut scan = Scan {
         settings,
-        context: Context::default(),
+        context: Context::with_refits(events),
         estimator,
         learning: Learning::default(),
         calibrated: false,
@@ -398,11 +407,16 @@ pub(super) fn plan(path: &Path, settings: &LongSettings) -> Result<NightPlan, Re
             });
         }
     }
+    let mut runs = scan.runs(last);
+    let before = runs.len();
+    runs.retain(|run| !super::super::refit::crosses(events, run.start_us, run.end_us));
+    let refit_skipped = (before - runs.len()) as u64;
     Ok(NightPlan {
         origin_us,
         slots: (last - origin_us).div_ceil(micros(settings.long_step_s)),
         starts: scan.starts.len() as u64,
-        runs: scan.runs(last),
+        runs,
+        refit_skipped,
         skipped,
     })
 }

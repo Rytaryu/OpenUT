@@ -306,6 +306,16 @@ struct Start {
 }
 
 #[derive(Clone, Debug)]
+struct SavedFit {
+    gram: Vec<f64>,
+    rhs: Vec<[f64; 3]>,
+    samples: u64,
+    min: Vec<f64>,
+    max: Vec<f64>,
+    signature: Option<super::FitSignature>,
+}
+
+#[derive(Clone, Debug)]
 struct Subset {
     mask: u8,
     // Packed lower triangle. The intercept is index zero and is not penalized.
@@ -322,6 +332,9 @@ struct Subset {
     saved_samples: u64,
     saved_min: Vec<f64>,
     saved_max: Vec<f64>,
+    pending_fit: Option<SavedFit>,
+    saved_fit: Option<super::FitSignature>,
+    sealed_fit: Option<SavedFit>,
     residual: Mean,
     model_error: [Mean; 2],
     hold_error: [Mean; 2],
@@ -346,6 +359,9 @@ impl Subset {
             saved_samples: 0,
             saved_min: vec![f64::INFINITY; d],
             saved_max: vec![f64::NEG_INFINITY; d],
+            pending_fit: None,
+            saved_fit: None,
+            sealed_fit: None,
             residual: Mean::default(),
             model_error: [Mean::default(); 2],
             hold_error: [Mean::default(); 2],
@@ -473,7 +489,19 @@ impl Subset {
             }
         }
         if !kept {
-            self.save(z, target);
+            if params.fit_watch == 1.0 {
+                let confirmed = self.saved();
+                let pending = self.pending_fit.take();
+                self.clear_saved();
+                if let Some(pending) = pending {
+                    self.restore_saved(pending);
+                }
+                self.save(z, target);
+                self.pending_fit = Some(self.saved());
+                self.restore_saved(confirmed);
+            } else {
+                self.save(z, target);
+            }
         }
         self.gram = gram;
         self.rhs = rhs;
@@ -548,6 +576,77 @@ impl Subset {
         self.mixed = prior.is_some();
         true
     }
+    fn saved(&self) -> SavedFit {
+        SavedFit {
+            gram: self.saved_gram.clone(),
+            rhs: self.saved_rhs.clone(),
+            samples: self.saved_samples,
+            min: self.saved_min.clone(),
+            max: self.saved_max.clone(),
+            signature: self.saved_fit.clone(),
+        }
+    }
+    fn restore_saved(&mut self, saved: SavedFit) {
+        self.saved_gram = saved.gram;
+        self.saved_rhs = saved.rhs;
+        self.saved_samples = saved.samples;
+        self.saved_min = saved.min;
+        self.saved_max = saved.max;
+        self.saved_fit = saved.signature;
+    }
+    fn confirm_fit(&mut self, signature: super::FitSignature) {
+        let Some(pending) = self.pending_fit.take() else {
+            return;
+        };
+        for (v, p) in self.saved_gram.iter_mut().zip(pending.gram) {
+            *v += p;
+        }
+        for (v, p) in self.saved_rhs.iter_mut().zip(pending.rhs) {
+            for k in 0..3 {
+                v[k] += p[k];
+            }
+        }
+        self.saved_samples = self.saved_samples.saturating_add(pending.samples);
+        for ((min, max), (pmin, pmax)) in self
+            .saved_min
+            .iter_mut()
+            .zip(&mut self.saved_max)
+            .zip(pending.min.into_iter().zip(pending.max))
+        {
+            *min = min.min(pmin);
+            *max = max.max(pmax);
+        }
+        // Refresh the rolling baseline's MAD/count at the confirming boundary.
+        // The cohort changes only when a baseline is created/rebuilt/refit.
+        self.saved_fit = Some(signature);
+    }
+    fn close_fit(&mut self, qualified: bool) {
+        if qualified && self.saved_samples > 0 && self.saved_fit.is_some() {
+            self.sealed_fit = Some(self.saved());
+        }
+        self.pending_fit = None;
+        self.saved_fit = None;
+        self.clear_saved();
+    }
+    fn cap_weight(&mut self, keep: f64) {
+        let factor = if self.weight > 0.0 {
+            (keep / self.weight).min(1.0)
+        } else {
+            1.0
+        };
+        for value in &mut self.gram {
+            *value *= factor;
+        }
+        for row in &mut self.rhs {
+            for value in row {
+                *value *= factor;
+            }
+        }
+        self.weight *= factor;
+        // Uniform scaling keeps the ordinary fit. Mixed coefficients must lose
+        // their startup-prior contribution before the next ordinary solve.
+        self.discard_mixed();
+    }
     fn clear_saved(&mut self) {
         self.saved_gram.fill(0.0);
         self.saved_rhs.fill([0.0; 3]);
@@ -610,6 +709,7 @@ pub(super) struct Ridge {
     part: Option<Part>,
     part_ids: BTreeMap<ReferenceId, Part>,
     source_prior: Option<PartPrior>,
+    sealed_part: Option<PartPrior>,
     prior_models: BTreeMap<u8, PriorModel>,
     prior_state: PriorState,
     prior_samples: u64,
@@ -645,6 +745,7 @@ impl Ridge {
             part: None,
             part_ids: BTreeMap::new(),
             source_prior: None,
+            sealed_part: None,
             prior_models: BTreeMap::new(),
             prior_state: PriorState::Absent,
             prior_samples: 0,
@@ -675,7 +776,13 @@ impl Ridge {
             subset.discard_mixed();
             if clear_saved {
                 subset.clear_saved();
+                subset.pending_fit = None;
+                subset.saved_fit = None;
+                subset.sealed_fit = None;
             }
+        }
+        if clear_saved {
+            self.sealed_part = None;
         }
         self.part = part;
         self.part_ids = ids;
@@ -693,6 +800,204 @@ impl Ridge {
             PriorState::Absent
         };
         self.map_prior();
+    }
+    fn subset_parts(&self, mask: u8) -> Option<Vec<Part>> {
+        if mask & SLOT_MASK & !((1u8 << self.slots.len()) - 1) != 0
+            || !valid_mask(mask, self.torso_slot())
+        {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for i in 0..self.slots.len() {
+            if mask & (1 << i) != 0 {
+                parts.push(*self.part_ids.get(&self.slots[i])?);
+            }
+        }
+        parts.sort();
+        Some(parts)
+    }
+    pub(super) fn fit_change(&mut self, changed: Part, refit: bool, params: &Params) {
+        let own = self.part == Some(changed);
+        if own && let Some(snapshot) = self.current_prior_snapshot(params) {
+            self.sealed_part = Some(snapshot);
+        }
+        let masks: Vec<_> = self
+            .subsets
+            .iter()
+            .filter(|s| {
+                self.part == Some(changed)
+                    || self
+                        .subset_parts(s.mask)
+                        .is_some_and(|parts| parts.contains(&changed))
+            })
+            .map(|s| s.mask)
+            .collect();
+        for subset in &mut self.subsets {
+            if masks.contains(&subset.mask) {
+                let qualified = !own && subset.saved_samples >= params.ridge_ready_samples;
+                subset.close_fit(qualified);
+                if own {
+                    subset.sealed_fit = None;
+                }
+                if refit {
+                    subset.cap_weight(params.fit_keep_samples);
+                }
+            }
+        }
+        if refit {
+            if let Some(prior) = &mut self.source_prior {
+                prior
+                    .subsets
+                    .retain(|s| self.part != Some(changed) && !s.references.contains(&changed));
+            }
+            for mask in masks {
+                self.prior_models.remove(&mask);
+            }
+            if self
+                .source_prior
+                .as_ref()
+                .is_none_or(|p| p.subsets.is_empty())
+            {
+                self.source_prior = None;
+                self.prior_state = PriorState::Absent;
+            }
+        }
+    }
+    pub(super) fn fit_update(
+        &mut self,
+        watch: &super::fit::FitWatch,
+        params: &Params,
+        compare: bool,
+    ) -> Vec<(Vec<Part>, bool)> {
+        let Some(part) = self.part else {
+            return Vec::new();
+        };
+        let mut rejected = Vec::new();
+        if compare && let Some(source) = &mut self.source_prior {
+            source.subsets.retain(|subset| {
+                let Some(old) = &subset.fit else {
+                    return true;
+                };
+                let mismatch = watch.mismatches(old, part, params);
+                if mismatch {
+                    rejected.push((subset.references.clone(), subset.hip));
+                }
+                !mismatch
+            });
+        }
+        for i in 0..self.subsets.len() {
+            let mask = self.subsets[i].mask;
+            let Some(refs) = self.subset_parts(mask) else {
+                continue;
+            };
+            if rejected.contains(&(refs.clone(), mask & HIP_MASK != 0)) {
+                self.prior_models.remove(&mask);
+                self.subsets[i].discard_mixed();
+            }
+            if watch.confirmed(part)
+                && refs.iter().all(|p| watch.confirmed(*p))
+                && let Some(signature) = watch.signature(part, &refs)
+            {
+                self.subsets[i].confirm_fit(signature);
+            }
+        }
+        if !rejected.is_empty()
+            && self
+                .source_prior
+                .as_ref()
+                .is_none_or(|p| p.subsets.is_empty())
+        {
+            self.source_prior = None;
+            self.prior_state = PriorState::Rejected;
+            // A fit mismatch is not a measured prediction error. Do not emit a
+            // fabricated zero-error result through the legacy numeric log.
+            self.prior_result = None;
+        } else if !rejected.is_empty() && self.prior_state == PriorState::Checking {
+            self.prior_samples = 0;
+            self.prior_square = 0.0;
+            self.prior_compensation = 0.0;
+            self.prior_errors.clear();
+            self.prior_median = None;
+            self.prior_result = None;
+        }
+        rejected
+    }
+    pub(super) fn fit_cohort_counts(&self) -> Vec<super::FitCohortCounts> {
+        let mut counts: Vec<_> = self
+            .subsets
+            .iter()
+            .filter_map(|s| {
+                if s.mask & SLOT_MASK & !((1u8 << self.slots.len()) - 1) != 0
+                    || !valid_mask(s.mask, self.torso_slot())
+                {
+                    return None;
+                }
+                let references = self.subset_parts(s.mask).unwrap_or_default();
+                let hip = s.mask & HIP_MASK != 0;
+                let closed = self
+                    .sealed_part
+                    .as_ref()
+                    .and_then(|p| {
+                        p.subsets
+                            .iter()
+                            .find(|s| s.references == references && s.hip == hip)
+                    })
+                    .map_or(0, |s| s.samples);
+                Some(super::FitCohortCounts {
+                    mask: s.mask,
+                    references,
+                    hip,
+                    confirmed: s.saved_samples,
+                    pending: s.pending_fit.as_ref().map_or(0, |p| p.samples),
+                    sealed: s.sealed_fit.as_ref().map_or(0, |p| p.samples),
+                    closed,
+                })
+            })
+            .collect();
+        counts.sort_by(|a, b| (&a.references, a.hip).cmp(&(&b.references, b.hip)));
+        counts
+    }
+    pub(super) fn fit_counts(&self) -> (u64, u64) {
+        self.subsets
+            .iter()
+            .find(|s| s.mask == 0)
+            .map_or((0, 0), |s| {
+                (
+                    s.saved_samples,
+                    s.pending_fit.as_ref().map_or(0, |p| p.samples),
+                )
+            })
+    }
+    pub(super) fn reset_fit_assignment(&mut self, changed: Part) {
+        if self.part == Some(changed) {
+            self.sealed_part = None;
+        } else if let Some(part) = &mut self.sealed_part {
+            part.subsets.retain(|s| !s.references.contains(&changed));
+        }
+        let masks: Vec<_> = self
+            .subsets
+            .iter()
+            .filter(|s| {
+                self.part == Some(changed)
+                    || self
+                        .subset_parts(s.mask)
+                        .is_some_and(|parts| parts.contains(&changed))
+            })
+            .map(|s| s.mask)
+            .collect();
+        for subset in &mut self.subsets {
+            if masks.contains(&subset.mask) {
+                *subset = Subset::new(subset.mask);
+            }
+        }
+        if let Some(prior) = &mut self.source_prior {
+            prior
+                .subsets
+                .retain(|s| self.part != Some(changed) && !s.references.contains(&changed));
+        }
+        for mask in masks {
+            self.prior_models.remove(&mask);
+        }
     }
     pub(super) fn uses_prior(&self, mask: u8) -> bool {
         self.subsets.iter().any(|s| s.mask == mask && s.mixed)
@@ -889,14 +1194,38 @@ impl Ridge {
         (min, max)
     }
     pub(super) fn prior_snapshot(&self, params: &Params) -> Option<PartPrior> {
+        if params.fit_watch == 1.0
+            && !self
+                .subsets
+                .iter()
+                .find(|s| s.mask == 0)
+                .is_some_and(|s| s.saved_samples >= params.prior_min_samples)
+        {
+            return self.sealed_part.clone();
+        }
+        self.current_prior_snapshot(params)
+    }
+    fn current_prior_snapshot(&self, params: &Params) -> Option<PartPrior> {
         let part = self.part?;
-        let samples = self.subsets.iter().find(|s| s.mask == 0)?.saved_samples;
+        let base = self.subsets.iter().find(|s| s.mask == 0)?;
+        let choose = |s: &Subset| {
+            if params.fit_watch == 1.0 && s.saved_samples < params.ridge_ready_samples {
+                s.sealed_fit.clone().unwrap_or_else(|| s.saved())
+            } else {
+                s.saved()
+            }
+        };
+        let samples = base.saved_samples;
         if samples < params.prior_min_samples {
             return None;
         }
         let mut subsets = Vec::new();
         for subset in &self.subsets {
-            if subset.saved_samples < params.ridge_ready_samples {
+            let saved = choose(subset);
+            if saved.samples < params.ridge_ready_samples
+                || (params.fit_watch == 1.0
+                    && (saved.signature.is_none() || saved.samples > samples))
+            {
                 continue;
             }
             let mut references = Vec::new();
@@ -930,25 +1259,26 @@ impl Ridge {
                 permutation.extend(start..start + HIP);
             }
             let d = permutation.len();
-            let weight = subset.saved_samples as f64;
+            let weight = saved.samples as f64;
             let mut gram = vec![0.0; d * (d + 1) / 2];
             for i in 0..d {
                 for j in 0..=i {
                     let (a, b) = (permutation[i], permutation[j]);
-                    gram[packed(i, j)] = subset.saved_gram[packed(a.max(b), a.min(b))] / weight;
+                    gram[packed(i, j)] = saved.gram[packed(a.max(b), a.min(b))] / weight;
                 }
             }
             subsets.push(SubsetPrior {
+                fit: saved.signature.clone(),
                 references: references.into_iter().map(|(role, _)| role).collect(),
                 hip,
-                samples: subset.saved_samples,
+                samples: saved.samples,
                 gram,
                 rhs: permutation
                     .iter()
-                    .map(|&i| subset.saved_rhs[i].map(|v| v / weight))
+                    .map(|&i| saved.rhs[i].map(|v| v / weight))
                     .collect(),
-                min: permutation.iter().map(|&i| subset.saved_min[i]).collect(),
-                max: permutation.iter().map(|&i| subset.saved_max[i]).collect(),
+                min: permutation.iter().map(|&i| saved.min[i]).collect(),
+                max: permutation.iter().map(|&i| saved.max[i]).collect(),
             });
         }
         subsets.sort_by(|a, b| (&a.references, a.hip).cmp(&(&b.references, b.hip)));
@@ -1540,6 +1870,9 @@ fn solve<const N: usize>(matrix: &[f64], rhs: &[[f64; N]]) -> Option<Vec<[f64; N
         .then_some(solution)
 }
 
+#[cfg(test)]
+#[path = "ridge_fit_tests.rs"]
+mod fit_tests;
 #[cfg(test)]
 mod le17_tests;
 #[cfg(test)]

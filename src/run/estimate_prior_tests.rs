@@ -275,6 +275,7 @@ fn incompatible_prior() -> PriorSnapshot {
                             gram[row * (row + 1) / 2 + row] = 1.0;
                         }
                         subsets.push(SubsetPrior {
+                            fit: None,
                             references: references.clone(),
                             hip,
                             samples: 18_000,

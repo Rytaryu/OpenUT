@@ -450,6 +450,12 @@ pub(super) enum Seen<'a> {
     },
 }
 
+pub(super) struct Replay {
+    pub measured: Vec<RunResult>,
+    pub fit: Option<super::super::refit::audit::Captured>,
+}
+
+#[cfg(test)]
 pub(super) fn replay(
     path: &Path,
     options: &Options,
@@ -458,6 +464,17 @@ pub(super) fn replay(
     plan: &NightPlan,
     observe: &mut impl FnMut(Seen<'_>),
 ) -> Result<Vec<RunResult>, ReadError> {
+    replay_detailed(path, options, variant, prior, plan, observe).map(|result| result.measured)
+}
+
+pub(super) fn replay_detailed(
+    path: &Path,
+    options: &Options,
+    variant: &Variant,
+    prior: Option<&PriorSnapshot>,
+    plan: &NightPlan,
+    observe: &mut impl FnMut(Seen<'_>),
+) -> Result<Replay, ReadError> {
     let settings = &options.long_settings;
     let guard_us = micros(settings.long_truth_guard_s);
     let mut pending: VecDeque<_> = plan
@@ -468,7 +485,8 @@ pub(super) fn replay(
         .collect();
     let mut active: Vec<Active<'_>> = Vec::new();
     let mut results = Vec::new();
-    let mut context = Context::default();
+    let mut context = Context::configured(path, options);
+    let mut fit = super::super::refit::audit::Collector::new(path, options, Some(variant));
     let mut estimator = new_estimator(options, Some(variant), prior)?;
     let mut truths: BTreeMap<Key, Truth> = BTreeMap::new();
     let mut reader = super::super::parallel::open(path)?;
@@ -488,6 +506,10 @@ pub(super) fn replay(
             }
         }
         context.before_row(&record, &mut estimator);
+        if let Some(fit) = &mut fit {
+            fit.origin(record.row.t());
+            fit.observe(&estimator, record.row.t().unwrap_or(0));
+        }
         Learning::reconnect(&record.row, &mut estimator);
         for run in &mut active {
             run.context.before_row(&record, &mut run.estimator);
@@ -501,6 +523,9 @@ pub(super) fn replay(
         };
         let Some(dev) = pose.dev else { continue };
         let key = Key(pose.slot, dev);
+        if let Some(fit) = &mut fit {
+            fit.tracker(key);
+        }
         let hmd = context.hmd(pose.t);
         let value = context.convert(pose, record.space.as_deref(), false);
         let truth = truths.entry(key).or_default();
@@ -519,6 +544,9 @@ pub(super) fn replay(
         if let Some(value) = value {
             truth.previous = Some((pose.t, value.truth));
             let output = estimator.step_if(value.sample, &context.refs(), recorded.teach);
+            if let Some(fit) = &mut fit {
+                fit.observe(&estimator, pose.t);
+            }
             context.remember(key, value.sample, &output);
             observe(Seen::Open {
                 estimator: &estimator,
@@ -534,5 +562,8 @@ pub(super) fn replay(
     if !pending.is_empty() {
         return Err(ReadError::InvalidInput);
     }
-    Ok(results)
+    Ok(Replay {
+        measured: results,
+        fit: fit.map(|fit| fit.finish(&estimator)),
+    })
 }

@@ -8,7 +8,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use openut_core::time::{LogDate, LogTime, UtcOffset};
-use openut_space::estimate::{Part, PartPrior, PriorSnapshot, SubsetPrior};
+use openut_space::Vec3;
+use openut_space::estimate::{
+    FitBaseline, FitSignature, Part, PartPrior, PriorSnapshot, SubsetPrior,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{EstimateMethod, EstimateMode, EstimateSettings};
@@ -87,6 +90,8 @@ impl From<Part> for PartName {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SavedSubset {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fit: Option<SavedSignature>,
     references: Vec<PartName>,
     hip: bool,
     length: usize,
@@ -95,6 +100,95 @@ struct SavedSubset {
     rhs: Vec<[f64; 3]>,
     min: Vec<f64>,
     max: Vec<f64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedBaseline {
+    height_m: f64,
+    hmd_height_m: f64,
+    up: [f64; 3],
+    forward: [f64; 3],
+    scatter: [f64; 4],
+    samples: u64,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedReferenceFit {
+    part: PartName,
+    baseline: SavedBaseline,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedSignature {
+    #[serde(default)]
+    context: Vec<SavedReferenceFit>,
+    target: SavedBaseline,
+    references: Vec<SavedReferenceFit>,
+}
+impl From<&FitBaseline> for SavedBaseline {
+    fn from(b: &FitBaseline) -> Self {
+        Self {
+            height_m: b.height_m,
+            hmd_height_m: b.hmd_height_m,
+            up: [b.up.x, b.up.y, b.up.z],
+            forward: [b.forward.x, b.forward.y, b.forward.z],
+            scatter: b.scatter,
+            samples: b.samples,
+        }
+    }
+}
+impl SavedBaseline {
+    fn snapshot(&self) -> FitBaseline {
+        FitBaseline {
+            height_m: self.height_m,
+            hmd_height_m: self.hmd_height_m,
+            up: Vec3::new(self.up[0], self.up[1], self.up[2]),
+            forward: Vec3::new(self.forward[0], self.forward[1], self.forward[2]),
+            scatter: self.scatter,
+            samples: self.samples,
+        }
+    }
+}
+impl From<&FitSignature> for SavedSignature {
+    fn from(f: &FitSignature) -> Self {
+        Self {
+            target: (&f.target).into(),
+            context: f
+                .context
+                .iter()
+                .map(|(part, b)| SavedReferenceFit {
+                    part: (*part).into(),
+                    baseline: b.into(),
+                })
+                .collect(),
+            references: f
+                .references
+                .iter()
+                .map(|(part, b)| SavedReferenceFit {
+                    part: (*part).into(),
+                    baseline: b.into(),
+                })
+                .collect(),
+        }
+    }
+}
+impl SavedSignature {
+    fn snapshot(&self) -> FitSignature {
+        FitSignature {
+            target: self.target.snapshot(),
+            context: self
+                .context
+                .iter()
+                .map(|r| (r.part.into(), r.baseline.snapshot()))
+                .collect(),
+            references: self
+                .references
+                .iter()
+                .map(|r| (r.part.into(), r.baseline.snapshot()))
+                .collect(),
+        }
+    }
 }
 
 impl SavedPart {
@@ -106,6 +200,7 @@ impl SavedPart {
                 .subsets
                 .iter()
                 .map(|subset| SubsetPrior {
+                    fit: subset.fit.as_ref().map(SavedSignature::snapshot),
                     references: subset.references.iter().copied().map(Into::into).collect(),
                     hip: subset.hip,
                     samples: subset.samples,
@@ -133,8 +228,32 @@ impl Default for SavedPrior {
 
 impl SavedPrior {
     fn decode(bytes: &[u8]) -> io::Result<Self> {
+        Self::decode_with_fit(bytes, false)
+    }
+
+    fn decode_with_fit(bytes: &[u8], fit_watch: bool) -> io::Result<Self> {
         let saved: Self = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-        if saved.version != FORMAT_VERSION
+        // Version 1 had an exact field whitelist. Even a null fit field was
+        // unknown to 5485, so accepting it would change the default loader.
+        if saved.version == 1 {
+            let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+            if value["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|p| p["subsets"].as_array().into_iter().flatten())
+                .any(|s| s.as_object().is_some_and(|s| s.contains_key("fit")))
+            {
+                return Err(invalid());
+            }
+        }
+        if (saved.version != FORMAT_VERSION && !(fit_watch && saved.version == 2))
+            || (saved.version == 1
+                && saved
+                    .parts
+                    .iter()
+                    .flat_map(|p| &p.subsets)
+                    .any(|s| s.fit.is_some()))
             || saved.feature_version != FEATURE_VERSION
             || saved.ridge_refs != RIDGE_REFS
             || saved.ridge_hip != RIDGE_HIP
@@ -179,13 +298,23 @@ impl SavedPrior {
 
     fn replace_parts(&mut self, snapshot: PriorSnapshot, now_unix_s: u64) -> io::Result<bool> {
         snapshot.validate().map_err(|_| invalid())?;
+        if self.version == 1
+            && snapshot
+                .parts
+                .iter()
+                .flat_map(|p| &p.subsets)
+                .any(|s| s.fit.is_some())
+        {
+            return Err(invalid());
+        }
         let mut replaced = false;
         for mut part in snapshot.parts {
             if part.samples < MIN_SAMPLES {
                 continue;
             }
-            part.subsets
-                .retain(|subset| subset.samples >= SUBSET_SAMPLES);
+            part.subsets.retain(|subset| {
+                subset.samples >= SUBSET_SAMPLES && (self.version != 2 || subset.fit.is_some())
+            });
             if part.subsets.is_empty() {
                 continue;
             }
@@ -198,6 +327,7 @@ impl SavedPrior {
                     .subsets
                     .into_iter()
                     .map(|subset| SavedSubset {
+                        fit: subset.fit.as_ref().map(Into::into),
                         references: subset.references.into_iter().map(Into::into).collect(),
                         hip: subset.hip,
                         length: subset.min.len(),
@@ -319,21 +449,43 @@ impl EstimatePrior {
         path: Option<PathBuf>,
         now_unix_s: u64,
     ) -> (Self, Option<PriorSnapshot>, Option<PriorNotice>) {
-        Self::start_with_io(
+        Self::start_with_fit(settings, path, now_unix_s, false)
+    }
+
+    fn start_with_fit(
+        settings: EstimateSettings,
+        path: Option<PathBuf>,
+        now_unix_s: u64,
+        fit_watch: bool,
+    ) -> (Self, Option<PriorSnapshot>, Option<PriorNotice>) {
+        Self::start_with_io_fit(
             settings,
             path,
             now_unix_s,
             Arc::new(FileIo),
             Arc::new(unix_now),
+            fit_watch,
         )
     }
 
+    #[cfg(test)]
     fn start_with_io(
         settings: EstimateSettings,
         path: Option<PathBuf>,
         now_unix_s: u64,
         io: Arc<dyn PriorIo>,
         clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    ) -> (Self, Option<PriorSnapshot>, Option<PriorNotice>) {
+        Self::start_with_io_fit(settings, path, now_unix_s, io, clock, false)
+    }
+
+    fn start_with_io_fit(
+        settings: EstimateSettings,
+        path: Option<PathBuf>,
+        now_unix_s: u64,
+        io: Arc<dyn PriorIo>,
+        clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+        fit_watch: bool,
     ) -> (Self, Option<PriorSnapshot>, Option<PriorNotice>) {
         let mut store = Self {
             worker: None,
@@ -349,14 +501,23 @@ impl EstimatePrior {
         let Some(path) = path else {
             return (store, None, Some(PriorNotice::Read));
         };
-        let (saved, mut notice) = match io.read(&path).and_then(|bytes| SavedPrior::decode(&bytes))
-        {
+        let (saved, mut notice) = match io.read(&path).and_then(|bytes| {
+            if fit_watch {
+                SavedPrior::decode_with_fit(&bytes, true)
+            } else {
+                SavedPrior::decode(&bytes)
+            }
+        }) {
             Ok(saved) => (saved, None),
             Err(_) => (SavedPrior::default(), Some(PriorNotice::Read)),
         };
+        let mut saved = saved;
         let (snapshot, expired) = saved.startup_snapshot(now_unix_s);
         if expired {
             notice = Some(PriorNotice::Read);
+        }
+        if fit_watch {
+            saved.version = 2;
         }
         let (requests, receiver) = mpsc::channel();
         let (sender, notices) = mpsc::channel();
@@ -461,6 +622,10 @@ fn save_worker(
 }
 
 #[cfg(test)]
+#[path = "estimate_prior_v1_fixture.rs"]
+mod legacy_fixture;
+
+#[cfg(test)]
 mod tests {
     use std::io::{Cursor, Read};
     use std::sync::Mutex;
@@ -498,6 +663,7 @@ mod tests {
             part,
             samples,
             subsets: vec![SubsetPrior {
+                fit: None,
                 references: Vec::new(),
                 hip: false,
                 samples: SUBSET_SAMPLES,
@@ -972,5 +1138,181 @@ mod tests {
             assert!(!text.contains("PRIVATE-PRIOR"));
             assert!(!text.contains("1.23456789"));
         }
+    }
+
+    #[test]
+    fn default_v1_bytes_equal_the_unmodified_5485_schema_serialization() {
+        let hex = legacy_fixture::V1_HEX.as_bytes();
+        let expected: Vec<u8> = hex
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        let mut actual = serde_json::to_vec_pretty(&saved(snapshot(), NOW)).unwrap();
+        actual.push(b'\n');
+        assert!(actual == expected, "legacy v1 serialization bytes changed");
+    }
+
+    fn fitted_snapshot() -> PriorSnapshot {
+        let mut snapshot = snapshot();
+        snapshot.parts[0].subsets[0].fit = Some(FitSignature {
+            target: FitBaseline {
+                height_m: 1.0,
+                hmd_height_m: 1.7,
+                // Valid normalized component medians need not be orthogonal.
+                up: Vec3::new(
+                    -0.003312268701676062,
+                    0.9999930792287675,
+                    0.0016942168149166495,
+                ),
+                forward: Vec3::new(
+                    -0.0015170962041983372,
+                    0.0018246396268941814,
+                    -0.9999971845507062,
+                ),
+                scatter: [0.0; 4],
+                samples: 5,
+            },
+            references: Vec::new(),
+            context: Vec::new(),
+        });
+        let fit = snapshot.parts[0].subsets[0].fit.as_mut().unwrap();
+        fit.context = [Part::Torso, Part::Left, Part::Right]
+            .into_iter()
+            .map(|p| (p, fit.target.clone()))
+            .collect();
+        snapshot
+    }
+
+    #[test]
+    fn fit_v2_roundtrip_accepts_v1_and_default_rejects_v2_without_changing_legacy_bytes() {
+        let legacy = json(&saved(snapshot(), NOW));
+        let on = SavedPrior::decode_with_fit(&legacy, true).unwrap();
+        assert_eq!(json(&on), legacy);
+        assert!(on.parts[0].subsets[0].fit.is_none());
+        let mut null_fit: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+        null_fit["parts"][0]["subsets"][0]["fit"] = serde_json::Value::Null;
+        let null_fit = serde_json::to_vec(&null_fit).unwrap();
+        assert!(SavedPrior::decode(&null_fit).is_err());
+        assert!(SavedPrior::decode_with_fit(&null_fit, true).is_err());
+        let mut fitted = SavedPrior {
+            version: 2,
+            ..SavedPrior::default()
+        };
+        let expected = fitted_snapshot();
+        assert!(fitted.replace_parts(expected.clone(), NOW).unwrap());
+        let bytes = json(&fitted);
+        assert!(SavedPrior::decode(&bytes).is_err());
+        let decoded = SavedPrior::decode_with_fit(&bytes, true).unwrap();
+        assert_eq!(decoded.parts[0].snapshot(), expected.parts[0]);
+        for invalid in [
+            "zero_vector",
+            "negative_scatter",
+            "nonfinite",
+            "wrong_reference",
+        ] {
+            let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let fit = &mut value["parts"][0]["subsets"][0]["fit"];
+            match invalid {
+                "zero_vector" => fit["target"]["up"] = serde_json::json!([0, 0, 0]),
+                "negative_scatter" => fit["target"]["scatter"] = serde_json::json!([-1, 0, 0, 0]),
+                "nonfinite" => fit["target"]["height_m"] = serde_json::Value::Null,
+                _ => {
+                    fit["references"] =
+                        serde_json::json!([{"part":"left","baseline":fit["target"].clone()}])
+                }
+            }
+            assert!(
+                SavedPrior::decode_with_fit(&serde_json::to_vec(&value).unwrap(), true).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn fit_v2_preserves_both_height_scatter_values_and_rejects_incomplete_scatter() {
+        let mut expected = fitted_snapshot();
+        let signature = expected.parts[0].subsets[0].fit.as_mut().unwrap();
+        signature.target.scatter = [0.001, 1.0, 2.0, 0.02];
+        signature.target.samples = 20;
+        signature
+            .context
+            .iter_mut()
+            .find(|(part, _)| *part == Part::Torso)
+            .unwrap()
+            .1 = signature.target.clone();
+        let mut fitted = SavedPrior {
+            version: 2,
+            ..SavedPrior::default()
+        };
+        assert!(fitted.replace_parts(expected.clone(), NOW).unwrap());
+        let bytes = json(&fitted);
+        let decoded = SavedPrior::decode_with_fit(&bytes, true).unwrap();
+        assert_eq!(decoded.parts[0].snapshot(), expected.parts[0]);
+        assert!(SavedPrior::decode(&bytes).is_err());
+        for scatter in [
+            serde_json::json!([0.001, 1.0, 2.0]),
+            serde_json::json!([0.001, 1.0, 2.0, -0.01]),
+            serde_json::json!([0.001, 1.0, 2.0, null]),
+        ] {
+            let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            value["parts"][0]["subsets"][0]["fit"]["target"]["scatter"] = scatter;
+            assert!(
+                SavedPrior::decode_with_fit(&serde_json::to_vec(&value).unwrap(), true).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn fit_v2_real_worker_saves_loads_then_default_start_keeps_unknown_version_behavior() {
+        let io = Arc::new(MemoryIo::default());
+        let legacy = json(&saved(snapshot(), NOW));
+        *io.bytes.lock().unwrap() = Some(legacy.clone());
+        let (mut store, loaded, notice) = EstimatePrior::start_with_io_fit(
+            settings(),
+            Some(PathBuf::from("synthetic-private-prior.json")),
+            NOW,
+            io.clone(),
+            Arc::new(|| NOW),
+            true,
+        );
+        assert_eq!(loaded.unwrap(), snapshot());
+        assert!(notice.is_none());
+        assert!(store.finish(PriorSnapshot::default()).is_empty());
+        assert_eq!(*io.bytes.lock().unwrap(), Some(legacy));
+        assert_eq!(io.writes.load(Ordering::Relaxed), 0);
+        let expected = fitted_snapshot();
+        let (mut store, _, _) = EstimatePrior::start_with_io_fit(
+            settings(),
+            Some(PathBuf::from("synthetic-private-prior.json")),
+            NOW,
+            io.clone(),
+            Arc::new(|| NOW),
+            true,
+        );
+        assert!(store.finish(expected.clone()).is_empty());
+        let bytes = io.bytes.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"],
+            2
+        );
+        let (mut on, loaded, notice) = EstimatePrior::start_with_io_fit(
+            settings(),
+            Some(PathBuf::from("synthetic-private-prior.json")),
+            NOW,
+            io.clone(),
+            Arc::new(|| NOW),
+            true,
+        );
+        assert_eq!(loaded, Some(expected));
+        assert!(notice.is_none());
+        on.finish(PriorSnapshot::default());
+        let (mut off, loaded, notice) = start(io.clone());
+        assert!(loaded.is_none());
+        assert_eq!(notice, Some(PriorNotice::Read));
+        off.finish(PriorSnapshot::default());
+        assert_eq!(*io.bytes.lock().unwrap(), Some(bytes));
+        assert_eq!(io.writes.load(Ordering::Relaxed), 1);
     }
 }

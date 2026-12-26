@@ -4,6 +4,7 @@
 //! same sample. `step` combines both calls for offline, deterministic replay.
 
 mod engine;
+mod fit;
 mod learning;
 mod model;
 mod params;
@@ -17,6 +18,7 @@ pub use engine::{
     Diagnostics, Estimator, LearningGuardStatistics, PairStatus, ScoreObservation, Standby,
     StandbyMethod, StandbyPose, Statistics,
 };
+pub use fit::{FitBaseline, FitCohortCounts, FitEvent, FitEventKind, FitSignature, FitStatus};
 pub use learning::{LearningRuleStatistics, WrongResume};
 pub use params::{ParameterError, Params};
 pub use parts::{PartEvent, PartEventKind, PartStatus};

@@ -1,6 +1,7 @@
 //! Pre-LE-27 plain report processing from 5485bc64adaadcfb7aac48f843be64f30b36dac8.
 //! This test-only reference retains the original passes and aggregation order.
-//! Unchanged report types, per-interval arithmetic, and writers are shared.
+//! Original numerical fields, per-interval arithmetic, and writers are shared.
+//! Later optional diagnostics are explicitly absent.
 
 use super::*;
 use crate::motion_eval::report::ReadCounts;
@@ -157,6 +158,7 @@ fn actual_replay_observed(
         snapshot: estimator.prior_snapshot(),
         parts: parts.map(|parts| parts.finish(&estimator)),
         stats: reader.stats().clone(),
+        fit: None,
     })
 }
 
@@ -175,6 +177,7 @@ fn evaluate_configured(
         overrides: options.overrides.clone(),
         selection_recordings_required: 3,
         validation_recordings_required: 2,
+        fit: None,
         ..Report::default()
     };
     let mut artificial_all: BTreeMap<(Key, u64), Artificial> = BTreeMap::new();

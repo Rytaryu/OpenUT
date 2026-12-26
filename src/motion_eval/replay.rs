@@ -116,9 +116,19 @@ pub(crate) struct Context {
     previous_space: Option<Space>,
     send_velocity: bool,
     last_states: BTreeMap<Key, u8>,
+    refit: super::refit::transform::Transform,
 }
 
 impl Context {
+    pub(super) fn with_refits(events: &[super::refit::Resolved]) -> Self {
+        Self {
+            refit: super::refit::transform::Transform::new(events),
+            ..Self::default()
+        }
+    }
+    pub(super) fn configured(path: &Path, options: &Options) -> Self {
+        Self::with_refits(&super::refit::events_for_path(options, path))
+    }
     pub fn hmd(&self, t: u64) -> Option<Reference> {
         self.references
             .get(&ReferenceId::Hmd)
@@ -357,7 +367,7 @@ impl Context {
             return None;
         }
         self.last_states.insert(key, state);
-        Some(Converted {
+        let mut converted = Converted {
             sample: TrackerSample {
                 dev: key.id(),
                 at_us: pose.t,
@@ -370,7 +380,10 @@ impl Context {
             truth,
             hold: value.position,
             raw_velocity,
-        })
+        };
+        let transformed = self.refit.apply(key, &mut converted);
+        (!transformed || (finite(converted.sample.position) && finite(converted.truth)))
+            .then_some(converted)
     }
 
     pub(super) fn refs(&self) -> Vec<Reference> {
@@ -757,7 +770,7 @@ fn artificial_replay_observed(
         .collect();
     let mut active: BTreeMap<Key, (GridWindow, Interval, Estimator, Context)> = BTreeMap::new();
     let mut estimator = new_estimator(options, variant, prior)?;
-    let mut context = Context::default();
+    let mut context = Context::configured(path, options);
     let mut learning = Learning::default();
     let mut reader = super::parallel::open(path)?;
     for record in reader.by_ref() {
@@ -824,17 +837,18 @@ fn artificial_replay_observed(
                         (
                             window.clone(),
                             Interval {
-                                details: variant.map(|_| {
-                                    let mut details = IntervalDetails::new(
-                                        window.start_us,
-                                        length,
-                                        learning.start(key),
-                                        learning.origin_us(),
-                                        estimator.statistics().guarded_references,
-                                    );
-                                    details.prior_enabled(options.prior.is_some());
-                                    details
-                                }),
+                                details: (variant.is_some() || super::refit::enabled(options))
+                                    .then(|| {
+                                        let mut details = IntervalDetails::new(
+                                            window.start_us,
+                                            length,
+                                            learning.start(key),
+                                            learning.origin_us(),
+                                            estimator.statistics().guarded_references,
+                                        );
+                                        details.prior_enabled(options.prior.is_some());
+                                        details
+                                    }),
                                 ..Interval::default()
                             },
                             estimator.clone(),
@@ -1030,17 +1044,18 @@ impl ArtificialHorizon {
                         (
                             window.clone(),
                             Interval {
-                                details: variant.map(|_| {
-                                    let mut details = IntervalDetails::new(
-                                        window.start_us,
-                                        length,
-                                        learning.start(key),
-                                        learning.origin_us(),
-                                        estimator.statistics().guarded_references,
-                                    );
-                                    details.prior_enabled(options.prior.is_some());
-                                    details
-                                }),
+                                details: (variant.is_some() || super::refit::enabled(options))
+                                    .then(|| {
+                                        let mut details = IntervalDetails::new(
+                                            window.start_us,
+                                            length,
+                                            learning.start(key),
+                                            learning.origin_us(),
+                                            estimator.statistics().guarded_references,
+                                        );
+                                        details.prior_enabled(options.prior.is_some());
+                                        details
+                                    }),
                                 ..Interval::default()
                             },
                             estimator.clone(),
@@ -1132,7 +1147,7 @@ fn combined_replay(
         .zip(selections)
         .map(|(&length, selected)| ArtificialHorizon::new(length, selected.clone()))
         .collect();
-    let mut baseline = ActualState::new(options, variant, prior)?;
+    let mut baseline = ActualState::new(path, options, variant, prior)?;
     let mut reader = super::parallel::open(path)?;
     for record in reader.by_ref() {
         let record = match record {
@@ -1490,6 +1505,7 @@ struct ActualReplay {
     snapshot: PriorSnapshot,
     parts: Option<NightParts>,
     stats: ReadStats,
+    fit: Option<super::refit::audit::Captured>,
 }
 
 /// One row of the unmasked replay, once the row has been applied.
@@ -1504,15 +1520,16 @@ pub(super) struct Observed<'a> {
     pub pose: Option<(&'a Converted, &'a EstimateOutput)>,
 }
 
-/// Replays a recording as it is and shows every row to `observe`.
-pub(super) fn observe_actual(
+/// The same unmasked pass, retaining evaluation-only fit diagnostics.
+pub(super) fn observe_actual_with_fit(
     path: &Path,
     options: &Options,
     variant: &Variant,
     prior: Option<&PriorSnapshot>,
     observe: &mut impl FnMut(Observed<'_>),
-) -> Result<ReadStats, ReadError> {
-    actual_replay_observed(path, options, Some(variant), prior, observe).map(|replay| replay.stats)
+) -> Result<(ReadStats, Option<super::refit::audit::Captured>), ReadError> {
+    actual_replay_observed(path, options, Some(variant), prior, observe)
+        .map(|replay| (replay.stats, replay.fit))
 }
 
 fn actual_replay(
@@ -1530,15 +1547,17 @@ struct ActualState {
     learning: Learning,
     parts: Option<Collector>,
     trackers: BTreeMap<Key, ActualTracker>,
+    fit: Option<super::refit::audit::Collector>,
 }
 
 impl ActualState {
     fn new(
+        path: &Path,
         options: &Options,
         variant: Option<&Variant>,
         prior: Option<&PriorSnapshot>,
     ) -> Result<Self, ReadError> {
-        let context = Context::default();
+        let context = Context::configured(path, options);
         let estimator = new_estimator(options, variant, prior)?;
         let learning = Learning::default();
         let parts = options.prior.map(|_| {
@@ -1552,6 +1571,7 @@ impl ActualState {
             learning,
             parts,
             trackers: BTreeMap::new(),
+            fit: super::refit::audit::Collector::new(path, options, variant),
         })
     }
 
@@ -1568,8 +1588,12 @@ impl ActualState {
             learning,
             parts,
             trackers,
+            fit,
         } = self;
         learning.origin(record.row.t());
+        if let Some(fit) = fit {
+            fit.origin(record.row.t());
+        }
         if let Some(parts) = parts {
             parts.origin(record.row.t());
         }
@@ -1584,6 +1608,9 @@ impl ActualState {
             parts.observe(estimator);
         }
         let Row::Pose(pose) = &record.row else {
+            if let Some(fit) = fit {
+                fit.observe(estimator, record.row.t().unwrap_or(0));
+            }
             observe(Observed {
                 record,
                 reset,
@@ -1595,6 +1622,9 @@ impl ActualState {
         };
         let Some(dev) = pose.dev else { return };
         let key = Key(pose.slot, dev);
+        if let Some(fit) = fit {
+            fit.tracker(key);
+        }
         if let Some(parts) = parts {
             parts.tracker(u32::from(dev), key.name());
         }
@@ -1613,6 +1643,9 @@ impl ActualState {
         let rules_before = estimator.learning_rule_statistics(value.sample.dev);
         let teach = variant.is_none_or(|v| options.long_settings.teaches(v, context.hmd(pose.t)));
         let output = estimator.step_if(value.sample, &context.refs(), teach);
+        if let Some(fit) = fit {
+            fit.observe(estimator, pose.t);
+        }
         if let Some(parts) = parts {
             parts.observe(estimator);
         }
@@ -1657,12 +1690,15 @@ impl ActualState {
             learning,
             parts,
             mut trackers,
+            fit,
             ..
         } = self;
         for tracker in trackers.values_mut() {
             tracker.complete();
         }
+        let fit = fit.map(|fit| fit.finish(&estimator));
         ActualReplay {
+            fit,
             trackers,
             readiness: learning.finish(),
             snapshot: estimator.prior_snapshot(),
@@ -1679,7 +1715,7 @@ fn actual_replay_observed(
     prior: Option<&PriorSnapshot>,
     observe: &mut impl FnMut(Observed<'_>),
 ) -> Result<ActualReplay, ReadError> {
-    let mut state = ActualState::new(options, variant, prior)?;
+    let mut state = ActualState::new(path, options, variant, prior)?;
     let mut reader = super::parallel::open(path)?;
     for record in reader.by_ref() {
         let record = match record {
@@ -1777,14 +1813,38 @@ fn evaluate_configured(
     let passes = super::parallel::map_ordered(&indices, options.jobs, |&index| {
         combined_replay(
             &options.paths[index],
-            options,
+            &super::refit::for_night(options, index),
             variant,
             together,
             prior,
             &selections[index],
         )
     })?;
-    for (night_index, (horizons, actual)) in passes.into_iter().enumerate() {
+    for (night_index, (horizons, mut actual)) in passes.into_iter().enumerate() {
+        if let Some(fit) = actual.fit.take() {
+            let samples: Vec<_> = horizons
+                .iter()
+                .flat_map(|h| h.iter())
+                .flat_map(|(key, tracker)| {
+                    tracker.intervals.iter().filter_map(|i| {
+                        i.details
+                            .as_ref()
+                            .map(|d| super::refit::metrics::ScopedInterval {
+                                set: if together { "all" } else { "one" },
+                                sample: d.report(*key, i),
+                            })
+                    })
+                })
+                .collect();
+            let skipped = selections[night_index]
+                .iter()
+                .map(|s| s.refit_skipped)
+                .sum();
+            super::refit::metrics::append(
+                &mut report.fit,
+                super::refit::metrics::attach(fit, &samples, skipped),
+            );
+        }
         let selected = &selections[night_index];
         if let Some(first) = selected.first() {
             let stats = &first.stats;
@@ -1865,8 +1925,15 @@ fn evaluate_configured(
 pub(super) fn selections(
     options: &Options,
 ) -> Result<Vec<Vec<super::select::Selection>>, ReadError> {
-    super::parallel::map_ordered(&options.paths, options.jobs, |path| {
-        super::select::select_many(path, &LENGTHS)
+    let indices: Vec<_> = (0..options.paths.len()).collect();
+    super::parallel::map_ordered(&indices, options.jobs, |&night| {
+        let one = super::refit::for_night(options, night);
+        let events = super::refit::events_for_path(&one, &options.paths[night]);
+        if events.is_empty() {
+            super::select::select_many(&options.paths[night], &LENGTHS)
+        } else {
+            super::select::select_many_with_refits(&options.paths[night], &LENGTHS, &events)
+        }
     })
 }
 
@@ -1878,7 +1945,7 @@ pub(super) fn evaluate_night(
     night: usize,
     selections: &[super::select::Selection],
 ) -> Result<NightReplay, ReadError> {
-    let mut one = options.clone();
+    let mut one = super::refit::for_night(options, night);
     one.paths = vec![options.paths[night].clone()];
     if let Some(variant) = variant {
         one.overrides = variant.overrides.clone();

@@ -245,7 +245,15 @@ struct RawNight {
 }
 
 fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
-    let mut context = Context::default();
+    raw_night_with_refits(path, label_far_m, &[])
+}
+
+fn raw_night_with_refits(
+    path: &Path,
+    label_far_m: f64,
+    events: &[super::refit::Resolved],
+) -> Result<RawNight, ReadError> {
+    let mut context = Context::with_refits(events);
     // Labels never use a variant's parameters, priors, outputs, or detections.
     let mut fixed = Estimator::new(Params::default()).map_err(|_| ReadError::InvalidInput)?;
     let mut reader = super::parallel::open(path)?;
@@ -572,6 +580,7 @@ fn associate(labels: &mut [Label], entries: &mut [Entry]) {
 
 /// What one variant did in one night, besides its labels and entries.
 struct VariantNight {
+    fit: Option<super::refit::audit::Captured>,
     replaced_s: f64,
     /// Far returns from a loss at which the variant did not follow the dongle.
     away_returns_stopped: u64,
@@ -588,7 +597,8 @@ fn variant_night(
     entries: &mut Vec<Entry>,
 ) -> Result<VariantNight, ReadError> {
     let (night, raw) = night;
-    let mut context = Context::default();
+    let mut context = Context::configured(path, options);
+    let mut fit = super::refit::audit::Collector::new(path, options, Some(variant));
     let mut estimator = new_estimator(options, Some(variant), prior)?;
     // A stop then lasts through losses, and ends only when the estimator says
     // so. With 0 it ends at the first pose which is not tracked.
@@ -612,6 +622,10 @@ fn variant_night(
             lost: false,
         };
         let (reset, discarded) = context.before_row_resets(&record, &mut estimator);
+        if let Some(fit) = &mut fit {
+            fit.origin(record.row.t());
+            fit.observe(&estimator, t);
+        }
         if reset {
             history.clear();
         }
@@ -649,6 +663,9 @@ fn variant_night(
         };
         let Some(dev) = pose.dev else { continue };
         let key = Key(pose.slot, dev);
+        if let Some(fit) = &mut fit {
+            fit.tracker(key);
+        }
         let tracker = trackers.entry(key).or_default();
         let status = base(pose.st);
         tracker.count_hold(pose.t);
@@ -664,6 +681,9 @@ fn variant_night(
             continue;
         };
         let output = estimator.step(value.sample, &context.refs());
+        if let Some(fit) = &mut fit {
+            fit.observe(&estimator, pose.t);
+        }
         let active = estimator.runaway_active(u32::from(dev));
         if status != 2 && !(lasting && active) {
             close_lost(tracker, (pose.t, row), status, entries);
@@ -789,6 +809,7 @@ fn variant_night(
         close_entry(tracker, end, entries);
     }
     Ok(VariantNight {
+        fit: fit.map(|fit| fit.finish(&estimator)),
         replaced_s,
         away_returns_stopped,
         away: trackers
@@ -839,8 +860,15 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
         ..RunawayReport::default()
     };
     let mut totals = BTreeMap::<String, Totals>::new();
-    let mut raws = super::parallel::map_ordered(&options.paths, options.jobs, |path| {
-        raw_night(path, options.runaway_label_far_m)
+    let indices: Vec<_> = (0..options.paths.len()).collect();
+    let mut raws = super::parallel::map_ordered(&indices, options.jobs, |&night| {
+        let one = super::refit::for_night(options, night);
+        let events = super::refit::events_for_path(&one, &options.paths[night]);
+        if events.is_empty() {
+            raw_night(&options.paths[night], options.runaway_label_far_m)
+        } else {
+            raw_night_with_refits(&options.paths[night], options.runaway_label_far_m, &events)
+        }
     })?;
     let mut label_count = 0;
     for raw in &mut raws {
@@ -877,7 +905,7 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
         let mut entries = Vec::new();
         let result = variant_night(
             &options.paths[night],
-            options,
+            &super::refit::for_night(options, night),
             &variants[variant],
             priors[variant]
                 .as_ref()
@@ -903,13 +931,19 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
                 .map(|(key, away)| away.row(night_index + 1, *key, None)),
         );
         for variant in &variants {
-            let Some((observed, entries, night)) = evaluated.next() else {
+            let Some((observed, entries, mut night)) = evaluated.next() else {
                 return Err(ReadError::InvalidInput);
             };
             for (label, mut observed) in labels.iter_mut().zip(observed) {
                 if let Some(metrics) = observed.variants.remove(&variant.name) {
                     label.variants.insert(variant.name.clone(), metrics);
                 }
+            }
+            if let Some(captured) = night.fit.take() {
+                super::refit::metrics::append(
+                    &mut result.fit,
+                    super::refit::metrics::attach(captured, &[], 0),
+                );
             }
             result.entries.extend(entries);
             result.away.extend(night.away);

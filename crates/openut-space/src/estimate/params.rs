@@ -74,6 +74,14 @@ pub struct Params {
     pub resume_jump_m: f64,
     /// 0 discards the learning in every state 3, as before.
     pub role_restart_s: f64,
+    pub fit_watch: f64,
+    pub fit_height_m: f64,
+    pub fit_tilt_deg: f64,
+    pub fit_yaw_deg: f64,
+    pub fit_votes: u64,
+    pub fit_stand_deg: f64,
+    pub fit_gap_s: f64,
+    pub fit_keep_samples: f64,
     pub part_torso_gap_m: f64,
     pub part_torso_below_m: f64,
     pub part_foot_max_m: f64,
@@ -162,6 +170,14 @@ impl Default for Params {
             resume_guard: 0.0,
             resume_jump_m: 0.2,
             role_restart_s: 20.0,
+            fit_watch: 0.0,
+            fit_height_m: 0.03,
+            fit_tilt_deg: 15.0,
+            fit_yaw_deg: 30.0,
+            fit_votes: 5,
+            fit_stand_deg: 12.0,
+            fit_gap_s: 5.0,
+            fit_keep_samples: 600.0,
             part_torso_gap_m: 0.25,
             part_torso_below_m: 0.10,
             part_foot_max_m: 0.45,
@@ -235,6 +251,9 @@ impl Params {
             self.prior_watch_m,
             self.prior_save_s,
             self.prior_max_age_days,
+            self.fit_height_m,
+            self.fit_tilt_deg,
+            self.fit_yaw_deg,
         ];
         let nonnegative = [
             self.settle_s,
@@ -289,11 +308,19 @@ impl Params {
                 self.ridge_refs,
                 self.ridge_hip,
                 self.prior,
+                self.fit_watch,
             ]
             .into_iter()
             .any(|value| value != 0.0 && value != 1.0)
             || ![0.0, 1.0, 2.0].contains(&self.turn_ood)
             || ![1.0, 2.0, 3.0].contains(&self.runaway_rule)
+            || self.fit_votes == 0
+            || !self.fit_gap_s.is_finite()
+            || self.fit_gap_s < 1.0
+            || !self.fit_stand_deg.is_finite()
+            || !(0.0..=45.0).contains(&self.fit_stand_deg)
+            || !self.fit_keep_samples.is_finite()
+            || !(0.0..=18_000.0).contains(&self.fit_keep_samples)
             || self.part_votes == 0
             || !(0.0..=1.0).contains(&self.torso_far_m)
             || !(0.0..=2.0).contains(&self.resume_jump_m)
@@ -346,12 +373,14 @@ impl Params {
                 | "ready_pairs"
                 | "ridge_ready_samples"
                 | "part_votes"
+                | "fit_votes"
                 | "prior_check_samples"
                 | "prior_watch_samples"
                 | "prior_min_samples"
         ) {
             let v = value.parse().map_err(|_| error())?;
             match name {
+                "fit_votes" => next.fit_votes = v,
                 "ready_samples" => next.ready_samples = v,
                 "ready_pairs" => next.ready_pairs = v,
                 "ridge_ready_samples" => next.ridge_ready_samples = v,
@@ -363,6 +392,13 @@ impl Params {
         } else {
             let v = value.parse().map_err(|_| error())?;
             match name {
+                "fit_watch" => next.fit_watch = v,
+                "fit_height_m" => next.fit_height_m = v,
+                "fit_tilt_deg" => next.fit_tilt_deg = v,
+                "fit_yaw_deg" => next.fit_yaw_deg = v,
+                "fit_stand_deg" => next.fit_stand_deg = v,
+                "fit_gap_s" => next.fit_gap_s = v,
+                "fit_keep_samples" => next.fit_keep_samples = v,
                 "sample_hz" => next.sample_hz = v,
                 "settle_s" => next.settle_s = v,
                 "ref_max_age_ms" => next.ref_max_age_ms = v,

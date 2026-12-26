@@ -16,7 +16,7 @@ use openut_space::{Quat, Vec3};
 use crate::motion_record::{Pose, ReadError, Row};
 
 use super::long::{BodyPart, LongSettings, Posture, Source, Unseen};
-use super::replay::{Converted, Key, Learning, Observed, exceeds, observe_actual};
+use super::replay::{Converted, Key, Learning, Observed, exceeds, observe_actual_with_fit};
 use super::report::ReadCounts;
 use super::runaways::settings;
 use super::select::base;
@@ -465,6 +465,7 @@ impl<'a> Watch<'a> {
 
 /// One unmasked replay of a night.
 struct Watched {
+    fit: Option<super::refit::audit::Captured>,
     origin_us: u64,
     losses: Vec<Loss>,
     skipped: ReadCounts,
@@ -477,10 +478,11 @@ fn watch(
     prior: Option<&PriorSnapshot>,
 ) -> Result<Watched, ReadError> {
     let mut watch = Watch::new(&options.long_settings);
-    let stats = observe_actual(path, options, variant, prior, &mut |seen| {
+    let (stats, fit) = observe_actual_with_fit(path, options, variant, prior, &mut |seen| {
         watch.observe(&seen);
     })?;
     Ok(Watched {
+        fit,
         origin_us: watch.origin_us.unwrap_or(0),
         losses: watch.finish(),
         skipped: ReadCounts::from(&stats),
@@ -511,8 +513,14 @@ pub(super) fn evaluate(options: &Options) -> Result<LossReport, ReadError> {
     let mut options = options.clone();
     // Only the tables about the recorded nights' models need this.
     options.prior = None;
-    let recorded = super::parallel::map_ordered(&options.paths, options.jobs, |path| {
-        watch(path, &options, &parts, None)
+    let indices: Vec<_> = (0..options.paths.len()).collect();
+    let recorded = super::parallel::map_ordered(&indices, options.jobs, |&night| {
+        watch(
+            &options.paths[night],
+            &super::refit::for_night(&options, night),
+            &parts,
+            None,
+        )
     })?;
     let tasks: Vec<_> = (0..options.paths.len())
         .flat_map(|night| (0..variants.len()).map(move |variant| (night, variant)))
@@ -521,8 +529,14 @@ pub(super) fn evaluate(options: &Options) -> Result<LossReport, ReadError> {
         let prior = priors[variant]
             .as_ref()
             .and_then(|inputs| inputs.get(night));
-        watch(&options.paths[night], &options, &variants[variant], prior)
+        watch(
+            &options.paths[night],
+            &super::refit::for_night(&options, night),
+            &variants[variant],
+            prior,
+        )
     })?;
+    let mut fit = None;
     let mut estimated = estimated.into_iter();
     let mut nights = Vec::new();
     for night in recorded {
@@ -531,7 +545,13 @@ pub(super) fn evaluate(options: &Options) -> Result<LossReport, ReadError> {
             .into_iter()
             .map(|loss| (loss, Vec::new()))
             .collect();
-        for result in estimated.by_ref().take(variants.len()) {
+        for mut result in estimated.by_ref().take(variants.len()) {
+            if let Some(captured) = result.fit.take() {
+                super::refit::metrics::append(
+                    &mut fit,
+                    super::refit::metrics::attach(captured, &[], 0),
+                );
+            }
             if result.losses.len() != losses.len() {
                 return Err(ReadError::InvalidInput);
             }
@@ -548,11 +568,9 @@ pub(super) fn evaluate(options: &Options) -> Result<LossReport, ReadError> {
             skipped: night.skipped,
         });
     }
-    Ok(report::assemble(
-        &options,
-        variants.iter().map(settings).collect(),
-        &nights,
-    ))
+    let mut report = report::assemble(&options, variants.iter().map(settings).collect(), &nights);
+    report.fit = fit;
+    Ok(report)
 }
 
 #[cfg(test)]

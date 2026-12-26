@@ -213,6 +213,8 @@ pub struct Report {
     /// The evaluator never labels data as validation data on its own.
     pub selection_recordings_required: u8,
     pub validation_recordings_required: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit: Option<super::refit::data::Report>,
 }
 
 pub fn write_json(report: &Report, out: &mut impl Write) -> io::Result<()> {
@@ -383,7 +385,11 @@ pub fn write_text(report: &Report, out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "値の選定には最初の3夜、その後の検証には別の2夜以上を使用してください。"
-    )
+    )?;
+    if let Some(fit) = &report.fit {
+        super::refit::write_text(fit, out)?;
+    }
+    Ok(())
 }
 
 pub(super) fn learning_guard_text(out: &mut impl Write, guard: &LearningGuard) -> io::Result<()> {

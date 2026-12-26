@@ -143,6 +143,8 @@ pub struct QuarterHour {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LossReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit: Option<super::super::refit::data::Report>,
     pub settings: Vec<VariantSettings>,
     pub values: Values,
     pub recordings: usize,
@@ -321,6 +323,7 @@ pub(super) fn assemble(
         )
     });
     LossReport {
+        fit: None,
         settings,
         values: Values {
             loss_list_min_s: options.loss_list_min_s,
@@ -483,5 +486,9 @@ pub(in crate::motion_eval) fn write_text(
             ("b_losses", "bに使った回数"),
         ],
         &[flat(&view["quarter_hour"])],
-    )
+    )?;
+    if let Some(fit) = &report.fit {
+        super::super::refit::write_text(fit, out)?;
+    }
+    Ok(())
 }

@@ -100,9 +100,19 @@ pub(super) struct Parts {
     /// historical assignment. Re-decide from the recent torso-tagged votes.
     sides_from_recent: bool,
     changes: u64,
+    vote: Option<(u64, u32, u32, u32)>,
 }
 
 impl Parts {
+    pub(super) fn vote_matches(&self, at_us: u64) -> bool {
+        self.vote.is_some_and(|(bucket, torso, left, right)| {
+            bucket == at_us / 1_000_000
+                && self.torso == Some(torso)
+                && self.left == Some(left)
+                && self.right == Some(right)
+        })
+    }
+
     pub(super) fn status(&self) -> PartStatus {
         PartStatus {
             torso: self.torso,
@@ -146,6 +156,7 @@ impl Parts {
             return None;
         }
         self.bucket = Some(bucket);
+        self.vote = None;
 
         let hmd = hmd.filter(|hmd| {
             hmd.id == ReferenceId::Hmd
@@ -190,6 +201,7 @@ impl Parts {
             && level < params.part_side_level_m
         {
             let sides = if xa > xb { (b, a) } else { (a, b) };
+            self.vote = Some((bucket, torso, sides.0, sides.1));
             self.side_votes
                 .entry(torso)
                 .or_default()

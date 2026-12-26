@@ -1,5 +1,5 @@
 //! Unmodified single-horizon selection from pre-LE-27 commit 5485bc64adaadcfb7aac48f843be64f30b36dac8.
-//! Only the test module visibility and imports differ from the original.
+//! Only test visibility, imports, and neutral fields required by later types differ.
 
 use super::*;
 use crate::motion_record::Reader;
@@ -63,6 +63,7 @@ pub(in crate::motion_eval) fn select(path: &Path, length_us: u64) -> Result<Sele
     }
     let mut result = Selection {
         stats: reader.stats().clone(),
+        refit_skipped: 0,
         ..Selection::default()
     };
     if let Some(first) = origin {

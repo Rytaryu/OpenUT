@@ -11,6 +11,8 @@ use crate::motion_eval::report::{Distribution, ReadCounts};
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct RunawayReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit: Option<super::super::refit::data::Report>,
     pub recordings: usize,
     pub label_far_m: f64,
     pub overrides: BTreeMap<String, String>,
@@ -433,7 +435,11 @@ pub(crate) fn write_text(report: &RunawayReport, out: &mut impl Write) -> io::Re
             ("max", "最大"),
         ],
         &distributions,
-    )
+    )?;
+    if let Some(fit) = &report.fit {
+        super::super::refit::write_text(fit, out)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

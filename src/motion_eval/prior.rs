@@ -13,8 +13,13 @@ pub(super) fn recordings(
     if variant.method != Method::Ridge || variant.params.prior == 0.0 {
         return Ok(vec![PriorSnapshot::default(); options.paths.len()]);
     }
-    super::parallel::map_ordered(&options.paths, options.jobs, |path| {
-        replay::record_prior(path, options, variant)
+    let nights: Vec<_> = (0..options.paths.len()).collect();
+    super::parallel::map_ordered(&nights, options.jobs, |&night| {
+        replay::record_prior(
+            &options.paths[night],
+            &super::refit::for_night(options, night),
+            variant,
+        )
     })
 }
 
@@ -28,13 +33,17 @@ pub(super) fn nights(
     };
     let tasks: Vec<_> = variants
         .iter()
-        .flat_map(|variant| options.paths.iter().map(move |path| (variant, path)))
+        .flat_map(|variant| (0..options.paths.len()).map(move |night| (variant, night)))
         .collect();
-    let records = super::parallel::map_ordered(&tasks, options.jobs, |&(variant, path)| {
+    let records = super::parallel::map_ordered(&tasks, options.jobs, |&(variant, night)| {
         if variant.method != Method::Ridge || variant.params.prior == 0.0 {
             Ok(PriorSnapshot::default())
         } else {
-            replay::record_prior(path, options, variant)
+            replay::record_prior(
+                &options.paths[night],
+                &super::refit::for_night(options, night),
+                variant,
+            )
         }
     })?;
     let mut records = records.into_iter();
@@ -84,6 +93,16 @@ fn swapped(part: Part) -> Part {
 }
 
 fn swap_subset(subset: &mut SubsetPrior) {
+    if let Some(fit) = &mut subset.fit {
+        for (part, _) in &mut fit.references {
+            *part = swapped(*part);
+        }
+        fit.references.sort_by_key(|(part, _)| *part);
+        for (part, _) in &mut fit.context {
+            *part = swapped(*part);
+        }
+        fit.context.sort_by_key(|(part, _)| *part);
+    }
     let mut references: Vec<_> = subset
         .references
         .iter()
