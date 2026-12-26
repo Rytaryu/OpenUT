@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   authorRole,
   ciState,
@@ -567,22 +567,244 @@ const sweep = (world, extra = {}) => run({ gh: world.gh, repo: REPO, wakePr: WAK
 // Exercise the real HTTP client against the sweep's existing in-memory API.
 // This adapter never makes a network request or changes the merge fixtures.
 function httpGitHub(world, intercept = async (_url, _options, next) => next(), options = {}) {
+  const requests = [];
   const fetchImpl = async (url, request) => {
     assert.ok(request.signal instanceof AbortSignal);
+    requests.push({ method: request.method, path: new URL(url).pathname + new URL(url).search });
     const next = async () => {
       const path = url.slice(`https://api.github.com/repos/${REPO}`.length)
         .replace(/[?&]per_page=100&page=\d+$/, '');
       const reply = await world.gh.call(request.method, path, request.body ? JSON.parse(request.body) : undefined);
-      return new Response(JSON.stringify(reply.data), { status: reply.status });
+      let data = reply.data;
+      const page = new URL(url).searchParams.get('page');
+      if (request.method === 'GET' && page) {
+        const key = Array.isArray(data) ? null : ['check_runs', 'workflow_runs', 'jobs']
+          .find((name) => Array.isArray(data?.[name]));
+        if (key || Array.isArray(data)) {
+          const items = key ? data[key] : data;
+          const start = (Number(page) - 1) * 100;
+          data = key ? { ...data, [key]: items.slice(start, start + 100) } : items.slice(start, start + 100);
+        }
+      }
+      return new Response(JSON.stringify(data), { status: reply.status });
     };
     return intercept(url, request, next);
   };
   const gh = createClient({ repo: REPO, token: 'synthetic-job-secret', fetchImpl,
     sleep: async () => {}, log: () => {}, ...options });
-  return { ...world, gh: { ...gh, wake: world.gh.wake } };
+  return { ...world, requests, gh: { ...gh, wake: world.gh.wake } };
 }
 const retryingSweep = (world, extra = {}) => runWithRetries({ gh: world.gh, repo: REPO,
   wakePr: WAKE_PR, log: () => {}, sleep: async () => {}, ...extra });
+
+const quotaReply = (status = 403) => new Response('{"message":"API rate limit exceeded for installation"}', {
+  status, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000000' },
+});
+
+test('primary quota responses stop one physical request before reading any JSON, HTML or failed body', async () => {
+  for (const [status, body] of [[403, '{"message":"quota"}'], [429, '<html>quota</html>'], [403, null]]) {
+    let fetches = 0;
+    let bodyReads = 0;
+    const sleeps = [];
+    const logs = [];
+    const gh = createClient({ repo: REPO, token: 'synthetic-secret', log: (line) => logs.push(line),
+      sleep: async (ms) => sleeps.push(ms), fetchImpl: async () => {
+        fetches++;
+        return { status, headers: new Headers({ 'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': '1800000000', 'retry-after': '60' }),
+        text: async () => { bodyReads++; if (body === null) throw new Error('private body failure'); return body; } };
+      } });
+    const result = await runWithRetries({ gh, repo: REPO, wakePr: WAKE_PR,
+      log: (line) => logs.push(line), sleep: async (ms) => sleeps.push(ms) });
+    assert.deepEqual(result, { status: 'deferred', reason: 'rate-limit', kind: 'primary',
+      resetAt: 1800000000, retryAfter: 60 });
+    assert.equal(fetches, 1);
+    assert.equal(bodyReads, 0);
+    assert.deepEqual(sleeps, [], 'neither HTTP nor full-sweep retries spend exhausted quota');
+    const limited = gh.rateLimit();
+    assert.equal(limited.rateLimited, true);
+    assert.equal(limited.retryable, false);
+    for (const operation of [() => gh.get('/later'), () => gh.must('POST', '/later', {}),
+      () => gh.list('/later'), () => gh.wake(WAKE_PR, 'WAKE role:review #12')]) {
+      await assert.rejects(async () => operation(), (error) => error === limited);
+    }
+    assert.equal(fetches, 1, 'a caught quota signal cannot start a later HTTP request or wake');
+    assert.deepEqual(gh.requestCounts(), { total: 1, byMethod: { GET: 1 } });
+    const copy = gh.requestCounts();
+    copy.total = 99; copy.byMethod.GET = 99;
+    assert.deepEqual(gh.requestCounts(), { total: 1, byMethod: { GET: 1 } });
+    assert.ok(!logs.join('\n').includes('synthetic-secret'));
+    assert.ok(!logs.join('\n').includes('private body failure'));
+    assert.match(logs.at(-1), /^Handoff API requests: \{"total":1,"byMethod":\{"GET":1\}\}$/);
+  }
+});
+
+test('secondary limits defer without retries, including Retry-After before an unreadable body', async () => {
+  for (const variant of ['retry-after', 'html429', 'secondary-message']) {
+    let calls = 0;
+    let reads = 0;
+    const sleeps = [];
+    const gh = createClient({ repo: REPO, token: 'synthetic', sleep: async (ms) => sleeps.push(ms),
+      fetchImpl: async () => {
+        calls++;
+        if (variant === 'retry-after') return { status: 403, headers: new Headers({ 'retry-after': '15' }),
+          text: async () => { reads++; throw new Error('must not read the rate-limited body'); } };
+        return new Response(variant === 'html429' ? '<html>temporary limit</html>'
+          : '{"message":"You have exceeded a secondary rate limit"}', { status: variant === 'html429' ? 429 : 403 });
+      } });
+    const result = await retryingSweep({ gh }, { sleep: async (ms) => sleeps.push(ms) });
+    assert.equal(result.status, 'deferred');
+    assert.equal(result.kind, 'secondary');
+    assert.equal(result.retryAfter, variant === 'retry-after' ? 15 : undefined);
+    assert.equal(calls, 1);
+    assert.equal(reads, 0);
+    assert.deepEqual(sleeps, []);
+  }
+});
+
+test('headerless primary quota messages in JSON or HTML defer without retaining their response body', async () => {
+  for (const body of ['{"message":"API rate limit exceeded for installation"}',
+    '<html>API rate limit exceeded for installation synthetic-private-marker</html>']) {
+    let calls = 0;
+    const sleeps = [];
+    const logs = [];
+    const gh = createClient({ repo: REPO, token: 'synthetic', sleep: async (ms) => sleeps.push(ms),
+      fetchImpl: async () => { calls++; return new Response(body, { status: 403 }); } });
+    const result = await retryingSweep({ gh }, { sleep: async (ms) => sleeps.push(ms), log: (line) => logs.push(line) });
+    assert.equal(result.kind, 'primary');
+    assert.equal(result.status, 'deferred');
+    assert.equal(calls, 1);
+    assert.deepEqual(sleeps, []);
+    assert.ok(!logs.join('\n').includes('synthetic-private-marker'));
+    assert.ok(!JSON.stringify(gh.rateLimit()).includes('synthetic-private-marker'));
+  }
+});
+
+test('the executable shares preflight quota and physical-request counters with the sweep client', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'handoff-quota-cli-'));
+  const preload = join(directory, 'synthetic fetch.mjs');
+  const recorded = join(directory, 'requests.json');
+  const key = 'synthetic-cli-token';
+  try {
+    writeFileSync(preload, `
+import { writeFileSync } from 'node:fs';
+const requests = [];
+globalThis.fetch = async (url, options) => {
+  requests.push({ method: options.method, path: new URL(url).pathname });
+  writeFileSync(${JSON.stringify(recorded)}, JSON.stringify(requests));
+  if (requests.length !== 1) throw new Error('quota must stop all subsequent requests');
+  return { status: 403, headers: new Headers({ 'x-ratelimit-remaining': '0' }),
+    text: async () => { throw new Error('quota body must remain unread'); } };
+};
+`);
+    const cli = new URL('./handoff.mjs', import.meta.url);
+    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, fileURLToPath(cli)], {
+      encoding: 'utf8', timeout: 10_000,
+      env: { ...process.env, NODE_OPTIONS: '', GITHUB_TOKEN: key, REPO, WAKE_PR: '1', EVENTS_URL: '',
+        SOURCE_RUN_ID: '101', SOURCE_RUN_ATTEMPT: '1', SOURCE_SHA: 'a'.repeat(40) },
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(recorded, 'utf8')), [
+      { method: 'GET', path: `/repos/${REPO}/actions/runs/101` },
+    ]);
+    assert.match(result.stdout, /Handoff sweep deferred: GitHub API primary rate limit/);
+    assert.match(result.stdout, /Handoff API requests: \{"total":1,"byMethod":\{"GET":1\}\}/);
+    assert.ok(!`${result.stdout}${result.stderr}`.includes(key));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('ordinary permission 403 and invalid Retry-After remain failures rather than successful deferrals', async () => {
+  for (const retryAfter of [null, 'not-seconds', '-1']) {
+    let calls = 0;
+    const gh = createClient({ repo: REPO, token: 'synthetic', fetchImpl: async () => {
+      calls++;
+      return new Response('{"message":"Resource not accessible by integration"}', { status: 403,
+        headers: retryAfter === null ? {} : { 'retry-after': retryAfter } });
+    } });
+    const delays = [];
+    await assert.rejects(retryingSweep({ gh }, { sleep: async (ms) => delays.push(ms) }), /cannot read PAUSED state \(403\)/);
+    assert.equal(gh.rateLimit(), null);
+    assert.equal(calls, 3);
+    assert.deepEqual(delays, [10_000, 30_000]);
+  }
+});
+
+test('rate exhaustion swallowed by optional read, write, merge or cleanup paths cannot continue or report success', async () => {
+  const cases = [
+    ['main-health', (path, request) => path === '/commits/main' && request.method === 'GET'],
+    ['PR-checks', (path, request, world) => path === '/actions/workflows/ci.yml/runs'
+      && new URL(request.url).searchParams.get('head_sha') === world.find(91).sha],
+    ['completion-comment', (path, request) => path === '/issues/91/comments' && request.method === 'POST'
+      && JSON.parse(request.body).body.includes('handoff:review-ready')],
+    ['merge', (path, request) => path === '/pulls/91/merge' && request.method === 'PUT'],
+    ['build-dispatch', (path, request) => path === '/actions/workflows/build.yml/dispatches' && request.method === 'POST'],
+    ['cleanup', (path, request, world) => path === '/pulls/91' && request.method === 'GET' && world.find(91).merged],
+  ];
+  for (const [name, matches] of cases) {
+    const p = name === 'completion-comment' ? pull(91, { labels: ['role:review'] })
+      : approved(91, { labels: [], sha: '9'.repeat(40) });
+    const world = fakeGitHub({ pulls: [p], issues: [issue(1000, 'completion target', [])] });
+    let atLimit = 0;
+    const sleeps = [];
+    const http = httpGitHub(world, async (url, request, next) => {
+      const path = new URL(url).pathname.slice(`/repos/${REPO}`.length);
+      if (matches(path, { ...request, url }, world)) { atLimit = http.requests.length; return quotaReply(); }
+      return next();
+    }, { sleep: async (ms) => sleeps.push(ms) });
+    const result = await retryingSweep(http, { deleteBranch: async () => assert.fail('rate limit cannot delete a branch'),
+      sleep: async (ms) => sleeps.push(ms) });
+    assert.ok(atLimit > 0, `the ${name} fixture must reach its intended API boundary`);
+    assert.equal(result.status, 'deferred', name);
+    assert.equal(result.kind, 'primary', name);
+    assert.equal(http.requests.length, atLimit, name);
+    assert.equal(http.gh.requestCounts().total, atLimit, name);
+    assert.deepEqual(sleeps, [], name);
+  }
+});
+
+test('a fresh invocation after quota reset completes the merge, Issue close and backlog release once', async () => {
+  const world = fakeGitHub({ pulls: [approved(92)], issues: [issue(1000, 'completion target', []),
+    issue(1001, '担当: role:impl\n着手の条件: #1000 が閉じている')] });
+  const first = httpGitHub(world, async (url, request, next) => request.method === 'PUT' ? quotaReply() : next());
+  assert.equal((await retryingSweep(first)).status, 'deferred');
+  assert.equal(world.find(92).merged, false);
+  assert.equal(world.find(1000).state, 'open');
+  const fresh = httpGitHub(world);
+  await retryingSweep(fresh);
+  await retryingSweep(httpGitHub(world));
+  assert.equal(world.find(92).merged, true);
+  assert.equal(world.find(1000).state, 'closed');
+  assert.deepEqual(world.find(1001).labels, ['role:impl']);
+  assert.equal(world.state.calls.filter((call) => call.method === 'PUT').length, 1);
+  assert.equal(world.find(1000).comments.length, 1);
+  assert.equal(world.state.wakes.length, 1);
+});
+
+test('actual HTTP request counters cover full sweeps and pagination without a live GitHub request', async () => {
+  for (const [name, pulls, expected] of [
+    ['empty', [], { total: 10, byMethod: { GET: 10 } }],
+    ['three-WIP', [1, 2, 3].map((n) => pull(100 + n, { body: 'no completion', labels: [] })),
+      { total: 22, byMethod: { GET: 22 } }],
+    ['three-approved-held', [1, 2, 3].map((n) => approved(110 + n, { body: 'マージの条件: オーナーの了承', labels: [] })),
+      { total: 55, byMethod: { GET: 52, POST: 3 } }],
+  ]) {
+    const http = httpGitHub(fakeGitHub({ pulls }));
+    await retryingSweep(http);
+    assert.deepEqual(http.gh.requestCounts(), expected, name);
+    assert.equal(http.requests.length, expected.total, name);
+  }
+  // Logical fixture calls alone undercount real pages. The HTTP adapter slices
+  // a 1,250-row history just like GitHub; all other collections fit one page.
+  const world = fakeGitHub({ issues: Array.from({ length: 1250 }, (_, n) => issue(1000 + n, 'old fixture', [], 'closed')) });
+  const http = httpGitHub(world);
+  await retryingSweep(http);
+  assert.deepEqual(http.gh.requestCounts(), { total: 22, byMethod: { GET: 22 } });
+  assert.equal(http.requests.filter(({ path }) => path.includes('/issues?state=all')).length, 13);
+  assert.equal(http.requests.length, 22);
+});
 
 test('an HTML API reply is retried and the real client completes the merge, close, and backlog sweep', async () => {
   const world = fakeGitHub({ pulls: [approved(12)], issues: [issue(1000, 'complete', []),
@@ -688,12 +910,13 @@ test('a full sweep retries immediately after exhausted API attempts and stops af
   assert.equal(calls, 9);
   assert.deepEqual(apiDelays, [1000, 2000, 1000, 2000, 1000, 2000]);
   assert.deepEqual(sweepDelays, [10_000, 30_000]);
-  assert.match(logs.at(-1), /attempt 3\/3 failed; no retries remain/);
+  assert.ok(logs.some((line) => /attempt 3\/3 failed; no retries remain/.test(line)));
   assert.equal(world.state.calls.length, 0);
 });
 
-test('whole-sweep retries include the main-check preflight and do not turn a stale source into permission', async () => {
-  const world = fakeGitHub({ pulls: [approved(12)] });
+test('a stale preflight hint still reconciles the current repository without bypassing any merge gate', async () => {
+  const world = fakeGitHub({ pulls: [approved(12)], issues: [issue(1000, 'completed source', []),
+    issue(1001, '担当: role:impl\n着手の条件: #1000 が閉じている')] });
   let preflights = 0;
   const delays = [];
   await retryingSweep(world, { beforeSweep: async () => {
@@ -702,8 +925,14 @@ test('whole-sweep retries include the main-check preflight and do not turn a sta
   }, sleep: async (ms) => delays.push(ms) });
   assert.equal(preflights, 2);
   assert.deepEqual(delays, [10_000]);
-  assert.equal(world.state.calls.length, 0);
-  assert.equal(world.find(12).merged, false);
+  assert.ok(world.state.calls.length > 0);
+  assert.equal(world.find(12).merged, true);
+  assert.equal(world.find(1000).state, 'closed');
+  assert.deepEqual(world.find(1001).labels, ['role:impl']);
+  assert.equal(world.state.wakes.length, 1);
+  const pending = fakeGitHub({ pulls: [approved(13, { ci: 'pending' })] });
+  await retryingSweep(pending, { beforeSweep: async () => false });
+  assert.equal(pending.find(13).merged, false, 'an ignored hint is never a green required check');
 });
 
 test('a lost merge response is reconciled by a fresh sweep without merging twice', async () => {
@@ -1473,9 +1702,10 @@ test('unreadable CodeQL evidence leaves review queued and does not leak API deta
   assert.ok(logs.some((line) => line.includes('required checks pending') && line.includes('api-unreadable')));
 });
 
-test('the handoff workflow queues serialized sweeps and executes only default-branch mutation code', () => {
+test('the handoff workflow coalesces serialized sweeps and executes only default-branch mutation code', () => {
   const workflow = readFileSync(new URL('../workflows/handoff.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /concurrency:\s*\n\s+group: handoff\s*\n\s+queue: max\s*\n\s+cancel-in-progress: false/);
+  assert.match(workflow, /concurrency:\s*\n\s+group: handoff\s*\n\s+cancel-in-progress: false/);
+  assert.doesNotMatch(workflow, /queue:\s*max/);
   assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(workflow, /startsWith\(github\.event\.comment\.body, '再開依頼:'\)/);
   assert.match(workflow, /workflows: \[CI, Windows build\]/);

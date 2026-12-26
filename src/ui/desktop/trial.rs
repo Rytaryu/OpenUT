@@ -4,16 +4,18 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use eframe::egui;
-use openut::run::RunOptions;
+use openut::language::Language;
 use openut::run::pairing_io::PairingSnapshot;
 use openut::run::power_io::PowerSnapshot;
 use openut::run::setup_io::{SetupAction, SetupSnapshot, SetupStartError};
 use openut::run::trial_io::TrialUiSession;
+use openut::run::{ActionRejected, RunOptions};
+use openut::text::main_window;
 use openut_core::display::{DeviceRow, DisplayModel};
 use openut_core::state::Connection;
 use openut_runtime::pairing::PairingAction;
 use openut_runtime::power::{PowerAction, PowerBlock};
-use openut_runtime::setup::Stage;
+use openut_runtime::setup::{Failure, Stage};
 
 use super::pairing::{Dialogs, notice_text};
 use super::settings::SettingsWindow;
@@ -239,11 +241,11 @@ struct Window {
     starting: bool,
     previous_stage: Stage,
     setup_state: SetupUi,
-    blocked: Option<model::Blocked>,
+    blocked: Option<Failure>,
     focus_blocked: bool,
     power_reason: Option<PowerBlock>,
     focus_power_reason: bool,
-    error: Option<String>,
+    rejected: Option<ActionRejected>,
     exit: exit::Dialog,
 }
 
@@ -266,7 +268,7 @@ impl Default for Window {
             focus_blocked: false,
             power_reason: None,
             focus_power_reason: false,
-            error: None,
+            rejected: None,
             exit: exit::Dialog::default(),
         }
     }
@@ -382,12 +384,10 @@ impl Window {
             match reply {
                 Ok(()) => self.enter_setup(),
                 Err(
-                    SetupStartError::Blocked(openut_runtime::setup::Failure::SendingDisabled)
-                    | SetupStartError::RestartRequired(
-                        openut_runtime::setup::Failure::SendingDisabled,
-                    ),
+                    SetupStartError::Blocked(Failure::SendingDisabled)
+                    | SetupStartError::RestartRequired(Failure::SendingDisabled),
                 ) => {}
-                Err(SetupStartError::Blocked(reason)) => self.show_blocked(model::blocked(reason)),
+                Err(SetupStartError::Blocked(reason)) => self.show_blocked(reason),
                 Err(SetupStartError::RestartRequired(reason)) => {
                     self.show_blocked(model::restart_required(reason));
                 }
@@ -439,9 +439,9 @@ impl Window {
         self.blocked = None;
     }
 
-    fn show_blocked(&mut self, message: model::Blocked) {
+    fn show_blocked(&mut self, reason: Failure) {
         self.setup_open = false;
-        self.blocked = Some(message);
+        self.blocked = Some(reason);
         self.focus_blocked = true;
     }
 
@@ -452,9 +452,9 @@ impl Window {
         match session.setup_action(SetupAction::Start) {
             Ok(()) => {
                 self.starting = true;
-                self.error = None;
+                self.rejected = None;
             }
-            Err(error) => self.error = Some(error),
+            Err(rejected) => self.rejected = Some(rejected),
         }
     }
 
@@ -525,14 +525,14 @@ impl Window {
                 })
                 .inner;
             if exit_visible {
-                self.draw_exit(ui, session);
+                self.draw_exit(ui, language, session);
                 return;
             }
             if let Some(action) = action {
                 match self.setup_command(action) {
                     Some(SetupAction::Start) => self.start(session),
                     Some(SetupAction::Cancel) => {
-                        self.error = session.setup_action(SetupAction::Cancel).err()
+                        self.rejected = session.setup_action(SetupAction::Cancel).err()
                     }
                     None => {}
                 }
@@ -551,19 +551,23 @@ impl Window {
                         .settings
                         .as_ref()
                         .is_some_and(SettingsWindow::modal_visible),
-                |ui| self.settings.as_mut().is_some_and(|s| s.draw_if_open(ui)),
+                |ui| {
+                    self.settings
+                        .as_mut()
+                        .is_some_and(|s| s.draw_if_open(ui, language))
+                },
             )
             .unwrap_or(false)
         {
             if exit_visible {
-                self.draw_exit(ui, session);
+                self.draw_exit(ui, language, session);
             } else if let Some(settings) = &mut self.settings {
-                settings.hub_dialog(ui, false);
+                settings.hub_dialog(ui, language, false);
             }
             return;
         }
         if let Some(settings) = &mut self.settings {
-            let cards = settings.cards(ui.ctx());
+            let cards = settings.cards(language);
             ui.ctx()
                 .data_mut(|data| data.insert_temp(egui::Id::unique("release-cards"), cards));
         }
@@ -598,8 +602,9 @@ impl Window {
         let action = render::draw(
             ui,
             &window,
-            self.error.as_deref(),
-            pairing.and_then(|shown| notice_text(shown.notice, open_available)),
+            self.rejected
+                .map(|ActionRejected| main_window::action_rejected(language)),
+            pairing.and_then(|shown| notice_text(language, shown.notice, open_available)),
             self.features
                 .contains(openut_command::Operation::Pairing)
                 .then_some(render::PairingControls {
@@ -619,33 +624,43 @@ impl Window {
         if exit_visible {
             ui.add_enabled_ui(false, |ui| {
                 self.dialog
-                    .draw_behind_exit(ui, pairing, serial_tail_length);
+                    .draw_behind_exit(ui, language, pairing, serial_tail_length);
             });
-            self.draw_exit(ui, session);
+            self.draw_exit(ui, language, session);
             return;
         }
         if self.dialog.visible() {
-            if let Some(action) = self.dialog.draw(ui, pairing, serial_tail_length) {
+            if let Some(action) = self.dialog.draw(ui, language, pairing, serial_tail_length) {
                 self.send_pairing(ui, session, action);
             }
             return;
         }
-        if let Some(message) = self.blocked {
-            if blocked_dialog(ui, message, std::mem::take(&mut self.focus_blocked)) {
+        if let Some(reason) = self.blocked {
+            if blocked_dialog(
+                ui,
+                language,
+                reason,
+                std::mem::take(&mut self.focus_blocked),
+            ) {
                 self.blocked = None;
                 ui.ctx().request_repaint();
             }
             return;
         }
         if let Some(reason) = self.power_reason {
-            if render::power::reason(ui, reason, std::mem::take(&mut self.focus_power_reason)) {
+            if render::power::reason(
+                ui,
+                language,
+                reason,
+                std::mem::take(&mut self.focus_power_reason),
+            ) {
                 self.power_reason = None;
                 ui.ctx().request_repaint();
             }
             return;
         }
         if let Some(settings) = &mut self.settings
-            && settings.hub_dialog(ui, false)
+            && settings.hub_dialog(ui, language, false)
         {
             settings.publish_frame(ui.ctx(), true);
             return;
@@ -657,7 +672,7 @@ impl Window {
                 ui.ctx().request_repaint();
             }
             Some(render::Action::Power(action)) => {
-                self.error = session.power_action(action).err();
+                self.rejected = session.power_action(action).err();
                 ui.ctx().request_repaint();
             }
             Some(render::Action::Settings) => {
@@ -670,14 +685,14 @@ impl Window {
         }
     }
 
-    fn draw_exit(&mut self, ui: &mut egui::Ui, session: &TrialUiSession) {
-        if let Some(action) = self.exit.draw(ui) {
+    fn draw_exit(&mut self, ui: &mut egui::Ui, language: Language, session: &TrialUiSession) {
+        if let Some(action) = self.exit.draw(ui, language) {
             match self.exit.action(action) {
                 ActionEffect::Restart => session.request_restart(),
                 ActionEffect::PowerOff => {
-                    if let Err(error) = session.power_off_and_exit() {
+                    if let Err(rejected) = session.power_off_and_exit() {
                         self.exit.rejected();
-                        self.error = Some(error);
+                        self.rejected = Some(rejected);
                     }
                 }
                 ActionEffect::None => {}
@@ -692,9 +707,9 @@ impl Window {
                 if action != PairingAction::Open {
                     self.dialog.request(&action);
                 }
-                self.error = None;
+                self.rejected = None;
             }
-            Err(error) => self.error = Some(error),
+            Err(rejected) => self.rejected = Some(rejected),
         }
         ui.ctx().request_repaint();
     }
@@ -756,11 +771,9 @@ mod tests {
                 let mut window = Window {
                     setup: Some(snapshot(Stage::Identify)),
                     setup_open: true,
-                    blocked: Some(model::restart_required(
-                        openut_runtime::setup::Failure::HubAppeared,
-                    )),
+                    blocked: Some(model::restart_required(Failure::HubAppeared)),
                     power_reason: Some(PowerBlock::DongleStopped),
-                    error: Some("設定を保存できませんでした".into()),
+                    rejected: Some(ActionRejected),
                     ..Window::default()
                 };
                 window.dialog.open_reply(Ok(true));
@@ -786,7 +799,7 @@ mod tests {
                 assert!(!window.exit.visible());
                 assert!(window.dialog.visible() && window.setup_open);
                 assert_eq!(window.setup, setup);
-                assert_eq!(window.error.as_deref(), Some("設定を保存できませんでした"));
+                assert_eq!(window.rejected, Some(ActionRejected));
             }
         }
     }
@@ -820,8 +833,8 @@ mod tests {
     #[test]
     fn unavailable_setup_reply_does_not_open_setup_or_a_legacy_reason_dialog() {
         for error in [
-            SetupStartError::Blocked(openut_runtime::setup::Failure::SendingDisabled),
-            SetupStartError::RestartRequired(openut_runtime::setup::Failure::SendingDisabled),
+            SetupStartError::Blocked(Failure::SendingDisabled),
+            SetupStartError::RestartRequired(Failure::SendingDisabled),
         ] {
             let mut window = Window {
                 starting: true,
@@ -835,7 +848,7 @@ mod tests {
 
     #[test]
     fn retry_from_a_preserved_result_shows_the_runtime_restart_reason() {
-        use openut_runtime::setup::{Failure, Saving, StartSent};
+        use openut_runtime::setup::{Saving, StartSent};
         for mut result in [
             snapshot(Stage::Starting),
             snapshot(Stage::SaveUnconfirmed),

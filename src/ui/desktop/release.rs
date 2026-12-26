@@ -171,10 +171,12 @@ impl ReleaseDesktop {
                                 state.driver.hub = *hub;
                                 state.driver.hub_notice = None;
                             }
-                            Err(error) => state.driver.hub_notice = Some(model::hub_error(error)),
+                            Err(error) => {
+                                state.driver.hub_notice = Some(model::Notice::HubDriver(*error));
+                            }
                         }
                         if state.hub_question.visible {
-                            state.hub_question.disabled(result.as_ref().map(|_| ()));
+                            state.hub_question.disabled(result.map(|_| ()));
                         }
                     }
                 }
@@ -273,10 +275,7 @@ impl ReleaseDesktop {
                         openut::watcher::log_ui_failure("設定の保存", error.kind());
                     }
                 }
-                state.save_result(
-                    SettingRow::UpdateCheck,
-                    result.map_err(|_| "設定を保存できませんでした".to_owned()),
-                );
+                state.save_result(SettingRow::UpdateCheck, result.is_ok());
             }
             Action::Beta(value) => {
                 let result = self
@@ -292,10 +291,7 @@ impl ReleaseDesktop {
                     }
                     Err(error) => openut::watcher::log_ui_failure("設定の保存", error.kind()),
                 }
-                state.save_result(
-                    SettingRow::UpdateBeta,
-                    result.map_err(|_| "設定を保存できませんでした".to_owned()),
-                );
+                state.save_result(SettingRow::UpdateBeta, result.is_ok());
             }
             Action::Register | Action::Unregister => {
                 release.driver.registration_notice = None;

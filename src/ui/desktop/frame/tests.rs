@@ -159,12 +159,15 @@ fn settings_probe_leaves_no_unpainted_rows_below_the_custom_strip_at_both_dpis()
                             let mut autostart = false;
                             render::settings(
                                 ui,
+                                render::settings::SettingsView {
+                                    language: Language::Ja,
+                                    version: "synthetic",
+                                    rows: &[],
+                                    frequency: None,
+                                },
                                 &mut settings,
                                 &mut notify,
                                 &mut autostart,
-                                "synthetic",
-                                &[],
-                                None,
                             );
                         });
                         assert_eq!(shown.is_some(), open);

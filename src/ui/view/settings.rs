@@ -1,5 +1,10 @@
 //! Chooses settings rows and keeps operation results without performing I/O.
 
+use openut::language::Language;
+use openut::text;
+
+use crate::ui::licenses::OpenError;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum SettingsPage {
     #[default]
@@ -20,9 +25,6 @@ pub(crate) enum SettingRow {
     UpdateBeta,
 }
 
-pub(crate) const SAVE_ERROR_TEXT: &str = "設定を保存できませんでした";
-pub(crate) const FREQUENCY_PENDING_TEXT: &str = "トラッカーの電源を入れ直すと切り替わります";
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FrequencyView {
     pub(crate) hz: u8,
@@ -30,8 +32,9 @@ pub(crate) struct FrequencyView {
 }
 
 impl FrequencyView {
-    pub(crate) fn pending_notice(self) -> Option<&'static str> {
-        self.pending.then_some(FREQUENCY_PENDING_TEXT)
+    pub(crate) fn pending_notice(self, language: Language) -> Option<&'static str> {
+        self.pending
+            .then_some(text::settings::power_frequency_pending(language))
     }
 }
 
@@ -92,7 +95,7 @@ pub(crate) struct SettingsState {
     pub(crate) page: SettingsPage,
     pub(crate) estimate_mode: openut::config::EstimateMode,
     pub(crate) save_error: Option<SettingRow>,
-    pub(crate) license_error: Option<&'static str>,
+    pub(crate) license_error: Option<OpenError>,
     pub(crate) release: crate::ui::release::ReleaseState,
 }
 
@@ -110,11 +113,11 @@ impl Default for SettingsState {
 
 impl SettingsState {
     /// The persistence boundary has already restored the saved value on failure.
-    pub(crate) fn save_result(&mut self, row: SettingRow, result: Result<(), String>) {
-        self.save_error = result.err().map(|_| row);
+    pub(crate) fn save_result(&mut self, row: SettingRow, saved: bool) {
+        self.save_error = (!saved).then_some(row);
     }
 
-    pub(crate) fn license_result(&mut self, result: Result<(), &'static str>) {
+    pub(crate) fn license_result(&mut self, result: Result<(), OpenError>) {
         self.license_error = result.err();
     }
 
@@ -141,8 +144,8 @@ impl SettingsState {
 mod tests {
     use super::*;
 
-    const MISSING_LICENSE: &str = "ライセンスのファイルが見つかりません";
-    const LICENSE_OPEN_FAILED: &str = "ライセンスのフォルダーを開けませんでした";
+    const MISSING_LICENSE: OpenError = OpenError::Missing;
+    const LICENSE_OPEN_FAILED: OpenError = OpenError::NotOpened;
 
     #[test]
     fn frequency_row_requires_tracking_and_permission_in_each_build() {
@@ -199,13 +202,13 @@ mod tests {
         assert_eq!(state.estimate_mode, EstimateMode::Estimate);
         for mode in [EstimateMode::Estimate, EstimateMode::Hold] {
             state.estimate_mode = mode;
-            state.save_result(SettingRow::EstimateMode, Err("denied write".to_owned()));
+            state.save_result(SettingRow::EstimateMode, false);
             assert_eq!(state.estimate_mode, mode);
             assert_eq!(state.save_error, Some(SettingRow::EstimateMode));
             state.change_page(SettingsPage::Version);
             assert_eq!(state.estimate_mode, mode);
             assert_eq!(state.save_error, Some(SettingRow::EstimateMode));
-            state.save_result(SettingRow::PowerFrequency, Ok(()));
+            state.save_result(SettingRow::PowerFrequency, true);
             assert_eq!(state.save_error, None);
         }
     }
@@ -214,7 +217,7 @@ mod tests {
     fn release_preference_save_failures_follow_the_same_rollback_feedback_contract() {
         for row in [SettingRow::UpdateCheck, SettingRow::UpdateBeta] {
             let mut state = SettingsState::default();
-            state.save_result(row, Err("fake denied write".to_owned()));
+            state.save_result(row, false);
             assert_eq!(state.save_error, Some(row));
             state.change_page(SettingsPage::Version);
             assert_eq!(state.save_error, Some(row));
@@ -227,14 +230,14 @@ mod tests {
     fn pending_notice_is_independent_of_the_selected_frequency() {
         for hz in [50, 60] {
             let current = FrequencyView { hz, pending: false };
-            assert_eq!(current.pending_notice(), None);
+            assert_eq!(current.pending_notice(Language::Ja), None);
             let waiting = FrequencyView {
                 pending: true,
                 ..current
             };
             assert_eq!(waiting.hz, hz);
             assert_eq!(
-                waiting.pending_notice(),
+                waiting.pending_notice(Language::Ja),
                 Some("トラッカーの電源を入れ直すと切り替わります")
             );
         }
@@ -259,22 +262,25 @@ mod tests {
         for &previous in rows {
             for &next in rows {
                 let mut state = SettingsState::default();
-                state.save_result(previous, Err("first write failed".to_owned()));
+                state.save_result(previous, false);
                 assert_eq!(state.save_error, Some(previous));
-                state.save_result(next, Err("next write failed".to_owned()));
+                state.save_result(next, false);
                 assert_eq!(state.save_error, Some(next));
-                state.save_result(previous, Ok(()));
+                state.save_result(previous, true);
                 assert_eq!(state.save_error, None);
             }
         }
-        assert_eq!(SAVE_ERROR_TEXT, "設定を保存できませんでした");
+        assert_eq!(
+            text::common::save_failed(Language::Ja),
+            "設定を保存できませんでした"
+        );
     }
 
     #[test]
     fn changing_page_keeps_the_save_error_and_clears_only_the_license_error() {
         let mut state = SettingsState::default();
         state.change_page(SettingsPage::Version);
-        state.save_result(SettingRow::Startup, Err("registry denied".to_owned()));
+        state.save_result(SettingRow::Startup, false);
         state.license_result(Err(MISSING_LICENSE));
         state.change_page(SettingsPage::Version);
         assert_eq!(state.license_error, Some(MISSING_LICENSE));
@@ -289,10 +295,7 @@ mod tests {
     #[test]
     fn each_license_attempt_replaces_the_result_without_changing_the_save_error() {
         let mut state = SettingsState::default();
-        state.save_result(
-            SettingRow::DesktopNotification,
-            Err("settings denied".to_owned()),
-        );
+        state.save_result(SettingRow::DesktopNotification, false);
         for result in [
             Err(MISSING_LICENSE),
             Err(LICENSE_OPEN_FAILED),
@@ -309,7 +312,7 @@ mod tests {
     fn closing_settings_clears_both_errors_and_preserves_the_page() {
         let mut state = SettingsState::default();
         state.change_page(SettingsPage::Version);
-        state.save_result(SettingRow::Startup, Err("write failed".to_owned()));
+        state.save_result(SettingRow::Startup, false);
         state.license_result(Err(MISSING_LICENSE));
         state.closed();
         assert_eq!(state.page, SettingsPage::Version);
@@ -323,10 +326,7 @@ mod tests {
     fn hiding_the_main_window_clears_both_errors_and_preserves_the_page() {
         let mut state = SettingsState::default();
         state.change_page(SettingsPage::Version);
-        state.save_result(
-            SettingRow::SteamVrNotification,
-            Err("write failed".to_owned()),
-        );
+        state.save_result(SettingRow::SteamVrNotification, false);
         state.license_result(Err(LICENSE_OPEN_FAILED));
         state.hidden();
         assert_eq!(state.page, SettingsPage::Version);

@@ -41,6 +41,7 @@ pub(super) struct ActionText {
 
 pub(super) struct DeviceView<'a> {
     pub(super) name: String,
+    pub(super) number: Option<HubNumber>,
     pub(super) host: bool,
     pub(super) serial: Option<(&'a str, &'a str)>,
     pub(super) notice_tail: Option<&'a str>,
@@ -261,7 +262,7 @@ fn window_with_devices<'a>(
                 StatusValue::known(main_window::map_creating(language), DeviceTone::Waiting)
             }
             MapView::Unconfirmed => {
-                StatusValue::known(main_window::map_unconfirmed(language), DeviceTone::Waiting)
+                StatusValue::known(common::checking(language), DeviceTone::Waiting)
             }
             MapView::Unknown => StatusValue::UNKNOWN,
         },
@@ -300,7 +301,7 @@ fn status_action(language: Language, line: Option<&Line>) -> Option<&'static str
         Line::HubStopped | Line::Health(WatchHealth::NotFound) => {
             Some(main_window::start_hub(language))
         }
-        Line::Health(WatchHealth::Unreadable) => Some(main_window::restart_openut(language)),
+        Line::Health(WatchHealth::Unreadable) => Some(common::restart_openut(language)),
         Line::Health(WatchHealth::Stalled) => Some(main_window::restart_hub(language)),
         Line::Health(WatchHealth::FormatMismatch) => Some(main_window::update_openut(language)),
         Line::Health(WatchHealth::Ok) | Line::Fault(_) => None,
@@ -400,6 +401,7 @@ fn device_with_serial<'a>(
     };
     DeviceView {
         name,
+        number: row.label.hub_number,
         host: row.host,
         serial,
         notice_tail: serial

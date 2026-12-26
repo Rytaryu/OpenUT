@@ -1,14 +1,16 @@
 //! Replaceable installer IO. This module never opens devices or application config.
 
-#[cfg(any(windows, test))]
-use std::io;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 #[cfg(any(windows, test))]
 use std::time::Duration;
 
 #[cfg(any(windows, test))]
 use crate::installer::{self, Cleanup, Process};
-use crate::installer::{CheckResult, Operation};
+use crate::installer::{CheckResult, Operation, VerifyResult};
+use crate::update::provenance;
+use sha2::{Digest, Sha256};
 
 #[cfg(windows)]
 pub(crate) use windows::process_snapshot;
@@ -89,6 +91,44 @@ pub fn run(operation: Operation, folder: Option<&Path>) -> i32 {
         println!("{}", CheckResult::Unknown.line());
         CheckResult::Unknown.exit_code()
     }
+}
+
+/// The same check as the application's own update, on two local files. Unlike `run`,
+/// it writes only its one result line, never the application log.
+pub fn verify(installer: &Path, bundle: &Path, version: &str) -> i32 {
+    let result = verify_files(installer, bundle, version);
+    println!("{}", result.line());
+    result.exit_code()
+}
+
+fn verify_files(installer: &Path, bundle: &Path, version: &str) -> VerifyResult {
+    let Ok((sha256, bundle)) = read_inputs(installer, bundle) else {
+        return VerifyResult::UnreadableFile;
+    };
+    match provenance::verify(provenance::TRUSTED_ROOT, &bundle, sha256, version) {
+        Ok(()) => VerifyResult::Confirmed,
+        Err(failure) => VerifyResult::Rejected(failure),
+    }
+}
+
+fn read_inputs(installer: &Path, bundle: &Path) -> io::Result<([u8; 32], Vec<u8>)> {
+    let mut hasher = Sha256::new();
+    let mut installer = BufReader::with_capacity(64 * 1024, File::open(installer)?);
+    loop {
+        let buffer = installer.fill_buf()?;
+        if buffer.is_empty() {
+            break;
+        }
+        hasher.update(buffer);
+        let read = buffer.len();
+        installer.consume(read);
+    }
+    // One byte over the limit is enough for the check to refuse the file.
+    let mut bytes = Vec::new();
+    File::open(bundle)?
+        .take(provenance::BUNDLE_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    Ok((hasher.finalize().into(), bytes))
 }
 
 /// Failed or absent registry reads mean this is not an installed application.

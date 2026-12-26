@@ -22,7 +22,7 @@ use super::report::{
     Tracking,
 };
 #[cfg(test)]
-use super::select::select;
+use super::select::legacy::select;
 use super::select::{GridWindow, Rejected, base, spacing_us};
 use super::{Options, Variant};
 
@@ -1927,3 +1927,11 @@ mod tests;
 #[cfg(test)]
 #[path = "pass_tests.rs"]
 mod pass_tests;
+
+#[cfg(test)]
+#[path = "legacy_plain.rs"]
+mod legacy_plain;
+
+#[cfg(test)]
+#[path = "pass_compat_tests.rs"]
+mod pass_compat_tests;

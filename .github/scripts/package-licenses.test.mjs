@@ -35,11 +35,15 @@ function fixture(t) {
     packages.push({ name, version, manifest_path: manifestPath });
   }
 
+  function addRegistry(crate) {
+    addArtifact(crate, `registry+https://example.invalid#${crate}`);
+  }
+
   function collect() {
     return packageLicenses(messages.join('\n'), target, destination, () => ({ packages }));
   }
 
-  return { addGit, collect, destination };
+  return { addGit, addRegistry, collect, destination };
 }
 
 test('packages Git dependencies with equal versions under their Cargo crate names', t => {
@@ -59,4 +63,25 @@ test('fails when a Git dependency has no license text', t => {
   addGit('checkout-first', 'first');
 
   assert.throws(collect, /No license text found for first-1\.0\.0/);
+});
+
+test('supplies the Sigstore and cms license texts that their registry archives lack', t => {
+  const { addRegistry, collect, destination } = fixture(t);
+  const sigstore = ['bundle', 'crypto', 'merkle', 'rekor', 'trust-root', 'tsa', 'types', 'verify']
+    .map(name => `sigstore-${name}-0.18.0`);
+  for (const crate of [...sigstore, 'cms-0.2.3']) addRegistry(crate);
+
+  assert.equal(collect(), 10);
+  for (const crate of sigstore) {
+    assert.deepEqual(readdirSync(join(destination, crate)), ['LICENSE']);
+    assert.match(readFileSync(join(destination, crate, 'LICENSE'), 'utf8'), /Apache License\s+Version 2\.0/);
+  }
+  assert.deepEqual(readdirSync(join(destination, 'cms-0.2.3')).sort(), ['LICENSE-APACHE', 'LICENSE-MIT']);
+});
+
+test('a new Sigstore version needs its license text reviewed again', t => {
+  const { addRegistry, collect } = fixture(t);
+  addRegistry('sigstore-verify-0.18.1');
+
+  assert.throws(collect, /No license text found for sigstore-verify-0\.18\.1/);
 });

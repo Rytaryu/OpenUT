@@ -430,20 +430,40 @@ export async function notifyEvents({ events, role, number, fetchImpl = fetch }) 
 
 export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch, sleep = pause, log = console.log }) {
   const secrets = [token, wakeToken, events?.idTokenRequestToken];
+  let rateLimitError = null;
+  const counts = { total: 0, byMethod: {} };
+  const numericHeader = (response, name) => {
+    const value = response.headers?.get?.(name);
+    return typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))
+      ? Number(value) : undefined;
+  };
+  const defer = (response, kind) => {
+    // No response body, path, or credentials are retained in this signal.
+    rateLimitError ??= Object.assign(new Error(`GitHub API ${kind} rate limit (HTTP ${response.status})`), {
+      rateLimited: true, kind, status: response.status, retryable: false,
+      resetAt: numericHeader(response, 'x-ratelimit-reset'),
+      retryAfter: numericHeader(response, 'retry-after'),
+    });
+    throw rateLimitError;
+  };
   const failure = (method, path, status, text, reason) => Object.assign(
     new Error(`${safeDetail(method, secrets)} ${safeDetail(path, secrets)} -> ${status ?? 'network'} ${reason}: ${text ? safeDetail(text, secrets).slice(0, 200) : '[empty body]'}`),
     { status, retryable: reason !== 'request rejected' },
   );
   const call = async (method, path, body, useToken = token) => {
+    if (rateLimitError) throw rateLimitError;
     const url = path.startsWith('http') ? path : `https://api.github.com/repos/${repo}${path}`;
     // Only reads can be replayed without knowing whether GitHub accepted an
     // earlier write. Writes fail upward to a fresh, idempotent full sweep.
     const attempts = method === 'GET' ? API_DELAYS.length + 1 : 1;
     for (let attempt = 0; ; attempt++) {
+      if (rateLimitError) throw rateLimitError;
       let res;
       let text = '';
       let error;
       try {
+        counts.total++;
+        counts.byMethod[method] = (counts.byMethod[method] ?? 0) + 1;
         res = await fetchImpl(url, {
           method,
           headers: {
@@ -455,8 +475,19 @@ export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch
           body: body ? JSON.stringify(body) : undefined,
           signal: AbortSignal.timeout(10_000),
         });
+        // Recognize primary exhaustion before reading/parsing a possibly
+        // invalid body; it must never enter either retry loop.
+        if ([403, 429].includes(res.status) && numericHeader(res, 'x-ratelimit-remaining') === 0) {
+          defer(res, 'primary');
+        }
+        if (res.status === 429 || (res.status === 403 && numericHeader(res, 'retry-after') !== undefined)) {
+          defer(res, 'secondary');
+        }
         text = await res.text();
-      } catch {
+        if (res.status === 403 && /\bAPI rate limit exceeded\b/i.test(text)) defer(res, 'primary');
+        if (res.status === 403 && /secondary rate limit|abuse detection/i.test(text)) defer(res, 'secondary');
+      } catch (cause) {
+        if (rateLimitError && cause === rateLimitError) throw cause;
         // Never retain a raw transport exception or its cause: either may
         // include a request URL, token, headers, or a private server reply.
         error = failure(method, path, res?.status, '', 'transport unavailable');
@@ -497,6 +528,8 @@ export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch
     get: (path) => call('GET', path),
     must,
     list,
+    rateLimit: () => rateLimitError,
+    requestCounts: () => ({ total: counts.total, byMethod: { ...counts.byMethod } }),
     // The wake PR is kept locked, so that nobody outside can start the roles
     // (the repository is public), and it is never opened from here. The job's
     // own account cannot comment on a locked conversation; the owner's token
@@ -504,6 +537,7 @@ export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch
     // With an events server (D-105) nothing is written to the wake PR: the
     // label is reported to the server instead.
     wake: (wakePr, line) => {
+      if (rateLimitError) throw rateLimitError;
       const m = /^WAKE (role:[a-z]+) #(\d+)$/.exec(line);
       if (m?.[1] === 'role:docs') {
         return must('POST', '/actions/workflows/docs-agent.yml/dispatches', {
@@ -1207,20 +1241,40 @@ export async function run({
 export async function runWithRetries(options) {
   const { sleep = pause, log = console.log, beforeSweep = async () => true } = options;
   const wakeReceipts = new Set();
-  for (let attempt = 0; ; attempt++) {
-    try {
-      if (await beforeSweep()) return await run({ ...options, sleep, log, wakeReceipts });
-      return;
-    } catch (error) {
-      if (attempt === SWEEP_DELAYS.length) {
-        log('Handoff sweep attempt 3/3 failed; no retries remain');
-        throw error;
+  const deferred = (error) => {
+    log(`Handoff sweep deferred: GitHub API ${error.kind} rate limit (HTTP ${error.status}); next sweep will reconcile`);
+    return { status: 'deferred', reason: 'rate-limit', kind: error.kind,
+      resetAt: error.resetAt, retryAfter: error.retryAfter };
+  };
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const sourceReady = await beforeSweep();
+        if (options.gh.rateLimit?.()) return deferred(options.gh.rateLimit());
+        // The source is only a wake-up hint. A stale source can be the sole
+        // remaining pending run, so still reconcile all authoritative gates.
+        if (sourceReady === false) log('Main-check hint ignored; reconcile the current repository state');
+        const result = await run({ ...options, sleep, log, wakeReceipts });
+        // Some optional evidence/cleanup readers deliberately catch errors.
+        // The client latch prevents more requests and keeps those catches
+        // from concealing rate exhaustion as a completed sweep.
+        if (options.gh.rateLimit?.()) return deferred(options.gh.rateLimit());
+        return result;
+      } catch (error) {
+        const limited = options.gh.rateLimit?.() ?? (error?.rateLimited ? error : null);
+        if (limited) return deferred(limited);
+        if (attempt === SWEEP_DELAYS.length) {
+          log('Handoff sweep attempt 3/3 failed; no retries remain');
+          throw error;
+        }
+        // API errors are diagnosed by the client. Never echo arbitrary errors
+        // here (e.g. an exception from another transport containing credentials).
+        log(`Handoff sweep attempt ${attempt + 1}/3 failed; retry after ${SWEEP_DELAYS[attempt]} ms`);
+        await sleep(SWEEP_DELAYS[attempt]);
       }
-      // API errors are diagnosed by the client. Never echo arbitrary errors
-      // here (e.g. an exception from another transport containing credentials).
-      log(`Handoff sweep attempt ${attempt + 1}/3 failed; retry after ${SWEEP_DELAYS[attempt]} ms`);
-      await sleep(SWEEP_DELAYS[attempt]);
     }
+  } finally {
+    if (options.gh.requestCounts) log(`Handoff API requests: ${JSON.stringify(options.gh.requestCounts())}`);
   }
 }
 
@@ -1263,8 +1317,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     };
   }
   const beforeSweep = () => waitForMainCheck({
-    gh: createClient({ repo: REPO, token: GITHUB_TOKEN,
-      fetchImpl: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(10_000) }) }),
+    gh,
     repo: REPO,
     runId: process.env.SOURCE_RUN_ID,
     runAttempt: process.env.SOURCE_RUN_ATTEMPT,

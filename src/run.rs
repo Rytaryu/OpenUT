@@ -69,6 +69,11 @@ mod stop_windows;
 #[cfg(windows)]
 pub(crate) use windows::AppLog;
 
+/// The run loop did not take a pressed operation: it has ended, or operations
+/// are pressed faster than it takes them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActionRejected;
+
 #[derive(Default)]
 pub struct RunOptions {
     pub config_path: Option<PathBuf>,

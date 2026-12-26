@@ -6,14 +6,11 @@ use std::time::Duration;
 use super::super::windows_motion::animations_enabled;
 use super::*;
 use eframe::egui::{self, Id, Key, Modifiers};
+use openut::text::{self, dialogs};
 use openut_runtime::pairing::{
     PairingAction, PairingBlock, PairingState, PairingTrackerView, PairingView,
 };
 
-const TITLE: &str = "トラッカーのペアリング";
-const DONE: &str = "これで完了です";
-const REMOVE: &str = super::unpair::LABEL;
-const CLOSE: &str = "閉じる";
 const SLOT_WIDTH: f32 = 120.0;
 const SLOT_HEIGHT: f32 = 112.0;
 const SLOT_GAP: f32 = 12.0;
@@ -28,6 +25,7 @@ pub(in crate::ui::desktop) enum Problem {
 
 pub(in crate::ui::desktop) fn admission(
     ui: &mut egui::Ui,
+    language: Language,
     view: &PairingView,
     serial_tail_length: usize,
     motion: &mut crate::ui::pairing::CardMotion,
@@ -56,18 +54,32 @@ pub(in crate::ui::desktop) fn admission(
         |ui| {
             ui.set_width(648.0);
             let (header, _) = ui.allocate_exact_size(vec2(648.0, 32.0), Sense::hover());
-            label(ui.painter(), header.left_center(), TITLE, 16.0, true, INK);
+            label(
+                ui.painter(),
+                header.left_center(),
+                common::pairing(language),
+                16.0,
+                true,
+                INK,
+            );
             let close_button =
                 Rect::from_min_size(header.right_top() - vec2(12.0, 8.0), vec2(32.0, 32.0));
-            let close_clicked = cross_button(ui, close_button, CLOSE, "close", 20.0, PANEL_2);
+            let close_clicked = cross_button(
+                ui,
+                close_button,
+                common::close(language),
+                "close",
+                20.0,
+                PANEL_2,
+            );
             ui.add_space(20.0);
-            steps(ui, view);
-            let offline_remove = offline(ui, view, serial_tail_length);
+            steps(ui, language, view);
+            let offline_remove = offline(ui, language, view, serial_tail_length);
             let card_remove =
                 if !view.trackers.is_empty() || view.waiting || view.state == PairingState::Opening
                 {
                     ui.add_space(24.0);
-                    cards(ui, view, serial_tail_length, motion, now, enabled)
+                    cards(ui, language, view, serial_tail_length, motion, now, enabled)
                 } else {
                     None
                 };
@@ -75,10 +87,10 @@ pub(in crate::ui::desktop) fn admission(
             ui.add_space(28.0);
             let done_clicked = primary(
                 ui,
-                DONE,
+                dialogs::pairing_done(language),
                 148.0,
                 focus && !reason_visible,
-                crate::ui::pairing::dialog_notice_text(view.notice),
+                crate::ui::pairing::dialog_notice_text(language, view.notice),
             );
             if close_clicked || done_clicked {
                 Some(PairingAction::Close)
@@ -94,8 +106,13 @@ pub(in crate::ui::desktop) fn admission(
     }
 }
 
-pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus: bool) -> bool {
-    let Some((title, body)) = reason_text(problem) else {
+pub(in crate::ui::desktop) fn reason(
+    ui: &mut egui::Ui,
+    language: Language,
+    problem: Problem,
+    focus: bool,
+) -> bool {
+    let Some((title, body)) = reason_text(language, problem) else {
         return true;
     };
     let response = super::super::frame::show_modal(
@@ -107,40 +124,26 @@ pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus:
             ui.add_space(6.0);
             ui.label(RichText::new(body).font(font(14.0, false)).color(INK_2));
             ui.add_space(24.0);
-            primary(ui, CLOSE, 88.0, focus, None)
+            primary(ui, common::close(language), 88.0, focus, None)
         },
     );
     response.inner || wants_escape(ui, response.is_top_modal, response.any_popup_open)
 }
 
-fn reason_text(problem: Problem) -> Option<(&'static str, &'static str)> {
+fn reason_text(language: Language, problem: Problem) -> Option<(&'static str, &'static str)> {
     Some(match problem {
-        Problem::Blocked(PairingBlock::Conflict(reason)) => {
-            crate::ui::operation_reason::conflict(reason)
+        Problem::Blocked(PairingBlock::Conflict(running)) => {
+            text::operation_running(language, running)
         }
-        Problem::Blocked(PairingBlock::DongleStopped) => {
-            crate::ui::operation_reason::DONGLE_STOPPED
-        }
-        Problem::Blocked(PairingBlock::HubRunning) => (
-            "VIVE Hubが起動しています",
-            "VIVE Hubを終了してから、やり直してください",
-        ),
-        Problem::Blocked(PairingBlock::DongleMissing) => (
-            "ドングルが接続されていません",
-            "ドングルをPCに接続してから、やり直してください",
-        ),
-        Problem::Blocked(PairingBlock::CaptureOverflow) => (
-            "ドングルとの通信に問題が起きたので、操作を止めています",
-            "OpenUTを再起動してください",
-        ),
-        Problem::Blocked(PairingBlock::HubAppeared) => (
-            "VIVE Hubが起動したので、操作を止めています",
-            "VIVE Hubを終了してから、OpenUTを再起動してください",
-        ),
+        Problem::Blocked(PairingBlock::DongleStopped) => text::dongle_stopped(language),
+        Problem::Blocked(PairingBlock::HubRunning) => text::hub_running(language),
+        Problem::Blocked(PairingBlock::DongleMissing) => text::dongle_missing(language),
+        Problem::Blocked(PairingBlock::CaptureOverflow) => text::dongle_fault(language),
+        Problem::Blocked(PairingBlock::HubAppeared) => text::hub_started(language),
         Problem::Blocked(PairingBlock::FeatureUnavailable) => return None,
         Problem::OpenFailed => (
-            "ペアリングを始められませんでした",
-            "ドングルを差し直すか、OpenUTを再起動してください",
+            dialogs::pairing_open_failed(language),
+            dialogs::replug_dongle(language),
         ),
     })
 }
@@ -197,16 +200,16 @@ fn primary(ui: &mut egui::Ui, text: &str, width: f32, focus: bool, notice: Optio
     clicked
 }
 
-fn steps(ui: &mut egui::Ui, view: &PairingView) {
+fn steps(ui: &mut egui::Ui, language: Language, view: &PairingView) {
     let message = if crate::ui::pairing::admission_ended(view) {
         Some((
-            "ペアリングの受付が終わりました",
-            "もう一度ペアリングするには、閉じてから開き直してください",
+            dialogs::pairing_ended(language),
+            dialogs::pair_again(language),
         ))
     } else if view.free == 0 {
         Some((
-            "ペアリングできるのは5台までです",
-            "使わないトラッカーのペアリングを解除してください",
+            dialogs::pairing_full(language),
+            dialogs::unpair_unused(language),
         ))
     } else {
         None
@@ -232,8 +235,8 @@ fn steps(ui: &mut egui::Ui, view: &PairingView) {
         );
     } else {
         for (index, (number, text)) in [
-            ("1", "電源ボタンを押して、電源を入れてください"),
-            ("2", "電源ボタンを2秒長押ししてください"),
+            ("1", dialogs::press_power_button(language)),
+            ("2", dialogs::hold_power_button(language)),
         ]
         .into_iter()
         .enumerate()
@@ -246,7 +249,12 @@ fn steps(ui: &mut egui::Ui, view: &PairingView) {
     }
 }
 
-fn offline(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<PairingAction> {
+fn offline(
+    ui: &mut egui::Ui,
+    language: Language,
+    view: &PairingView,
+    tail_length: usize,
+) -> Option<PairingAction> {
     if view.offline.is_empty() || !view.unpair_available() {
         return None;
     }
@@ -256,6 +264,7 @@ fn offline(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<
         Sense::hover(),
     );
     ui.painter().rect_filled(area, 6, PANEL_2);
+    let remove_label = common::unpair(language);
     let mut action = None;
     for (index, entry) in view.offline.iter().enumerate() {
         let row = Rect::from_min_size(
@@ -299,6 +308,7 @@ fn offline(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<
             );
             super::unpair::busy(
                 ui,
+                language,
                 bounds,
                 16.0,
                 ("offline", entry.slot.index(), entry.rev.0),
@@ -312,7 +322,8 @@ fn offline(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<
                     .with(("offline-unpair", entry.slot.index(), entry.rev.0)),
                 Sense::click(),
             );
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, REMOVE));
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, remove_label));
             ui.painter().rect(
                 bounds,
                 6,
@@ -327,7 +338,7 @@ fn offline(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<
             ui.painter().text(
                 bounds.center(),
                 Align2::CENTER_CENTER,
-                REMOVE,
+                remove_label,
                 font(13.0, true),
                 INK,
             );
@@ -342,6 +353,7 @@ fn offline(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<
 
 fn cards(
     ui: &mut egui::Ui,
+    language: Language,
     view: &PairingView,
     tail_length: usize,
     motion: &crate::ui::pairing::CardMotion,
@@ -384,10 +396,16 @@ fn cards(
         let button = Rect::from_min_size(bounds.right_top() + vec2(-28.0, 4.0), vec2(24.0, 24.0));
         match crate::ui::pairing::tracker_control(tracker) {
             UnpairControl::Busy => {
-                super::unpair::busy(&mut card_ui, button, 16.0, ("card", tracker.rev.0));
+                super::unpair::busy(
+                    &mut card_ui,
+                    language,
+                    button,
+                    16.0,
+                    ("card", tracker.rev.0),
+                );
             }
             UnpairControl::Ready(remove) => {
-                if unpair_button(&mut card_ui, button, tracker.rev.0) {
+                if unpair_button(&mut card_ui, language, button, tracker.rev.0) {
                     action = Some(remove);
                 }
             }
@@ -484,16 +502,17 @@ fn slot_serial_job(serial: &openut_core::tracker::Serial, tail_length: usize) ->
     serial_job(Some(serial), tail_length, SLOT_WIDTH - 16.0)
 }
 
-fn unpair_button(ui: &mut egui::Ui, bounds: Rect, revision: u64) -> bool {
+fn unpair_button(ui: &mut egui::Ui, language: Language, bounds: Rect, revision: u64) -> bool {
+    let name = common::unpair(language);
     let response = hover_text(
         ui.interact(
             bounds,
             ui.scope_id().with(("unpair", revision)),
             Sense::click(),
         ),
-        REMOVE,
+        name,
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, REMOVE));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if response.hovered() {
         ui.painter().rect_filled(bounds, 4, LINE);
     }
@@ -561,6 +580,10 @@ mod tests {
     use super::*;
     use openut_runtime::pairing::PairingNotice;
 
+    const JA: Language = Language::Ja;
+    const TITLE: &str = "トラッカーのペアリング";
+    const REMOVE: &str = "ペアリングを解除";
+
     #[test]
     fn full_pairing_serials_use_regular_prefix_bold_suffix_and_bounded_wrapping() {
         use egui::epaint::text::ByteRangeExt;
@@ -623,7 +646,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    cards(ui, &view, 4, &Default::default(), 0.0, false);
+                    cards(ui, JA, &view, 4, &Default::default(), 0.0, false);
                 },
             );
             output.textures_delta.clear();
@@ -711,10 +734,10 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    steps(ui, view);
-                    offline(ui, view, 4);
+                    steps(ui, JA, view);
+                    offline(ui, JA, view, 4);
                     if !view.trackers.is_empty() || view.waiting {
-                        cards(ui, view, 4, &Default::default(), 0.0, false);
+                        cards(ui, JA, view, 4, &Default::default(), 0.0, false);
                     }
                 },
             );
@@ -735,7 +758,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    admission(ui, view, 4, &mut Default::default(), false, false);
+                    admission(ui, JA, view, 4, &mut Default::default(), false, false);
                 },
             );
             output.textures_delta.clear();
@@ -998,9 +1021,9 @@ mod tests {
                     },
                     |ui| {
                         action = if offline_list {
-                            offline(ui, &view, 4)
+                            offline(ui, JA, &view, 4)
                         } else {
-                            cards(ui, &view, 4, &Default::default(), 0.0, false)
+                            cards(ui, JA, &view, 4, &Default::default(), 0.0, false)
                         };
                     },
                 );
@@ -1325,13 +1348,13 @@ mod tests {
             Conflict::Unpair,
         ] {
             assert_eq!(
-                reason_text(Problem::Blocked(PairingBlock::Conflict(conflict))),
-                Some(crate::ui::operation_reason::conflict(conflict))
+                reason_text(JA, Problem::Blocked(PairingBlock::Conflict(conflict))),
+                Some(text::operation_running(JA, conflict))
             );
         }
         assert_eq!(
-            reason_text(Problem::Blocked(PairingBlock::DongleStopped)),
-            Some(crate::ui::operation_reason::DONGLE_STOPPED)
+            reason_text(JA, Problem::Blocked(PairingBlock::DongleStopped)),
+            Some(text::dongle_stopped(JA))
         );
     }
 
@@ -1340,7 +1363,12 @@ mod tests {
         let context = egui::Context::default();
         let mut closed = false;
         let mut output = context.run_ui(Default::default(), |ui| {
-            closed = reason(ui, Problem::Blocked(PairingBlock::FeatureUnavailable), true);
+            closed = reason(
+                ui,
+                JA,
+                Problem::Blocked(PairingBlock::FeatureUnavailable),
+                true,
+            );
         });
         output.textures_delta.clear();
         assert!(closed);
@@ -1384,8 +1412,8 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    cards(ui, &view, 4, &Default::default(), 0.0, false);
-                    offline(ui, &view, 4);
+                    cards(ui, JA, &view, 4, &Default::default(), 0.0, false);
+                    offline(ui, JA, &view, 4);
                 },
             );
             output.textures_delta.clear();
@@ -1404,29 +1432,29 @@ mod tests {
     #[test]
     fn latched_safety_reasons_explain_the_cause_and_restart_instead_of_trial_flags() {
         for block in [PairingBlock::CaptureOverflow, PairingBlock::HubAppeared] {
-            let (title, body) = reason_text(Problem::Blocked(block)).unwrap();
+            let (title, body) = reason_text(JA, Problem::Blocked(block)).unwrap();
             assert!(title.contains("操作を止めています"));
             assert!(body.contains("OpenUT") && body.contains("再起動してください"));
             assert!(!body.contains("--try"));
         }
         assert!(
-            reason_text(Problem::Blocked(PairingBlock::CaptureOverflow))
+            reason_text(JA, Problem::Blocked(PairingBlock::CaptureOverflow))
                 .unwrap()
                 .0
                 .contains("ドングルとの通信に問題が起きたので")
         );
         assert!(
-            reason_text(Problem::Blocked(PairingBlock::HubAppeared))
+            reason_text(JA, Problem::Blocked(PairingBlock::HubAppeared))
                 .unwrap()
                 .1
                 .contains("VIVE Hubを終了")
         );
         assert_eq!(
-            reason_text(Problem::Blocked(PairingBlock::FeatureUnavailable)),
+            reason_text(JA, Problem::Blocked(PairingBlock::FeatureUnavailable)),
             None
         );
         assert_eq!(
-            reason_text(Problem::Blocked(PairingBlock::HubRunning))
+            reason_text(JA, Problem::Blocked(PairingBlock::HubRunning))
                 .unwrap()
                 .1,
             "VIVE Hubを終了してから、やり直してください"
