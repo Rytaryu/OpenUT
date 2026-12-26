@@ -13,3 +13,7 @@ src/run/recording/worker/fixtures/*.txt -text
 # Keep captured CLI output bytes unchanged on every checkout.
 tests/fixtures/motion-eval-legacy/*.expected -text
 tests/fixtures/motion-turn-legacy/*.expected -text
+
+# Keep the trusted root and the published attestations as they were distributed.
+src/update/provenance/trusted_root.json -text
+src/update/provenance/testdata/*.json -text

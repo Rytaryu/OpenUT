@@ -7,8 +7,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-  changelogSection, draftArguments, installerMetadata, isPrerelease, isReleaseVersion, main, parseVerifiedFile,
-  prepareRelease, releaseNotes, validateChecksum, validateVersionOutput,
+  attestationArguments, changelogSection, checkTrustedRoot, compareVersions, confirmWithRetry, draftArguments,
+  earlierTrustedRoots, installerMetadata, isPrerelease, isReleaseVersion, main, manualUpdateThrough, parseVerifiedFile,
+  prepareRelease, publicTrustedRoot, releaseNotes, validateChecksum, validateVersionOutput,
 } from './release-check.mjs';
 
 const version = '0.1.0';
@@ -18,7 +19,9 @@ const checked = {
 };
 const changelog = '# Changelog\n\n## 0.1.1\nNext.\n\n## 0.1.0\nCurrent.\n\n## 0.0.0\nOld.\n';
 const inputs = () => ({ tag: `v${version}`, version, mainAncestor: true, changelog, verified: checked });
-const plan = () => prepareRelease(inputs());
+// `earlier-releases` adds the last value between the preflight and the notes.
+const checkedPlan = values => ({ ...prepareRelease(values), manual_update_through: null });
+const plan = () => checkedPlan(inputs());
 const output = `OpenUT ${version}\nコミット abc1234\n種類 リリース\n使える機能 なし（読むだけ）\n`;
 const digest = 'a'.repeat(64);
 const checksum = `${digest}  OpenUT-${version}-windows-x64-setup.exe\n`;
@@ -92,7 +95,7 @@ test('all five pre-build requirements independently stop a candidate', () => {
   for (const changes of invalid) {
     assert.throws(() => prepareRelease({ ...inputs(), ...changes }), undefined, JSON.stringify(changes));
   }
-  assert.deepEqual(plan(), {
+  assert.deepEqual(prepareRelease(inputs()), {
     tag: `v${version}`, version, prerelease: true,
     folder: `OpenUT-${version}`, installer: `OpenUT-${version}-windows-x64-setup.exe`,
     output_base_name: `OpenUT-${version}-windows-x64-setup`, version_info_version: '0.1.0.0',
@@ -169,7 +172,7 @@ test('checksums contain only the installer basename and a standard GNU mode mark
 
 test('update notes follow the published v0.1.1 headings, report placement and environment table', () => {
   const next = '0.1.3';
-  const candidate = prepareRelease({ ...inputs(), tag: `v${next}`, version: next,
+  const candidate = checkedPlan({ ...inputs(), tag: `v${next}`, version: next,
     changelog: `## 0.1.4\nFuture.\n\n## ${next}\n\n### 変更点\n\n- Changed.\n\n### 既知の問題\n\n- Still under investigation.\n\n## 0.1.2\nOld.\n` });
   const notes = releaseNotes(candidate, notesTemplate, output.replace(version, next), checksum.replace(version, next));
   assert.deepEqual(notes.match(/^#+ .+$/gm), [
@@ -198,7 +201,7 @@ test('the initial release omits update instructions but stable releases still in
   assert.ok(first.startsWith('## インストール方法\n'));
   assert.ok(!first.includes('## 更新方法'));
   assert.ok(!first.includes('更新して再起動'));
-  const stable = prepareRelease({ ...inputs(), version: '1.0.0', tag: 'v1.0.0', changelog: '## 1.0.0\nStable.' });
+  const stable = checkedPlan({ ...inputs(), version: '1.0.0', tag: 'v1.0.0', changelog: '## 1.0.0\nStable.' });
   assert.ok(releaseNotes(stable, notesTemplate, output.replace(version, '1.0.0'), checksum.replace(version, '1.0.0'))
     .startsWith('## 更新方法\n'));
 });
@@ -213,6 +216,8 @@ test('notes keep environment values readable and validate unprinted version and 
   assert.ok(notes.includes('| HMD | Example &#124; Headset (VR) |'));
   assert.throws(() => releaseNotes(plan(), ' ', output, checksum), /template is missing/);
   assert.throws(() => releaseNotes(plan(), 'No changelog placeholder.', output, checksum), /template is missing/);
+  assert.throws(() => releaseNotes(plan(), notesTemplate.replace(/^.*\n\n/, ''), output, checksum), /template is missing/);
+  assert.throws(() => releaseNotes(prepareRelease(inputs()), notesTemplate, output, checksum), /were not checked/);
   assert.throws(() => releaseNotes({ ...plan(), installer: 'OpenUT-1.2.3-windows-x64-setup.exe' }, notesTemplate, output, checksum));
   assert.throws(() => releaseNotes(plan(), notesTemplate, output.replace(version, '0.0.0'), checksum));
   assert.throws(() => releaseNotes(plan(), notesTemplate, output, checksum.replace(digest, 'bad')));
@@ -220,7 +225,7 @@ test('notes keep environment values readable and validate unprinted version and 
 
 test('the current changelog produces release-level headings without claiming new hardware verification', () => {
   const current = '0.1.2';
-  const candidate = prepareRelease({ ...inputs(), tag: `v${current}`, version: current,
+  const candidate = checkedPlan({ ...inputs(), tag: `v${current}`, version: current,
     changelog: readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8') });
   const notes = releaseNotes(candidate, notesTemplate, output.replace(version, current), checksum.replace(version, current));
   assert.deepEqual(notes.match(/^#+ .+$/gm), [
@@ -234,14 +239,16 @@ test('the current changelog produces release-level headings without claiming new
 test('release drafts use tag titles without creating tags or publishing and keep the version release channel', () => {
   const beta = draftArguments({ ...plan(), prerelease: false }, 'notes.md');
   assert.deepEqual(beta, ['release', 'create', `v${version}`, '--draft', '--verify-tag',
-    '--title', `OpenUT v${version}`, '--notes-file', 'notes.md', plan().installer, `${plan().installer}.sha256`, '--prerelease']);
+    '--title', `OpenUT v${version}`, '--notes-file', 'notes.md', plan().installer, `${plan().installer}.sha256`,
+    `${plan().installer}.sigstore.json`, '--prerelease']);
   assert.deepEqual(beta.slice(beta.indexOf('--notes-file') + 2).filter(value => value !== '--prerelease'),
-    [plan().installer, `${plan().installer}.sha256`]);
+    [plan().installer, `${plan().installer}.sha256`, `${plan().installer}.sigstore.json`]);
   const stable = prepareRelease({ ...inputs(), tag: 'v1.0.0', version: '1.0.0', changelog: '## 1.0.0\nStable.' });
   assert.equal(stable.prerelease, false);
   assert.deepEqual(draftArguments(stable, 'notes.md'), [
     'release', 'create', 'v1.0.0', '--draft', '--verify-tag', '--title', 'OpenUT v1.0.0',
     '--notes-file', 'notes.md', 'OpenUT-1.0.0-windows-x64-setup.exe', 'OpenUT-1.0.0-windows-x64-setup.exe.sha256',
+    'OpenUT-1.0.0-windows-x64-setup.exe.sigstore.json',
   ]);
   for (const next of ['0.1.1', '0.1.5', '0.2.0', '1.1.0-rc.1']) {
     const candidate = prepareRelease({ ...inputs(), tag: `v${next}`, version: next, changelog: `## ${next}\nNext.` });
@@ -257,16 +264,121 @@ test('release drafts use tag titles without creating tags or publishing and keep
   assert.throws(() => draftArguments({ ...plan(), tag: 'v1.2.3' }, 'notes.md'));
 });
 
+test('versions follow SemVer precedence', () => {
+  const ascending = ['0.1.9', '0.1.10', '0.2.0-alpha', '0.2.0-alpha.1', '0.2.0-beta', '0.2.0-beta.2', '0.2.0-beta.10',
+    '0.2.0-beta.x', '0.2.0-rc-1', '0.2.0', '0.10.0', '1.0.0-0', '1.0.0'];
+  for (const [left, a] of ascending.entries()) {
+    for (const [right, b] of ascending.entries()) {
+      assert.equal(Math.sign(compareVersions(a, b)), Math.sign(left - right), `${a} ${b}`);
+    }
+  }
+});
+
+const publicRoot = { mediaType: 'synthetic', tlogs: [{ baseUrl: 'https://rekor.sigstore.dev', logId: { keyId: 'one' } }],
+  certificateAuthorities: [{ uri: 'https://fulcio.example' }] };
+const privateRoot = { mediaType: 'synthetic', certificateAuthorities: [{ uri: 'private.example' }] };
+const lines = (...roots) => roots.map(root => `${JSON.stringify(root)}\n`).join('');
+
+test('the embedded trusted root must equal the public root that gh prints', () => {
+  const reordered = Object.fromEntries(Object.entries(publicRoot).reverse());
+  const embedded = JSON.stringify(reordered, null, 2);
+  assert.deepEqual(publicTrustedRoot(lines(privateRoot, publicRoot)), publicRoot);
+  checkTrustedRoot(embedded, lines(publicRoot, privateRoot));
+  checkTrustedRoot(embedded, lines(privateRoot, publicRoot).replaceAll('\n', '\r\n'));
+  const renewed = { ...publicRoot, tlogs: [...publicRoot.tlogs, { baseUrl: 'https://log.example' }] };
+  assert.throws(() => checkTrustedRoot(embedded, lines(renewed, privateRoot)), /outdated: first merge a pull request/);
+  for (const output of ['', lines(privateRoot), lines(publicRoot, publicRoot)]) {
+    assert.throws(() => checkTrustedRoot(embedded, output), /exactly one trusted root/);
+  }
+  assert.throws(() => checkTrustedRoot(embedded, 'not JSON\n'));
+});
+
+test('the attached attestation is verified for this workflow, repository and tag', () => {
+  const args = attestationArguments(plan());
+  assert.deepEqual(args, ['attestation', 'verify', plan().installer, '--repo', 'Rytaryu/OpenUT',
+    '--signer-workflow', 'Rytaryu/OpenUT/.github/workflows/release.yml', '--source-ref', `refs/tags/v${version}`,
+    '--bundle', `${plan().installer}.sigstore.json`]);
+  assert.deepEqual(attestationArguments(plan(), 'root.jsonl'), [...args, '--custom-trusted-root', 'root.jsonl']);
+  assert.throws(() => attestationArguments({ ...plan(), tag: 'v1.2.3' }));
+});
+
+test('only a clock behind the log is retried, at most three times', () => {
+  const attempt = (...codes) => {
+    const waits = [];
+    let calls = 0;
+    const run = () => codes[calls++];
+    const result = () => confirmWithRetry(run, milliseconds => waits.push(milliseconds));
+    return { result, state: () => [calls, waits] };
+  };
+  for (const [codes, calls, waits] of [[[0], 1, []], [[31, 0], 2, [10_000]], [[31, 31, 0], 3, [10_000, 10_000]]]) {
+    const { result, state } = attempt(...codes);
+    result();
+    assert.deepEqual(state(), [calls, waits]);
+  }
+  for (const [codes, calls] of [[[31, 31, 31, 0], 3], [[30, 0], 1], [[32, 0], 1], [[31, 30, 0], 2], [[null], 1]]) {
+    const { result, state } = attempt(...codes);
+    assert.throws(result, /did not confirm/);
+    assert.equal(state()[0], calls);
+  }
+});
+
+test('earlier releases are grouped by the root they embedded', () => {
+  const old = JSON.stringify(publicRoot, null, 2);
+  const groups = earlierTrustedRoots('0.4.0', [
+    { tag: 'v0.1.6', root: null },
+    { tag: 'v0.3.0', root: old },
+    { tag: 'v0.3.1', root: JSON.stringify(publicRoot) },
+    { tag: 'v0.3.2', root: JSON.stringify(privateRoot) },
+    { tag: 'v0.4.0', root: old },
+    { tag: 'v0.5.0', root: old },
+    { tag: 'vnext', root: old },
+  ]);
+  assert.deepEqual(groups, [
+    { root: JSON.stringify(publicRoot), versions: ['0.3.0', '0.3.1'] },
+    { root: JSON.stringify(privateRoot), versions: ['0.3.2'] },
+  ]);
+  assert.ok(groups.every(({ root }) => !root.includes('\n')), 'gh reads one root per line');
+  assert.deepEqual(earlierTrustedRoots('0.2.0', [{ tag: 'v0.1.6', root: null }]), []);
+});
+
+test('the newest earlier release that cannot confirm the new one is reported', () => {
+  const groups = [
+    { root: 'old', versions: ['0.3.0', '0.3.10', '0.3.9'] },
+    { root: 'older', versions: ['0.2.0'] },
+    { root: 'current', versions: ['0.4.0'] },
+  ];
+  assert.equal(manualUpdateThrough(groups, () => true), null);
+  assert.equal(manualUpdateThrough([], () => false), null);
+  assert.equal(manualUpdateThrough(groups, root => root !== 'older'), '0.2.0');
+  assert.equal(manualUpdateThrough(groups, root => root === 'current'), '0.3.10');
+});
+
+test('the notes start with the manual update only when an earlier release needs it', () => {
+  const next = '0.4.0';
+  const candidate = checkedPlan({ ...inputs(), tag: `v${next}`, version: next, changelog: `## ${next}\n\n- Changed.\n` });
+  const notes = through => releaseNotes({ ...candidate, manual_update_through: through }, notesTemplate,
+    output.replace(version, next), checksum.replace(version, next));
+  const usual = notes(null);
+  assert.ok(usual.startsWith('## 更新方法\n'));
+  assert.ok(!usual.includes('以前をお使いの場合は'));
+  assert.equal(notes('0.3.10'), 'OpenUT 0.3.10 以前をお使いの場合は、アプリ内から更新できません。'
+    + `インストーラーをダウンロードして、上書きインストールしてください。\n\n${usual}`);
+  for (const invalid of [undefined, '', 'v0.3.10']) assert.throws(() => notes(invalid), /were not checked/);
+});
+
 test('the obsolete readme CLI is rejected before reading a plan or writing a file', () => {
   assert.throws(() => main(['readme', 'missing-plan.json', 'template.txt', 'output.txt']), /usage:/);
 });
 
-test('the workflow checks before building and verifies the attestation before creating a draft', () => {
+test('the workflow checks the root before building and verifies the attestation before creating a draft', () => {
   const workflow = readFileSync(new URL('../workflows/release.yml', import.meta.url), 'utf8');
-  const ordered = ['release-check.mjs preflight', 'cargo build --release', 'release-check.mjs version',
+  const ordered = ['release-check.mjs preflight', 'release-check.mjs trusted-root', 'cargo build --release', 'release-check.mjs version',
     'Build and smoke-test the installer', 'Calculate the installer checksum', 'release-checksum.sh',
     'Attest the installer build provenance', 'actions/attest@v4',
-    'Verify provenance before creating a draft', 'gh attestation verify', 'release-check.mjs draft'];
+    'Verify provenance before creating a draft', 'gh attestation verify',
+    'cp "$BUNDLE" "$RELEASE_INSTALLER.sigstore.json"', 'release-check.mjs attestation',
+    'release-check.mjs application', 'release-check.mjs earlier-releases',
+    'release-check.mjs notes', 'release-check.mjs draft'];
   let position = -1;
   for (const text of ordered) {
     const next = workflow.indexOf(text, position + 1);
@@ -279,6 +391,9 @@ test('the workflow checks before building and verifies the attestation before cr
   const jobPermissions = workflow.match(/    permissions:\n((?:      .+\n)+)/)?.[1];
   assert.equal(jobPermissions, '      contents: write\n      id-token: write\n      attestations: write\n');
   assert.match(workflow, /create-storage-record: false/);
+  assert.match(workflow, /^        id: attest\n        uses: actions\/attest@v4$/m);
+  assert.match(workflow, /^          BUNDLE: \$\{\{ steps\.attest\.outputs\.bundle-path \}\}$/m);
+  assert.doesNotMatch(workflow, /continue-on-error|\|\| true/);
   assert.match(workflow, /subject-path: dist\/\$\{\{ steps\.plan\.outputs\.installer \}\}/);
   assert.doesNotMatch(workflow, /release-check\.mjs readme|Compress-Archive|RELEASE_ZIP|plan\.outputs\.zip/);
   assert.match(workflow, /--signer-workflow Rytaryu\/OpenUT\/\.github\/workflows\/release\.yml/);

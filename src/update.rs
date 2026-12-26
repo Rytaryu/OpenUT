@@ -8,6 +8,7 @@ use serde_json::Value;
 
 pub mod install;
 pub mod install_io;
+pub mod provenance;
 
 pub const RELEASES_URL: &str = "https://api.github.com/repos/Rytaryu/OpenUT/releases?per_page=20";
 pub const RELEASES_PAGE: &str = "https://github.com/Rytaryu/OpenUT/releases";

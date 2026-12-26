@@ -12,10 +12,13 @@ const accesskitPackages = [
   'accesskit_windows-0.35.2',
   'accesskit_winit-0.34.2',
 ];
+const sigstorePackages = ['bundle', 'crypto', 'merkle', 'rekor', 'trust-root', 'tsa', 'types', 'verify'];
 const generatedBindings = new Set(['gl_generator-0.14.0', 'khronos_api-3.1.0']);
 const fallbackGroups = new Map([
   ...eguiPackages.map(crate => [crate + '-0.37.0', 'egui-0.37.0']),
   ...accesskitPackages.map(crate => [crate, 'accesskit-0.25.2']),
+  ...sigstorePackages.map(name => [`sigstore-${name}-0.18.0`, 'sigstore-0.18.0']),
+  ['cms-0.2.3', 'cms-0.2.3'],
   ...['profiling-1.0.18', ...generatedBindings].map(crate => [crate, crate]),
 ]);
 const additionalLicenses = new Map([
