@@ -181,7 +181,7 @@ fn lost_and_recovered_setup_text_fits_minimum_windows_with_system_fonts() {
                         "トラッカーが位置を見失いました"
                     );
                     assert_eq!(
-                        screen.detail.unwrap().replace('|', ""),
+                        screen.detail.as_deref().unwrap().replace('|', ""),
                         "胸の高さで、トラッカーをコンピューターに向けて、動かさずに持ってください"
                     );
                     assert!(screen.hint.is_none());
@@ -212,7 +212,7 @@ fn lost_and_recovered_setup_text_fits_minimum_windows_with_system_fonts() {
                 );
                 for (kind, source) in [
                     ("heading", Some(screen.heading.as_ref())),
-                    ("detail", screen.detail),
+                    ("detail", screen.detail.as_deref()),
                     ("hint", screen.hint),
                 ] {
                     if let Some(source) = source {

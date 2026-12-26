@@ -637,6 +637,7 @@ mod tests {
                 },
                 |ui| {
                     action = draw(
+                        Language::Ja,
                         ui,
                         view,
                         None,
