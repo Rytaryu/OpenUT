@@ -10,13 +10,15 @@ use openut_space::estimate::{
     EstimateOutput, Estimator, EventKind, Params, Phase, PriorSnapshot, Reason,
 };
 
-use crate::motion_record::{ReadError, Reader, Row};
+use crate::motion_record::{ReadError, Row};
 
 use super::comparison::VariantSettings;
 use super::replay::{Context, Converted, Key, exceeds, new_estimator};
 use super::report::Distribution;
 use super::select::base;
 use super::{Options, Variant, prior};
+#[cfg(test)]
+use crate::motion_record::Reader;
 use report::{AwayTime, Entry, Label, LabelMetrics, RunawayReport, Summary};
 
 const SECOND: u64 = 1_000_000;
@@ -246,7 +248,7 @@ fn raw_night(path: &Path, label_far_m: f64) -> Result<RawNight, ReadError> {
     let mut context = Context::default();
     // Labels never use a variant's parameters, priors, outputs, or detections.
     let mut fixed = Estimator::new(Params::default()).map_err(|_| ReadError::InvalidInput)?;
-    let mut reader = Reader::open(path)?;
+    let mut reader = super::parallel::open(path)?;
     let mut origin = None;
     let mut last = 0;
     let mut trackers: BTreeMap<Key, RawTracker> = BTreeMap::new();
@@ -591,7 +593,7 @@ fn variant_night(
     // A stop then lasts through losses, and ends only when the estimator says
     // so. With 0 it ends at the first pose which is not tracked.
     let lasting = variant.params.runaway_return == 1.0;
-    let mut reader = Reader::open(path)?;
+    let mut reader = super::parallel::open(path)?;
     let mut trackers: BTreeMap<Key, VariantTracker> = BTreeMap::new();
     let mut history: VecDeque<(u64, Vec3)> = VecDeque::new();
     let mut replaced_s = 0.0;
@@ -828,18 +830,7 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
     } else {
         options.variants.clone()
     };
-    let priors = variants
-        .iter()
-        .map(|variant| {
-            options
-                .prior
-                .map(|mode| {
-                    prior::recordings(options, variant)
-                        .map(|records| prior::inputs(&records, mode, options.prior_swap))
-                })
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let priors = prior::nights(options, &variants)?;
     let mut result = RunawayReport {
         recordings: options.paths.len(),
         label_far_m: options.runaway_label_far_m,
@@ -848,13 +839,18 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
         ..RunawayReport::default()
     };
     let mut totals = BTreeMap::<String, Totals>::new();
-    for (night_index, path) in options.paths.iter().enumerate() {
-        let mut raw = raw_night(path, options.runaway_label_far_m)?;
-        let offset = result.labels.len();
+    let mut raws = super::parallel::map_ordered(&options.paths, options.jobs, |path| {
+        raw_night(path, options.runaway_label_far_m)
+    })?;
+    let mut label_count = 0;
+    for raw in &mut raws {
         for (i, label) in raw.labels.iter_mut().enumerate() {
-            label.id = offset + i + 1;
+            label.id = label_count + i + 1;
         }
-        let mut labels: Vec<_> = raw
+        label_count += raw.labels.len();
+    }
+    let label_rows = |night_index: usize, raw: &RawNight| -> Vec<Label> {
+        let labels: Vec<_> = raw
             .labels
             .iter()
             .map(|label| Label {
@@ -871,6 +867,30 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
                     .collect(),
             })
             .collect();
+        labels
+    };
+    let tasks: Vec<_> = (0..options.paths.len())
+        .flat_map(|night| (0..variants.len()).map(move |variant| (night, variant)))
+        .collect();
+    let evaluated = super::parallel::map_ordered(&tasks, options.jobs, |&(night, variant)| {
+        let mut labels = label_rows(night, &raws[night]);
+        let mut entries = Vec::new();
+        let result = variant_night(
+            &options.paths[night],
+            options,
+            &variants[variant],
+            priors[variant]
+                .as_ref()
+                .and_then(|inputs| inputs.get(night)),
+            (night + 1, &raws[night]),
+            &mut labels,
+            &mut entries,
+        )?;
+        Ok((labels, entries, result))
+    })?;
+    let mut evaluated = evaluated.into_iter();
+    for (night_index, raw) in raws.iter().enumerate() {
+        let mut labels = label_rows(night_index, raw);
         result.skipped.malformed_lines += raw.skipped.malformed_lines;
         result.skipped.unknown_types += raw.skipped.unknown_types;
         result.skipped.unknown_fields += raw.skipped.unknown_fields;
@@ -882,16 +902,16 @@ pub(super) fn evaluate(options: &Options) -> Result<RunawayReport, ReadError> {
                 .iter()
                 .map(|(key, away)| away.row(night_index + 1, *key, None)),
         );
-        for (index, variant) in variants.iter().enumerate() {
-            let night = variant_night(
-                path,
-                options,
-                variant,
-                priors[index].as_ref().map(|nights| &nights[night_index]),
-                (night_index + 1, &raw),
-                &mut labels,
-                &mut result.entries,
-            )?;
+        for variant in &variants {
+            let Some((observed, entries, night)) = evaluated.next() else {
+                return Err(ReadError::InvalidInput);
+            };
+            for (label, mut observed) in labels.iter_mut().zip(observed) {
+                if let Some(metrics) = observed.variants.remove(&variant.name) {
+                    label.variants.insert(variant.name.clone(), metrics);
+                }
+            }
+            result.entries.extend(entries);
             result.away.extend(night.away);
             let totals = totals.entry(variant.name.clone()).or_default();
             totals.replaced_s += night.replaced_s;

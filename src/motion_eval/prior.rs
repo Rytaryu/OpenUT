@@ -5,6 +5,7 @@ use openut_space::estimate::{Method, Part, PriorSnapshot, SubsetPrior};
 use super::{Options, PriorMode, Variant, replay};
 use crate::motion_record::ReadError;
 
+#[cfg(test)]
 pub(super) fn recordings(
     options: &Options,
     variant: &Variant,
@@ -12,11 +13,9 @@ pub(super) fn recordings(
     if variant.method != Method::Ridge || variant.params.prior == 0.0 {
         return Ok(vec![PriorSnapshot::default(); options.paths.len()]);
     }
-    options
-        .paths
-        .iter()
-        .map(|path| replay::record_prior(path, options, variant))
-        .collect()
+    super::parallel::map_ordered(&options.paths, options.jobs, |path| {
+        replay::record_prior(path, options, variant)
+    })
 }
 
 /// The snapshot of each night for every variant; `None` without `--prior`.
@@ -24,18 +23,28 @@ pub(super) fn nights(
     options: &Options,
     variants: &[Variant],
 ) -> Result<Vec<Option<Vec<PriorSnapshot>>>, ReadError> {
-    variants
+    let Some(mode) = options.prior else {
+        return Ok(vec![None; variants.len()]);
+    };
+    let tasks: Vec<_> = variants
         .iter()
-        .map(|variant| {
-            options
-                .prior
-                .map(|mode| {
-                    recordings(options, variant)
-                        .map(|records| inputs(&records, mode, options.prior_swap))
-                })
-                .transpose()
+        .flat_map(|variant| options.paths.iter().map(move |path| (variant, path)))
+        .collect();
+    let records = super::parallel::map_ordered(&tasks, options.jobs, |&(variant, path)| {
+        if variant.method != Method::Ridge || variant.params.prior == 0.0 {
+            Ok(PriorSnapshot::default())
+        } else {
+            replay::record_prior(path, options, variant)
+        }
+    })?;
+    let mut records = records.into_iter();
+    Ok(variants
+        .iter()
+        .map(|_| {
+            let nights: Vec<_> = records.by_ref().take(options.paths.len()).collect();
+            Some(inputs(&nights, mode, options.prior_swap))
         })
-        .collect()
+        .collect())
 }
 
 /// Resolve each anatomical part independently, just as a runtime save preserves

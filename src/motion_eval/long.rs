@@ -268,19 +268,30 @@ pub(super) fn evaluate(options: &Options) -> Result<LongReport, ReadError> {
         options.variants.clone()
     };
     let priors = prior::nights(options, &variants)?;
-    let mut nights = Vec::new();
-    for (index, path) in options.paths.iter().enumerate() {
-        let plan = plan::plan(path, &options.long_settings)?;
-        let results = variants
-            .iter()
-            .zip(&priors)
-            .map(|(variant, priors)| {
-                let prior = priors.as_ref().and_then(|nights| nights.get(index));
-                masked::replay(path, options, variant, prior, &plan, &mut |_| {})
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        nights.push((plan, results));
-    }
+    let plans = super::parallel::map_ordered(&options.paths, options.jobs, |path| {
+        plan::plan(path, &options.long_settings)
+    })?;
+    let tasks: Vec<_> = (0..options.paths.len())
+        .flat_map(|night| (0..variants.len()).map(move |variant| (night, variant)))
+        .collect();
+    let results = super::parallel::map_ordered(&tasks, options.jobs, |&(night, variant)| {
+        let prior = priors[variant]
+            .as_ref()
+            .and_then(|inputs| inputs.get(night));
+        masked::replay(
+            &options.paths[night],
+            options,
+            &variants[variant],
+            prior,
+            &plans[night],
+            &mut |_| {},
+        )
+    })?;
+    let mut results = results.into_iter();
+    let nights: Vec<_> = plans
+        .into_iter()
+        .map(|plan| (plan, results.by_ref().take(variants.len()).collect()))
+        .collect();
     report::assemble(options, &variants, &nights)
 }
 

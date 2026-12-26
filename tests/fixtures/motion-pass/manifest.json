@@ -1,0 +1,492 @@
+{
+  "source_commit": "5485bc64adaadcfb7aac48f843be64f30b36dac8",
+  "captured_binary_sha256": "f1625eed5ce18ffbe97adcba3c5b58ae6d594ad268574bc2e05f7306d2185843",
+  "provenance": "Exact unmodified pre-LE-27 stdout/stderr. No output normalization or reconstruction. Inputs and outputs use deterministic gzip (mtime 0) to preserve raw bytes on all checkouts.",
+  "inputs": [
+    {
+      "path": "night1.jsonl.gz",
+      "bytes": 1377235,
+      "sha256": "f54bd2110d1cb04f52b21e0ad5da565d7252bcfeb92b682b13cc3f43b141b634",
+      "gzip_sha256": "96ffc7c96d9ae83a74c2cef9ac86c7fba6b87014a2cd6dfb72b84bba13c88009"
+    },
+    {
+      "path": "night2/night2-0.jsonl.gz",
+      "bytes": 691610,
+      "sha256": "3a5c860134bd678832da7fdcd67363d48ad87ae31e90b591449d3ccf1335b3e6",
+      "gzip_sha256": "c08abc15118b071354b2dc4463e5ecbb6d8192a90d162662502efbb4bab703cf"
+    },
+    {
+      "path": "night2/night2-1.jsonl.gz",
+      "bytes": 686117,
+      "sha256": "db05a9336908fa4c132d03ea999af8aca45066c1e3e23d359f3982eeb0bb6f13",
+      "gzip_sha256": "916f38e97e037822308cd8f8e1bf6d3ebfa822b5752a9c704576474c6517072b"
+    }
+  ],
+  "cases": [
+    {
+      "name": "plain-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2"
+      ],
+      "stdout": "plain-text.stdout.gz",
+      "stderr": "plain-text.stderr.gz",
+      "stdout_bytes": 26240,
+      "stdout_sha256": "b4541c00c6017c8bd5636de21d4950ddb4797bb5ac5dc1e4bc0caf1980336636"
+    },
+    {
+      "name": "plain-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--json"
+      ],
+      "stdout": "plain-json.stdout.gz",
+      "stderr": "plain-json.stderr.gz",
+      "stdout_bytes": 92982,
+      "stdout_sha256": "127951fb8971acd9b15a5bc18aa7818db30374860d579cd76df16038aea717c1"
+    },
+    {
+      "name": "variants-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn"
+      ],
+      "stdout": "variants-text.stdout.gz",
+      "stderr": "variants-text.stderr.gz",
+      "stdout_bytes": 36497,
+      "stdout_sha256": "6f67dc6a7b5b91efd90a568aa4ad9a1187f5d25eb2d4ed3c38d7379b51c16b76"
+    },
+    {
+      "name": "variants-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--json"
+      ],
+      "stdout": "variants-json.stdout.gz",
+      "stderr": "variants-json.stderr.gz",
+      "stdout_bytes": 257798,
+      "stdout_sha256": "5c6401043262e11db627ee4a0d190adfcf7ce24b70c78a1c622acde3683700a8"
+    },
+    {
+      "name": "intervals-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--intervals"
+      ],
+      "stdout": "intervals-text.stdout.gz",
+      "stderr": "intervals-text.stderr.gz",
+      "stdout_bytes": 93004,
+      "stdout_sha256": "494189d3c9c813e9b2aef010840b8d4fbf63e39f6ba2208334c147738c966e43"
+    },
+    {
+      "name": "intervals-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--intervals",
+        "--json"
+      ],
+      "stdout": "intervals-json.stdout.gz",
+      "stderr": "intervals-json.stderr.gz",
+      "stdout_bytes": 93004,
+      "stdout_sha256": "494189d3c9c813e9b2aef010840b8d4fbf63e39f6ba2208334c147738c966e43"
+    },
+    {
+      "name": "together-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--together"
+      ],
+      "stdout": "together-text.stdout.gz",
+      "stderr": "together-text.stderr.gz",
+      "stdout_bytes": 72841,
+      "stdout_sha256": "38a35cc8f4ba5734a5a69cf53a031a5652fbb6c1e74af79fc0e0feb75d0de7c1"
+    },
+    {
+      "name": "together-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--together",
+        "--json"
+      ],
+      "stdout": "together-json.stdout.gz",
+      "stderr": "together-json.stderr.gz",
+      "stdout_bytes": 515018,
+      "stdout_sha256": "ee46225da0e952b30916290a64dff20d73ea06d80eec8d3b18a04e31c66515f3"
+    },
+    {
+      "name": "cv-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "@NIGHT1",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--cv"
+      ],
+      "stdout": "cv-text.stdout.gz",
+      "stderr": "cv-text.stderr.gz",
+      "stdout_bytes": 51509,
+      "stdout_sha256": "66eb94697c23609311d854e7f7d0b770fcaedee25536be946409f237cc530cfa"
+    },
+    {
+      "name": "cv-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "@NIGHT1",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--cv",
+        "--json"
+      ],
+      "stdout": "cv-json.stdout.gz",
+      "stderr": "cv-json.stderr.gz",
+      "stdout_bytes": 374660,
+      "stdout_sha256": "ac35b5f5ff2113e722e3b1489a8221010927a39dbfad1513edc6ae58143af120"
+    },
+    {
+      "name": "chain-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--prior",
+        "chain"
+      ],
+      "stdout": "chain-text.stdout.gz",
+      "stderr": "chain-text.stderr.gz",
+      "stdout_bytes": 37310,
+      "stdout_sha256": "77901207c64b7a69ddda98fa754c82e922d562a6879ad43921650cd6c460a4b9"
+    },
+    {
+      "name": "chain-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--prior",
+        "chain",
+        "--json"
+      ],
+      "stdout": "chain-json.stdout.gz",
+      "stderr": "chain-json.stderr.gz",
+      "stdout_bytes": 261797,
+      "stdout_sha256": "d216fe1e8861a1fd0e7ffee4f215e3fada77888600e05c652af1a3d444051ad8"
+    },
+    {
+      "name": "cyclic-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--prior",
+        "cyclic",
+        "--prior-swap"
+      ],
+      "stdout": "cyclic-text.stdout.gz",
+      "stderr": "cyclic-text.stderr.gz",
+      "stdout_bytes": 37310,
+      "stdout_sha256": "77901207c64b7a69ddda98fa754c82e922d562a6879ad43921650cd6c460a4b9"
+    },
+    {
+      "name": "cyclic-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--prior",
+        "cyclic",
+        "--prior-swap",
+        "--json"
+      ],
+      "stdout": "cyclic-json.stdout.gz",
+      "stderr": "cyclic-json.stderr.gz",
+      "stdout_bytes": 261797,
+      "stdout_sha256": "d216fe1e8861a1fd0e7ffee4f215e3fada77888600e05c652af1a3d444051ad8"
+    },
+    {
+      "name": "runaways-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--runaways"
+      ],
+      "stdout": "runaways-text.stdout.gz",
+      "stderr": "runaways-text.stderr.gz",
+      "stdout_bytes": 3076,
+      "stdout_sha256": "46c012023fef820aae87a4561b3b33bd7a5597f2ed381db5d0f85232050243fd"
+    },
+    {
+      "name": "runaways-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--runaways",
+        "--json"
+      ],
+      "stdout": "runaways-json.stdout.gz",
+      "stderr": "runaways-json.stderr.gz",
+      "stdout_bytes": 6909,
+      "stdout_sha256": "305c389ec45387008db09ea863d606ba6d347c4a1e4e9ce4eac78952d5d051d5"
+    },
+    {
+      "name": "long-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--long",
+        "--set",
+        "long_learn_s=1",
+        "--set",
+        "long_step_s=60",
+        "--set",
+        "long_max_s=60"
+      ],
+      "stdout": "long-text.stdout.gz",
+      "stderr": "long-text.stderr.gz",
+      "stdout_bytes": 31915,
+      "stdout_sha256": "82c70c590bffd5a45c9faba0d9894ede1928d72c42060e8b6c61229b2821bc05"
+    },
+    {
+      "name": "long-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--long",
+        "--set",
+        "long_learn_s=1",
+        "--set",
+        "long_step_s=60",
+        "--set",
+        "long_max_s=60",
+        "--json"
+      ],
+      "stdout": "long-json.stdout.gz",
+      "stderr": "long-json.stderr.gz",
+      "stdout_bytes": 213349,
+      "stdout_sha256": "25618acd2940c3504873da5a27fc34c695c9ccb16b79e9d4ef5a992396ae5d70"
+    },
+    {
+      "name": "long-intervals-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--long",
+        "--intervals",
+        "--set",
+        "long_learn_s=1",
+        "--set",
+        "long_step_s=60",
+        "--set",
+        "long_max_s=60"
+      ],
+      "stdout": "long-intervals-text.stdout.gz",
+      "stderr": "long-intervals-text.stderr.gz",
+      "stdout_bytes": 23274,
+      "stdout_sha256": "baa12ba23f42f176a136ffd6c09d1e49d8aedf20caeba6d03f2a1cc3e682c810"
+    },
+    {
+      "name": "long-intervals-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--long",
+        "--intervals",
+        "--set",
+        "long_learn_s=1",
+        "--set",
+        "long_step_s=60",
+        "--set",
+        "long_max_s=60",
+        "--json"
+      ],
+      "stdout": "long-intervals-json.stdout.gz",
+      "stderr": "long-intervals-json.stderr.gz",
+      "stdout_bytes": 23274,
+      "stdout_sha256": "baa12ba23f42f176a136ffd6c09d1e49d8aedf20caeba6d03f2a1cc3e682c810"
+    },
+    {
+      "name": "losses-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--losses"
+      ],
+      "stdout": "losses-text.stdout.gz",
+      "stderr": "losses-text.stderr.gz",
+      "stdout_bytes": 1911,
+      "stdout_sha256": "1eb9be7b145635ce3f4ef47ae528220ccfcbfc65716e774eb67e3e0780250a42"
+    },
+    {
+      "name": "losses-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--losses",
+        "--json"
+      ],
+      "stdout": "losses-json.stdout.gz",
+      "stderr": "losses-json.stderr.gz",
+      "stdout_bytes": 3670,
+      "stdout_sha256": "a1dc8320af72e3faf159022128b172eb421fe54fa2e436658c02e7d7395d32a5"
+    },
+    {
+      "name": "dense-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--dense",
+        "30",
+        "--lengths",
+        "3,10"
+      ],
+      "stdout": "dense-text.stdout.gz",
+      "stderr": "dense-text.stderr.gz",
+      "stdout_bytes": 28382,
+      "stdout_sha256": "31fc916167379e4ebc5e3031a5de59b4ac7a11e6412c58a8dc59aa2000a59976"
+    },
+    {
+      "name": "dense-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--dense",
+        "30",
+        "--lengths",
+        "3,10",
+        "--json"
+      ],
+      "stdout": "dense-json.stdout.gz",
+      "stderr": "dense-json.stderr.gz",
+      "stdout_bytes": 180175,
+      "stdout_sha256": "0cf37cf121f1812c434c499fc7cdb61c8d19f4b7434d675b8c24252c5cd44815"
+    },
+    {
+      "name": "dense-intervals-text",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--dense",
+        "30",
+        "--lengths",
+        "3,10",
+        "--intervals"
+      ],
+      "stdout": "dense-intervals-text.stdout.gz",
+      "stderr": "dense-intervals-text.stderr.gz",
+      "stdout_bytes": 63954,
+      "stdout_sha256": "79e1dfaffa3e3ebbdd8c9c417bf63e1dbc3b0a2108d361d75473a772a1a47735"
+    },
+    {
+      "name": "dense-intervals-json",
+      "args": [
+        "@NIGHT1",
+        "@NIGHT2",
+        "--variant",
+        "base=joint",
+        "--variant",
+        "ridge=ridge,gate=turn",
+        "--dense",
+        "30",
+        "--lengths",
+        "3,10",
+        "--intervals",
+        "--json"
+      ],
+      "stdout": "dense-intervals-json.stdout.gz",
+      "stderr": "dense-intervals-json.stderr.gz",
+      "stdout_bytes": 63954,
+      "stdout_sha256": "79e1dfaffa3e3ebbdd8c9c417bf63e1dbc3b0a2108d361d75473a772a1a47735"
+    }
+  ]
+}

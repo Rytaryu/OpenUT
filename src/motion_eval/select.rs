@@ -5,7 +5,7 @@ use openut_space::Vec3;
 use openut_space::estimate::Reference;
 use serde::Serialize;
 
-use crate::motion_record::{Pose, ReadError, ReadStats, Reader, Row};
+use crate::motion_record::{Pose, ReadError, ReadStats, Row};
 
 use super::replay::{Context, Converted, Key, exceeds, speed};
 
@@ -89,15 +89,34 @@ pub fn select_windows(path: &Path, length_us: u64) -> Result<Vec<GridWindow>, Re
 }
 
 pub(crate) fn select(path: &Path, length_us: u64) -> Result<Selection, ReadError> {
-    let mut reader = Reader::open(path)?;
+    select_many(path, &[length_us])?
+        .pop()
+        .ok_or(ReadError::InvalidInput)
+}
+
+/// All horizons share conversion and truth checks; each keeps its exact grid.
+pub(crate) fn select_many(path: &Path, lengths: &[u64]) -> Result<Vec<Selection>, ReadError> {
+    struct Grid {
+        length_us: u64,
+        spacing: u64,
+        cells: BTreeMap<(Key, u64), Candidate>,
+        gaps: BTreeSet<u64>,
+    }
+    let mut grids: Vec<_> = lengths
+        .iter()
+        .map(|&length_us| Grid {
+            length_us,
+            spacing: spacing_us(length_us),
+            cells: BTreeMap::new(),
+            gaps: BTreeSet::new(),
+        })
+        .collect();
+    let mut reader = super::parallel::open(path)?;
     let mut context = Context::default();
-    let mut cells: BTreeMap<(Key, u64), Candidate> = BTreeMap::new();
-    let mut gaps = BTreeSet::new();
     let mut keys = BTreeSet::new();
     let mut previous = BTreeMap::new();
     let mut origin = None;
     let mut end = 0;
-    let spacing = spacing_us(length_us);
     for record in reader.by_ref() {
         let record = match record {
             Ok(record) => record,
@@ -107,15 +126,8 @@ pub(crate) fn select(path: &Path, length_us: u64) -> Result<Selection, ReadError
         let Some(t) = record.row.t() else { continue };
         let first = *origin.get_or_insert(t);
         end = t;
-        let index = t.saturating_add(5_000_000).saturating_sub(first) / spacing;
-        let start = first.saturating_add(index.saturating_mul(spacing));
-        let in_window =
-            t <= start.saturating_add(length_us) && t >= start.saturating_sub(5_000_000);
-        if matches!(record.row, Row::Gap(_)) && in_window {
-            gaps.insert(index);
-        }
         context.observe_row(&record.row);
-        if let Row::Pose(pose) = &record.row
+        let pose = if let Row::Pose(pose) = &record.row
             && let Some(dev) = pose.dev
         {
             let key = Key(pose.slot, dev);
@@ -131,8 +143,23 @@ pub(crate) fn select(path: &Path, length_us: u64) -> Result<Selection, ReadError
             if let Some(value) = &value {
                 previous.insert(key, (t, value.truth));
             }
-            if in_window {
-                let cell = cells.entry((key, index)).or_default();
+            Some((key, flags))
+        } else {
+            None
+        };
+        for grid in &mut grids {
+            let index = t.saturating_add(5_000_000).saturating_sub(first) / grid.spacing;
+            let start = first.saturating_add(index.saturating_mul(grid.spacing));
+            let in_window =
+                t <= start.saturating_add(grid.length_us) && t >= start.saturating_sub(5_000_000);
+            if !in_window {
+                continue;
+            }
+            if matches!(record.row, Row::Gap(_)) {
+                grid.gaps.insert(index);
+            }
+            if let Some((key, flags)) = pose {
+                let cell = grid.cells.entry((key, index)).or_default();
                 cell.flags |= flags;
                 cell.first.get_or_insert(t);
                 if cell
@@ -145,63 +172,76 @@ pub(crate) fn select(path: &Path, length_us: u64) -> Result<Selection, ReadError
             }
         }
     }
-    let mut result = Selection {
-        stats: reader.stats().clone(),
-        ..Selection::default()
-    };
-    if let Some(first) = origin {
-        for key in keys {
-            let mut rejected = Rejected::default();
-            let mut windows = Vec::new();
-            let last_index = end.saturating_sub(first) / spacing;
-            let observed: Vec<_> = cells
-                .range((key, 0)..=(key, last_index))
-                .map(|((_, index), _)| *index)
-                .collect();
-            let observed_set: BTreeSet<_> = observed.iter().copied().collect();
-            rejected.coverage = last_index
-                .saturating_add(1)
-                .saturating_sub(observed.len() as u64);
-            rejected.gap = gaps
-                .range(..=last_index)
-                .filter(|index| !observed_set.contains(index))
-                .count() as u64;
-            for index in observed {
-                let start = first.saturating_add(index.saturating_mul(spacing));
-                let finish = start.saturating_add(length_us);
-                let mut cell = cells.remove(&(key, index)).unwrap_or_default();
-                if gaps.contains(&index) {
-                    cell.flags |= GAP;
+    let stats = reader.stats().clone();
+    Ok(grids
+        .into_iter()
+        .map(
+            |Grid {
+                 length_us,
+                 spacing,
+                 mut cells,
+                 gaps,
+             }| {
+                let mut result = Selection {
+                    stats: stats.clone(),
+                    ..Selection::default()
+                };
+                if let Some(first) = origin {
+                    for key in keys.iter().copied() {
+                        let mut rejected = Rejected::default();
+                        let mut windows = Vec::new();
+                        let last_index = end.saturating_sub(first) / spacing;
+                        let observed: Vec<_> = cells
+                            .range((key, 0)..=(key, last_index))
+                            .map(|((_, index), _)| *index)
+                            .collect();
+                        let observed_set: BTreeSet<_> = observed.iter().copied().collect();
+                        rejected.coverage = last_index
+                            .saturating_add(1)
+                            .saturating_sub(observed.len() as u64);
+                        rejected.gap = gaps
+                            .range(..=last_index)
+                            .filter(|index| !observed_set.contains(index))
+                            .count() as u64;
+                        for index in observed {
+                            let start = first.saturating_add(index.saturating_mul(spacing));
+                            let finish = start.saturating_add(length_us);
+                            let mut cell = cells.remove(&(key, index)).unwrap_or_default();
+                            if gaps.contains(&index) {
+                                cell.flags |= GAP;
+                            }
+                            if start < first.saturating_add(5_000_000)
+                                || finish > end
+                                || cell
+                                    .first
+                                    .is_none_or(|t| t > start.saturating_sub(4_000_000))
+                                || cell
+                                    .last
+                                    .is_none_or(|t| t.saturating_add(1_000_000) <= finish)
+                            {
+                                cell.flags |= COVERAGE;
+                            }
+                            let mut reasons = Rejected::default();
+                            reasons.mark(cell.flags);
+                            if reasons.rejected() {
+                                rejected.add(&reasons);
+                            } else {
+                                windows.push(GridWindow {
+                                    slot: key.0,
+                                    dev: key.1,
+                                    start_us: start,
+                                    end_us: finish,
+                                });
+                            }
+                        }
+                        result.windows.insert(key, windows);
+                        result.rejected.insert(key, rejected);
+                    }
                 }
-                if start < first.saturating_add(5_000_000)
-                    || finish > end
-                    || cell
-                        .first
-                        .is_none_or(|t| t > start.saturating_sub(4_000_000))
-                    || cell
-                        .last
-                        .is_none_or(|t| t.saturating_add(1_000_000) <= finish)
-                {
-                    cell.flags |= COVERAGE;
-                }
-                let mut reasons = Rejected::default();
-                reasons.mark(cell.flags);
-                if reasons.rejected() {
-                    rejected.add(&reasons);
-                } else {
-                    windows.push(GridWindow {
-                        slot: key.0,
-                        dev: key.1,
-                        start_us: start,
-                        end_us: finish,
-                    });
-                }
-            }
-            result.windows.insert(key, windows);
-            result.rejected.insert(key, rejected);
-        }
-    }
-    Ok(result)
+                result
+            },
+        )
+        .collect())
 }
 
 /// Why one recorded pose cannot serve as ground truth; zero when it can.
@@ -252,3 +292,7 @@ pub(crate) fn base(raw: i8) -> i8 {
         (raw as u8 & 15) as i8
     }
 }
+
+#[cfg(test)]
+#[path = "legacy_select.rs"]
+pub(super) mod legacy;

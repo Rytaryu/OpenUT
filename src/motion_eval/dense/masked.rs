@@ -5,7 +5,7 @@ use std::path::Path;
 
 use openut_space::estimate::{EstimateOutput, Estimator, PriorSnapshot, Reference, TrackerSample};
 
-use crate::motion_record::{ReadError, Reader, Row};
+use crate::motion_record::{ReadError, Row};
 
 use super::super::comparison::IntervalSample;
 use super::super::long::CELL;
@@ -141,7 +141,7 @@ pub(super) fn replay(
     let mut context = Context::default();
     let mut estimator = new_estimator(options, Some(variant), prior)?;
     let mut learning = Learning::default();
-    let mut reader = Reader::open(path)?;
+    let mut reader = super::super::parallel::open(path)?;
     for record in reader.by_ref() {
         let record = match record {
             Ok(record) => record,
