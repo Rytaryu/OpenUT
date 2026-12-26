@@ -2331,7 +2331,7 @@ for (const sameHead of [false, true]) {
     assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #504', '1: WAKE role:impl #504']);
     assert.deepEqual(p.labels, ['bug', 'tracking', 'role:impl']);
     assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
-    assert.equal(p.comments.filter((c) => /main と競合/.test(c.body)).length, 2);
+    assert.equal(p.comments.filter((c) => c.body.includes('<!-- handoff:conflict ')).length, 2);
   });
 
   test(`runWithRetries finishes the current conflict assignment after a single notification failure (${sameHead ? 'same head' : 'new head'})`, async () => {
@@ -2352,9 +2352,76 @@ for (const sameHead of [false, true]) {
     assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #505', '1: WAKE role:impl #505']);
     assert.deepEqual(p.labels, ['bug', 'tracking', 'role:impl']);
     assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
-    assert.equal(p.comments.filter((c) => /main と競合/.test(c.body)).length, 2);
+    assert.equal(p.comments.filter((c) => c.body.includes('<!-- handoff:conflict ')).length, 2);
   });
 }
+
+for (const change of ['resolved', 'stacked']) {
+  test(`an assigned conflict notification recovers after its original conflict is ${change}`, async () => {
+    const p = approved(508, { mergeable: false, labels: ['bug'], sha: 'a'.repeat(40) });
+    const world = fakeGitHub({ pulls: [p] });
+    await sweep(world);
+    p.sha = 'b'.repeat(40);
+    p.labels = ['bug', 'role:review'];
+    p.events.push({ event: 'labeled', label: { name: 'role:review' },
+      actor: { login: OWNER }, created_at: tick() });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(world), /502/);
+    assert.deepEqual(p.labels, ['bug', 'role:impl']);
+    if (change === 'resolved') p.mergeable = true;
+    else p.base = 'feat/lower';
+
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #508', '1: WAKE role:impl #508']);
+    assert.deepEqual(p.labels, ['bug', 'role:impl']);
+    assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
+    assert.equal(p.merged, false);
+    const completed = p.comments.filter((c) => c.body.includes('<!-- handoff:conflict '));
+    assert.equal(completed.length, 2);
+    assert.match(completed.at(-1).body, /競合修正の担当への通知を再開しました/);
+    assert.doesNotMatch(completed.at(-1).body, /main と競合していて/);
+  });
+}
+
+test('an interrupted conflict notification never crosses a head, review epoch, role or fresh snapshot', async () => {
+  for (const change of ['head', 'review', 'role', 'multiple roles', 'fresh head', 'fresh role', 'fresh trust']) {
+    const p = approved(509, { mergeable: false, labels: ['bug'], sha: 'a'.repeat(40) });
+    const world = fakeGitHub({ pulls: [p] });
+    await sweep(world);
+    p.sha = 'b'.repeat(40);
+    p.labels = ['bug', 'role:review'];
+    p.events.push({ event: 'labeled', label: { name: 'role:review' },
+      actor: { login: OWNER }, created_at: tick() });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(world), /502/);
+    p.mergeable = true;
+    if (change === 'head') p.sha = 'c'.repeat(40);
+    if (change === 'review') p.comments.push(comment(`REVIEW: REQUEST_CHANGES\n対象: ${p.sha}`, viaChatgpt));
+    if (change === 'role') p.labels = ['bug', 'role:pm'];
+    if (change === 'multiple roles') p.labels.push('role:pm');
+    let freshReads = 0;
+    let changedDuringRead = false;
+    const must = world.gh.must;
+    world.gh.must = async (method, path, body) => {
+      if (method === 'GET' && path === '/pulls/509' && ++freshReads === 2 && change.startsWith('fresh ')) {
+        changedDuringRead = true;
+        if (change === 'fresh head') p.sha = 'c'.repeat(40);
+        if (change === 'fresh role') p.labels = ['bug', 'role:pm'];
+        if (change === 'fresh trust') p.user = { login: 'stranger' };
+      }
+      return must(method, path, body);
+    };
+    const writes = world.state.calls.filter((c) => c.method !== 'GET').length;
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #509'], change);
+    assert.equal(world.state.calls.filter((c) => c.method !== 'GET').length, writes, change);
+    assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2, change);
+    assert.equal(p.merged, false, change);
+    if (change.startsWith('fresh ')) assert.equal(changedDuringRead, true, change);
+  }
+});
 
 test('a same-head conflict completion cannot use an earlier assignment after its POST is refused', async () => {
   const p = approved(506, { mergeable: false, labels: ['bug'], sha: 'a'.repeat(40) });
@@ -2381,7 +2448,7 @@ test('a same-head conflict completion cannot use an earlier assignment after its
   assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #506', '1: WAKE role:impl #506']);
   assert.deepEqual(p.labels, ['bug', 'role:impl']);
   assert.equal(p.events.filter((e) => e.event === 'labeled' && e.label.name === 'role:impl').length, 2);
-  const completions = p.comments.filter((c) => /main と競合/.test(c.body));
+  const completions = p.comments.filter((c) => c.body.includes('<!-- handoff:conflict '));
   assert.equal(completions.length, 2);
   assert.equal(new Set(completions.map((c) => c.body)).size, 2);
 });
