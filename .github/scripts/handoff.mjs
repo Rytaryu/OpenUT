@@ -840,13 +840,13 @@ export async function run({
       const requestId = publication ? `${review?.id ?? review?.created_at ?? 'initial'}-docs-${publication.id ?? publication.created_at}`
         : review?.id ?? review?.created_at ?? 'initial';
       const epoch = String(requestId).replace(/[^a-zA-Z0-9:.-]/g, '_');
-      const reviewMarker = (kind) => `<!-- handoff:${kind} ${sha} ${epoch} -->`;
+      const reviewMarker = (kind, assignment) => `<!-- handoff:${kind} ${sha} ${epoch}${assignment === undefined ? '' : ` ${assignment}`} -->`;
       const botNoted = (kind) => comments.some((c) => c.user?.login === BOT
         && (c.body ?? '').includes(reviewMarker(kind)));
       let progress = null;
       for (const c of comments.filter((item) => item.user?.login === BOT)) {
-        const m = (c.body ?? '').match(/<!-- handoff:review-(pending|verified|ready|failed|returning|blocked) (\S+) (\S+) -->/);
-        if (m?.[3] === epoch) progress = { kind: m[1], sha: m[2], at: c.created_at };
+        const m = (c.body ?? '').match(/<!-- handoff:review-(pending|verified|ready|failed|returning|blocked|conflicting|conflict) (\S+) (\S+)(?: (\d+))? -->/);
+        if (m?.[3] === epoch) progress = { kind: m[1], sha: m[2], at: c.created_at, assignment: m[4] };
       }
       // A reviewer request is explicit. Green WIP does not advance by itself,
       // and REQUEST_CHANGES cancels a request made before that review.
@@ -898,7 +898,8 @@ export async function run({
       }
       // Conflicted heads may never produce a merge-ref CodeQL analysis. Return
       // the known conflict without waiting for evidence that cannot be made.
-      if ((requested || approved) && pr.base.ref === main && pr.mergeable === false) {
+      const conflictInFlight = progress?.kind === 'conflicting' && progress.sha === sha;
+      if ((requested || approved || conflictInFlight) && pr.base.ref === main && pr.mergeable === false) {
         const fresh = await gh.must('GET', `/pulls/${n}`);
         if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha || fresh.mergeable !== false
             || !trustedRevision(fresh)
@@ -908,10 +909,22 @@ export async function run({
         // discharged by an earlier author's label or completion marker.
         // Preserve an assignment the author has passed to another role.
         const rearm = conflictNeedsAssignment(repairRole);
-        const conflictNoted = (docsPr ? botNoted('review-conflict') : noted('conflict')) && !rearm;
-        if (!conflictNoted) await handBack(repairRole,
-          `${main} と競合していてマージできません。\`${repairRole}\` の担当は、${main} を取り込んでからレビューを依頼してください。\n\n${SIGN}\n${conflictMarker}`,
-          docsPr ? publication?.created_at ?? review?.created_at : review?.created_at, rearm);
+        const conflictNoted = (docsPr ? botNoted('review-conflict') : noted('conflict')) && !rearm && !conflictInFlight;
+        if (!conflictNoted) {
+          // Persist the current assignment before moving its label. A failed
+          // notification must remain eligible after the review label is gone.
+          // Its serial also distinguishes a renewed request on the same SHA
+          // from an old completion or a confirmed notification receipt.
+          const assignment = conflictInFlight ? progress.assignment : comments.reduce((last, c) => {
+            const m = c.user?.login === BOT && (c.body ?? '').match(/<!-- handoff:review-(?:conflicting|conflict) \S+ \S+ (\d+) -->/);
+            return m && Number.isSafeInteger(Number(m[1])) ? Math.max(last, Number(m[1])) : last;
+          }, 0) + 1;
+          if (!conflictInFlight) await postCompletion(reviewMarker('review-conflicting', assignment));
+          await handBack(repairRole,
+            `${main} と競合していてマージできません。\`${repairRole}\` の担当は、${main} を取り込んでからレビューを依頼してください。\n\n${SIGN}\n${conflictMarker}\n${reviewMarker('review-conflict', assignment)}`,
+            conflictInFlight ? progress.at : docsPr ? publication?.created_at ?? review?.created_at : review?.created_at,
+            rearm);
+        }
         continue;
       }
       let checks;
