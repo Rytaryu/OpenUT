@@ -1,6 +1,6 @@
 # 多言語の画面の見た目
 
-英語、中国語（簡体字と繁体字）、韓国語を足すときの、言語を選ぶ行、言語の名前の画像、長い文の配置を決める（#1179、#1234。D-373、D-389）。何をいつ見せるかと動きは設計の `docs/design/localization.md` で決めている。用語は `text/glossary.toml`、書き方は `text/style.md`。最終更新: 2026-12-26（#1234 で、中国語（繁体字）を足した）。
+英語、中国語（簡体字と繁体字）、韓国語を足すときの、言語を選ぶ行、言語の名前の画像、長い文の配置を決める（#1179、#1234。D-373、D-389）。何をいつ見せるかと動きは設計の `docs/design/localization.md` で決めている。用語は `text/glossary.toml`、書き方は `text/style.md`。最終更新: 2026-12-26（#1187 で、英語の画像と幅を正式な訳に替えた）。
 
 ## 0. 画像（`shots/`）
 
@@ -13,12 +13,14 @@
 | `lang-en-settings-a.png`〜`lang-en-settings-c.png` | 英語の `全般`、`SteamVR`、`問題の報告`（`?s=lb`、`va`、`kb`） |
 | `lang-en-exit-a.png`、`lang-en-exit-b.png` | 英語の終了のダイアログ（`dialogs.html?s=xa`、`xc`） |
 | `lang-en-dialog.png` | 英語で、題が 2 行になるダイアログ（`dialogs.html?s=stopdata`） |
-| `lang-en-window.png` | 英語のメインウィンドウ。最小の大きさ（`window.html?s=hb`） |
+| `lang-en-window.png`、`lang-en-window-b.png` | 英語のメインウィンドウ。最小の大きさ（`window.html?s=hb`、`wc`） |
+| `lang-en-setup-a.png`〜`lang-en-setup-c.png` | 英語のセットアップ。最小の大きさ（`setup.html?s=s3m`、`s4Lm`、`s6qmm`） |
 | `lang-en-dash-a.png`〜`lang-en-dash-c.png` | 英語の SteamVR のダッシュボード（`dashboard.html?s=needed`、`done`、`save`） |
 | `lang-en-vr.png` | 英語の VR の中の通知。末尾が 13 文字と 32 文字のとき（`vr.html?shot=vr-long`） |
+| `lang-en-toast.png` | 英語のトースト通知（`toast.html`） |
 | `lang-zh-settings.png`、`lang-zh-Hant-settings.png`、`lang-ko-settings.png` | 中国語（簡体字、繁体字）と韓国語の `全般`。最小の大きさ（`settings.html?s=le`、`le`、`ld`） |
 
-訳は配置を見るための仮のもの（`mock/l10n.js`）。正式な訳は #1187 と #1190 で作る。
+英語は `text/*.toml` の訳（#1187）。中国語と韓国語は、配置を見るための仮の訳（`mock/l10n.js`）で、正式な訳は #1190 で作る。
 
 ## 1. 言語を選ぶ行
 
@@ -128,12 +130,13 @@
 | 設定の `SteamVR` の状態の列（176）とボタン（112） | **いまの幅のまま。** どの言語も入る | 入らない訳は、短くする |
 | 設定とメインウィンドウのほかのボタン | **広げる** | 日本語は、いまの固定の幅。ほかの言語は、いまの幅と、文字の幅に左右の内側（高さ 34 は 16 ずつ、高さ 30 は 14 ずつ）を足した値の、大きいほう。右の端の位置を保ち、左へ広げる。並んだボタンの間は 8 |
 | 設定の行の名前、行の下の 1 行 | **短い訳にする** | 1 文を 1 行に収める。2 文なら `\n` で分ける（いまの形） |
-| 終了のダイアログのボタン 3 つ | **短い訳にする** | 合わせて 432。`電源を切って終了` は `Turn off and exit`。題に `Your trackers are still on` とあるので、何の電源かを書かない（`Turn off trackers and exit` では 429 になり、余裕が 3 しかない） |
+| 終了のダイアログのボタン 3 つ | **短い訳にする** | 合わせて 432。`電源を切って終了` は `Turn off and exit`。題に `Some trackers are still on` とあるので、何の電源かを書かない（`Turn off trackers and exit` では 429 になり、余裕が 3 しかない） |
 | ダイアログの題と本文（392、432） | **折り返す** | 3.2 の位置で折り返し、ダイアログの高さを伸ばす。行の数の上限はない |
 | メインウィンドウの行の状態（列 128） | **短い訳にする** | 印と間を除いて 108。`位置を推定中` は、`Estimating position` では 148 になり入らないので、`Estimating` |
 | メインウィンドウの全体の状態（168）、ドングルの列の名前（112） | **短い訳にする** | 1 語か 2 語 |
 | メインウィンドウの案内、行の下の案内 | **折り返す** | いまの形のまま（`m1.md` の 5.4） |
 | SteamVR のダッシュボードの見出しと案内（1,088） | **短い訳にする** | どちらも 1 行。案内を 2 行にすると、下の機器の列（190 から）に重なる |
+| セットアップの絵の中の寸法 | **短い訳にする** | 高さは人の絵の右の約 90 に入れる。英語は `120 cm+`（`120 cm (4 ft) or higher` は体の絵に重なる）。距離は約 210 で、`About 150 cm (5 ft)` が入る |
 | ダッシュボードの手順の段（360）とボタン | 手順は短い訳にする。ボタンはいまの、文字に合わせて広がる形 | 手順は 28 で 1 行 |
 | VR の中の通知（932） | **折り返す** | 高さはいまの決まりのまま伸びる（`notify.md` の 2.1）。いちばん高いのは末尾が 32 文字のときで 350。日本語と同じ |
 | トースト通知、メッセージボックス | Windows に任せる | — |
@@ -194,16 +197,16 @@
 | ［安定版のページを開く］（いま 160。左右 14） | 160 | 159 | **183**（`Open stable version page`） | 120 | 120 | 145 |
 | 終了のダイアログの題（432） | 432 | 314 | 206（`Couldn't turn off 5 trackers`） | 209 | 193 | 245 |
 | 終了のダイアログのボタン 3 つ（432） | 432 | 407 | 371（`Cancel、Restart OpenUT、Turn off and exit`） | 326 | 354 | 336 |
-| 操作を始められないときのダイアログの題（392） | 392 | **432** | **530**（`Controls are off because of a problem communicating with the dongle`） | — | — | — |
-| 同じダイアログの本文（392） | 392 | 365 | 325（`Connect the dongle to your PC, then restart OpenUT`） | — | — | — |
+| 操作を始められないときのダイアログの題（392） | 392 | **432** | **652**（`Tracker controls are unavailable because of a problem communicating with the dongle`） | — | — | — |
+| 同じダイアログの本文（392） | 392 | 365 | 368（`Connect the dongle to your computer, then restart OpenUT`） | — | — | — |
 | VIVE Hub のドライバーを聞くダイアログのボタン 3 つ（432） | 432 | 350 | 326（`Don't ask again、Not now、Turn off`） | — | — | — |
 | メインウィンドウの全体の状態（168。左 20、印 22、間 10） | 168 | 119 | 140（`Problem`） | — | — | — |
 | ドングルの列の名前（112） | 112 | 109 | 72（`Tracking map`） | — | — | — |
-| 行の状態（列 128。印 12、間 8） | 128 | 104 | 118（`Not connected`） | — | — | — |
+| 行の状態（列 128。印 12、間 8） | 128 | 104 | 120（`USB connected`） | — | — | — |
 | 操作の行のボタン（いま 132） | 132 | 130 | 105（`Start setup`） | — | — | — |
 | ［すべてオフにする］（いま 132。左右 14） | 132 | **133** | 96（`Turn all off`） | — | — | — |
 | 帯の新しいバージョンのボタン（最小の大きさ。印と余白を含む） | 700 | 208 | 163（`New version available`） | — | — | — |
-| セットアップの手順の並び（960） | 960 | 840 | 857（`Pick a tracker、Hold still、Set the center、Low scan、High scan、Check and save`） | — | — | — |
+| セットアップの手順の並び（960） | 960 | 840 | 921（`Pick a tracker、Hold still、Set the center、Low position、High position、Result and saving`） | — | — | — |
 | ペアリングの手順（648） | 648 | 330 | 340（`Press and hold the power button for 2 seconds`） | — | — | — |
 
 - `［…］` の行で超えるものは、3.1 のとおりボタンを広げる。日本語の `［GitHubで開く］` と `［すべてオフにする］` も、この書体では 3 と 1 超えるが、アプリの幅（Yu Gothic UI での見た目）は変えない。
@@ -214,8 +217,8 @@
 
 | 場所 | 幅 | 日本語 | 英語（いちばん長い語） | 簡体字 | 繁体字 | 韓国語 |
 |---|---|---|---|---|---|---|
-| 見出し（44 Bold。1,088） | 1088 | 836 | 519（`Calibration needed again`） | 264 | 264 | 506 |
-| 案内（30。1,088） | 1088 | 1019 | 960（`The previous result is in use. Check your free disk space, then save again.`） | 810 | 810 | 878 |
+| 見出し（44 Bold。1,088） | 1088 | 836 | 489（`Couldn't save the result`） | 264 | 264 | 506 |
+| 案内（30。1,088） | 1088 | 1019 | 1005（`Hold the outlined trackers in front of your chest with the cameras facing out`） | 810 | 810 | 878 |
 | 手順の段（28。360） | 360 | 225 | 281（`Hold both in one hand`） | 225 | 225 | 200 |
 | 残りの秒数（30。440 から % を引いた 300） | 300 | 124 | 105（`20 s left`） | 137 | 137 | 123 |
 | ボタン（32 Bold。左右 40。左の端と右の端で 1 つずつ、1,152 の半分） | 576 | 497 | 323（`Start calibration`） | 209 | 241 | 206 |
@@ -233,7 +236,7 @@
 
 ## 5. モックアップの使い方
 
-- `?lang=en`、`zh-Hans`、`zh-Hant`、`ko` を付けると、`settings.html`、`dialogs.html`、`window.html`、`dashboard.html`、`vr.html` が、その言語の仮の訳とフォントで表示される。付けなければ、いままでと同じ。
+- `?lang=en`、`zh-Hans`、`zh-Hant`、`ko` を付けると、`settings.html`、`dialogs.html`、`window.html`、`dashboard.html`、`vr.html` が、その言語の訳とフォントで表示される。`setup.html` と `toast.html` は `en` だけ。付けなければ、いままでと同じ。
 - 例: `node docs/design/ui/mock/shot.js docs/design/ui/mock/settings.html docs/design/ui/shots 2 lang-b=s=lb "lang-en-settings-a=s=lb&lang=en"`
 - Linux では、`fonts-noto-cjk` と Selawik（https://github.com/microsoft/Selawik の 1.01。SIL Open Font License 1.1）を入れる。フォントはレポジトリに入れない。違うフォントで描かれたときは、`shot.js` が撮らずに止まる。
 
@@ -246,6 +249,9 @@
 | 用語の検査。`text/glossary.toml` の頭に書いた 3 つの決まり | #1184（LG-5） |
 | 英語の訳。3.3 の長さ、`text/glossary.toml`、`text/style.md` に従う | #1187 |
 | 中国語（簡体字、繁体字）と韓国語の訳。同じ | #1190 |
+| 英語の訳の残り 4 項目（テストが英語の文を固定しているもの）と、電源周波数の選択肢（`settings.toml` の `power_frequency_50`、`power_frequency_60`） | #1265 |
+| 言語の行の文（`settings.toml` の `language`、`language_auto`、`language_font_failed`） | #1185（LG-6） |
+| インストーラーの文（`installer.toml`） | #1186（LG-7） |
 
 ## 7. 決定していないこと
 

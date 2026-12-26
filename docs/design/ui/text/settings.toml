@@ -7,16 +7,19 @@
 place = "設定の画面の左に並ぶページの名前。1 番目"
 when = "押すと、起動、通知、位置の推定、電源周波数の設定のページを開く"
 ja = "全般"
+en = "General"
 
 [report]
 place = "設定の画面の左に並ぶページの名前。3 番目"
 when = "押すと、OpenUT の不具合を開発者に報告するためのページを開く"
 ja = "問題の報告"
+en = "Report a problem"
 
 [version]
 place = "設定の画面の左に並ぶページの名前。最後"
 when = "押すと、OpenUT のバージョン、更新、ヘルプ、ライセンスのページを開く"
 ja = "バージョン情報"
+en = "About"
 
 # スイッチの値
 
@@ -24,43 +27,83 @@ ja = "バージョン情報"
 place = "設定の画面。スイッチの左の値"
 when = "スイッチがオンのとき"
 ja = "オン"
+en = "On"
 
 [off]
 place = "設定の画面。スイッチの左の値"
 when = "スイッチがオフのとき"
 ja = "オフ"
+en = "Off"
 
 # 全般のページ
+
+# 言語の行（docs/design/ui/languages.md の 1 章）
+
+[language]
+place = "設定の全般のページ。1 行目の名前"
+when = "画面と通知の言語が 2 つ以上あるとき。右に、選んでいる言語（language_auto か、言語の名前の画像）が並ぶ"
+ja = "言語"
+en = "Language"
+
+[language_auto]
+place = "設定の全般のページ。言語の行の選択肢。1 番目"
+when = "選ぶと、画面と通知の言語が Windows の表示言語に合う"
+ja = "自動（Windowsの表示言語）"
+en = "Automatic (Windows display language)"
+
+[language_font_failed]
+place = "設定の全般のページ。言語の行の下"
+when = "選んだ言語の文字のフォントを読めず、言語を変えなかったとき"
+ja = "フォントを読み込めないため、言語を変更できませんでした"
+en = "Couldn't change the language because its font couldn't be loaded"
 
 [start_with_windows]
 place = "設定の全般のページ。スイッチの名前"
 when = "オンにすると、Windows にサインインしたときに、OpenUT が自動で起動する"
 ja = "Windowsの起動時にOpenUTを起動する"
+en = "Start OpenUT when Windows starts"
 
 [notify_in_vr]
 place = "設定の全般のページ。スイッチの名前"
 when = "オンにすると、OpenUT の通知を、VR の中（ヘッドセットの画面）に出す"
 ja = "VRの中に通知を表示する"
+en = "Show notifications in VR"
 
 [notify_on_desktop]
 place = "設定の全般のページ。スイッチの名前"
 when = "オンにすると、OpenUT の通知を、Windows のデスクトップに出す"
 ja = "デスクトップに通知を表示する"
+en = "Show notifications on the desktop"
 
 [estimate_position]
 place = "設定の全般のページ。スイッチの名前"
 when = "オンにすると、トラッカーがカメラでの追跡を失っているあいだ（トラッキング喪失）、OpenUT が代わりに位置を推定する"
 ja = "トラッキング喪失時にトラッカー位置を推定する"
+en = "Estimate tracker positions when tracking is lost"
 
 [power_frequency]
 place = "設定の全般のページ。50Hz と 60Hz を選ぶ行の名前"
 when = "いつも出る。部屋の照明のちらつきにカメラを合わせるため、住んでいる地域のコンセントの電気の周波数を選ぶ"
 ja = "電源周波数"
+en = "Power frequency"
+
+[power_frequency_50]
+place = "設定の全般のページ。電源周波数の行の選択肢。左"
+when = "押すと、電源周波数を 50 Hz にする"
+ja = "50Hz"
+en = "50\u00A0Hz"
+
+[power_frequency_60]
+place = "設定の全般のページ。電源周波数の行の選択肢。右"
+when = "押すと、電源周波数を 60 Hz にする"
+ja = "60Hz"
+en = "60\u00A0Hz"
 
 [power_frequency_pending]
 place = "設定の全般のページ。電源周波数の行の下"
 when = "電源周波数を変えたが、つながっているトラッカーには、まだ反映されていないとき"
 ja = "トラッカーの電源を入れ直すと切り替わります"
+en = "Turn the trackers off and on again to apply this change"
 
 # SteamVR のページ
 
@@ -68,66 +111,79 @@ ja = "トラッカーの電源を入れ直すと切り替わります"
 place = "設定の SteamVR のページ。1 行目の名前"
 when = "いつも出る。OpenUT のトラッカーを SteamVR に出すための、OpenUT のドライバー。右に、その状態（driver_registered など）が並ぶ"
 ja = "OpenUTのドライバー"
+en = "OpenUT driver"
 
 [driver_registered]
 place = "設定の SteamVR のページ。1 行目の値"
 when = "OpenUT のドライバーを、SteamVR に登録してあるとき"
 ja = "登録済み"
+en = "Registered"
 
 [driver_not_registered]
 place = "設定の SteamVR のページ。1 行目の値"
 when = "OpenUT のドライバーを、SteamVR に登録していないとき"
 ja = "未登録"
+en = "Not registered"
 
 [register]
 place = "設定の SteamVR のページ。1 行目のボタン"
 when = "OpenUT のドライバーを登録していないとき。押すと、SteamVR に登録する"
 ja = "登録"
+en = "Register"
 
 [unregister]
 place = "設定の SteamVR のページ。1 行目のボタン"
 when = "OpenUT のドライバーを登録してあるとき。押すと、SteamVR から登録を外す"
 ja = "登録を解除"
+en = "Unregister"
 
 [driver_changes_after_restart]
 place = "設定の SteamVR のページ。1 行目の下"
 when = "SteamVR が動いているあいだに、OpenUT のドライバーを登録したか、登録を解除したとき"
 ja = "SteamVRを再起動すると切り替わります"
+en = "Restart SteamVR to apply this change"
 
 [register_failed]
 place = "設定の SteamVR のページ。1 行目の下"
 when = "OpenUT のドライバーを登録できなかったとき。右に、手で登録する手順を開くボタン（common の open_steps）が並ぶ"
 ja = "登録できませんでした"
+en = "Couldn't register the driver"
 
 [unregister_failed]
 place = "設定の SteamVR のページ。1 行目の下"
 when = "OpenUT のドライバーの登録を解除できなかったとき"
 ja = "登録を解除できませんでした"
+en = "Couldn't unregister the driver"
 
 [hub_driver]
 place = "設定の SteamVR のページ。2 行目の名前"
 when = "いつも出る。VIVE Hub が SteamVR に入れるドライバー。右に、その状態（hub_driver_enabled など）が並ぶ"
 ja = "VIVE Hubのドライバー"
+en = "VIVE Hub driver"
 
 [hub_driver_absent]
 place = "設定の SteamVR のページ。2 行目の値"
 when = "SteamVR に、VIVE Hub のドライバーが入っていないとき"
 ja = "なし"
+en = "Not installed"
 
 [hub_driver_enabled]
 place = "設定の SteamVR のページ。2 行目の値"
 when = "VIVE Hub のドライバーが有効なとき。右のボタン（common の disable）で無効にできる"
 ja = "有効"
+en = "On"
 
 [hub_driver_disabled]
 place = "設定の SteamVR のページ。2 行目の値"
 when = "VIVE Hub のドライバーが無効なとき。右のボタン（enable）で有効にできる"
 ja = "無効"
+en = "Off"
 
 [enable]
 place = "設定の SteamVR のページ。2 行目のボタン"
 when = "VIVE Hub のドライバーが無効なとき。押すと、有効にする"
 ja = "有効にする"
+en = "Turn on"
 
 # 問題の報告のページ
 
@@ -135,41 +191,49 @@ ja = "有効にする"
 place = "設定の問題の報告のページ。1 行目の名前"
 when = "いつも出る。不具合の報告に付ける、ログなどを 1 つにまとめたファイル。右に、作るボタン（create_report）が並ぶ"
 ja = "報告用のファイル"
+en = "Report file"
 
 [create_report]
 place = "設定の問題の報告のページ。1 行目のボタン"
 when = "押すと、報告用のファイルを作って、そのフォルダーを開く"
 ja = "作成"
+en = "Create"
 
 [creating_report]
 place = "設定の問題の報告のページ。1 行目の下"
 when = "報告用のファイルを作っているとき"
 ja = "ファイルを作成しています"
+en = "Creating the file"
 
 [report_created]
 place = "設定の問題の報告のページ。1 行目の下"
 when = "報告用のファイルを作れたとき。匿名化は、シリアル番号など、個人の情報を取り除いてあること"
 ja = "匿名化した報告用のファイルを作成しました"
+en = "Created an anonymized report file"
 
 [report_failed]
 place = "設定の問題の報告のページ。1 行目の下"
 when = "報告用のファイルを作れなかったとき"
 ja = "ファイルを作成できませんでした"
+en = "Couldn't create the file"
 
 [report_folder_failed]
 place = "設定の問題の報告のページ。1 行目の下"
 when = "報告用のファイルは作れたが、そのフォルダーを開けなかったとき（report_created の下）。%LOCALAPPDATA% からあとは、フォルダーの場所なので訳さない"
 ja = "フォルダーを開けませんでした。\nファイルは%LOCALAPPDATA%\\OpenUT\\reportsにあります"
+en = "Couldn't open the folder.\nThe file is in %LOCALAPPDATA%\\OpenUT\\reports."
 
 [send_report]
 place = "設定の問題の報告のページ。2 行目の名前"
 when = "いつも出る。右に、不具合を報告するページを開くボタン（open_github）が並ぶ"
 ja = "報告する"
+en = "Report the problem"
 
 [open_github]
 place = "設定の問題の報告のページとバージョン情報のページ。行の右のボタン"
 when = "押すと、GitHub のページをブラウザーで開く。問題の報告では不具合を報告するページ、バージョン情報では使い方のページ"
 ja = "GitHubで開く"
+en = "Open on GitHub"
 
 # バージョン情報のページ
 
@@ -177,118 +241,142 @@ ja = "GitHubで開く"
 place = "設定のバージョン情報のページ。1 行目の名前"
 when = "OpenUT の新しいバージョンがあるとき。右に、その番号が並ぶ"
 ja = "新しいバージョン"
+en = "New version"
 
 [update_and_restart]
 place = "設定のバージョン情報のページ。新しいバージョンの行のボタン"
 when = "インストーラーで入れた OpenUT で、新しいバージョンがあるとき。押すと、ダウンロードしてインストールし、OpenUT を再起動する"
 ja = "更新して再起動"
+en = "Update and restart"
 
 [open_download_page]
 place = "設定のバージョン情報のページ。新しいバージョンの行のボタン"
 when = "OpenUT の新しいバージョンがあるとき。押すと、ダウンロードのページをブラウザーで開く"
 ja = "ダウンロードページを開く"
+en = "Open download page"
 
 [preparing_update]
 place = "設定のバージョン情報のページ。新しいバージョンの行の値"
 when = "ダウンロードが終わり、ファイルを確認しているとき"
 ja = "準備しています"
+en = "Preparing"
 
 [restarting]
 place = "設定のバージョン情報のページ。新しいバージョンの行の値"
 when = "更新のために、OpenUT が再起動するとき"
 ja = "再起動しています"
+en = "Restarting"
 
 [install_from_download_page]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
 when = "インストーラーで入れた OpenUT でないので、OpenUT から更新できないとき。ダウンロードページは、上のボタン（open_download_page）で開くページ"
 ja = "ダウンロードページからインストールしてください"
+en = "Install the new version from the download page"
 
 [update_failed]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
 when = "インストーラーを PC に保存できず、更新できなかったとき。ダウンロードページは、上のボタン（open_download_page）で開くページ"
 ja = "更新できませんでした。ダウンロードページからインストールしてください"
+en = "Couldn't update. Install the new version from the download page."
 
 [download_failed]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
 when = "新しいバージョンのファイルを、ダウンロードできなかったとき"
 ja = "ダウンロードできませんでした"
+en = "Couldn't download the new version"
 
 [download_invalid]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
 when = "ダウンロードしたファイルの SHA-256 が違うか、正規のリリースで作られたものか確認できなかったとき。PC の時計が遅れている場合を除く"
 ja = "ダウンロードしたファイルが正規のものか確認できませんでした"
+en = "Couldn't confirm that the downloaded file is genuine"
 
 [adjust_clock_and_press_again]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
 when = "PC の時計が遅れていて、新しいバージョンのファイルが正規のものか確認できなかったとき。もう一度押すのは更新のボタン（update_and_restart）"
 ja = "PCの日付と時刻を合わせてから、もう一度押してください"
+en = "Set the correct date and time on your computer, then select the button again"
 
 [press_again_after_pairing]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
 when = "ペアリングの途中で、更新のボタン（update_and_restart）を押したとき。もう一度押すのも、このボタン"
 ja = "ペアリングが終わってから、もう一度押してください"
+en = "Select the button again after pairing finishes"
 
 [press_again_after_setup]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
 when = "トラッカーのセットアップの途中で、更新のボタン（update_and_restart）を押したとき。もう一度押すのも、このボタン"
 ja = "セットアップが終わってから、もう一度押してください"
+en = "Select the button again after setup finishes"
 
 [press_again_after_power_off]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
 when = "トラッカーの電源を切っている途中で、更新のボタン（update_and_restart）を押したとき。もう一度押すのも、このボタン"
 ja = "トラッカーの電源が切れてから、もう一度押してください"
+en = "Select the button again after the trackers turn off"
 
 [press_again_later]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
 when = "前のダウンロードをやめている途中で、更新のボタン（update_and_restart）を押したとき。もう一度押すのも、このボタン"
 ja = "少し待ってから、もう一度押してください"
+en = "Wait a moment, then select the button again"
 
 [check_for_updates]
 place = "設定のバージョン情報のページ。スイッチの名前"
 when = "オンにすると、OpenUT の新しいバージョンが出ているかを、ときどき GitHub で確認する"
 ja = "新しいバージョンを確認する"
+en = "Check for new versions"
 
 [receive_beta]
 place = "設定のバージョン情報のページ。check_for_updates の下のスイッチの名前"
 when = "オンにすると、正式に出す前のバージョン（ベータ版）も、新しいバージョンとして通知する"
 ja = "ベータ版を受け取る"
+en = "Get beta versions"
 
 [beta_description]
 place = "設定のバージョン情報のページ。receive_beta のスイッチの名前の下の説明"
 when = "receive_beta と一緒に、いつも出る。スイッチをオンにするかを決める材料"
 ja = "試験的な機能を先に使えますが、不具合が残っていることがあります"
+en = "You can try experimental features early, but some problems may remain"
 
 [beta_waiting]
 place = "設定のバージョン情報のページ。receive_beta のスイッチの下"
 when = "ベータ版を使っていて、receive_beta をオフにしているとき。安定版は、ベータ版でない正式なバージョン"
 ja = "次の安定版が出たら通知します"
+en = "You'll be notified when the next stable version is available"
 
 [open_stable_page]
 place = "設定のバージョン情報のページ。beta_waiting の右のボタン"
 when = "押すと、いまの安定版のダウンロードのページをブラウザーで開く"
 ja = "安定版のページを開く"
+en = "Open stable version page"
 
 [help]
 place = "設定のバージョン情報のページ。下のまとまりの 1 行目の名前"
 when = "いつも出る。右に、使い方のページを開くボタン（open_github）が並ぶ"
 ja = "ヘルプ"
+en = "Help"
 
 [licenses]
 place = "設定のバージョン情報のページ。下のまとまりの 2 行目の名前"
 when = "いつも出る。OpenUT と、OpenUT が使っているソフトウェアのライセンス。右に、フォルダーを開くボタン（open_folder）が並ぶ"
 ja = "ライセンス"
+en = "Licenses"
 
 [open_folder]
 place = "設定のバージョン情報のページ。ライセンスの行のボタン"
 when = "押すと、ライセンスのファイルが入ったフォルダーを、エクスプローラーで開く"
 ja = "フォルダーを開く"
+en = "Open folder"
 
 [licenses_missing]
 place = "設定のバージョン情報のページ。ライセンスの行の下"
 when = "open_folder を押したが、ライセンスのファイルのフォルダーがなかったとき"
 ja = "ライセンスのファイルが見つかりません"
+en = "Couldn't find the license files"
 
 [licenses_not_opened]
 place = "設定のバージョン情報のページ。ライセンスの行の下"
 when = "open_folder を押したが、エクスプローラーでフォルダーを開けなかったとき"
 ja = "ライセンスのフォルダーを開けませんでした"
+en = "Couldn't open the license folder"

@@ -1,0 +1,73 @@
+# インストーラーとアンインストーラーの文（docs/design/localization.md の 7 章）。
+# `installer/openut.iss` に OpenUT が足した文だけを置く。ほかは Inno Setup に同梱の文を使う。
+# 項目の上に、openut.iss での名前を書いた。`[name]` は Inno Setup が「OpenUT」に替えるので、訳にも残す。
+
+# [Messages] SelectTasksLabel2
+[select_tasks]
+place = "インストーラー。追加タスクを選ぶページの、選択肢の上の説明"
+when = "デスクトップにアイコンを作るかなどを選ぶとき。「インストール」は、同じページの右下のボタンの名前"
+ja = "[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。"
+en = "Select the additional tasks you would like Setup to perform while installing [name], then click Install."
+
+# [CustomMessages] PrepareOpenUtRunning
+[prepare_openut_running]
+place = "インストーラー。準備のページの説明"
+when = "OpenUT が動いているので、インストールできないとき"
+ja = "OpenUT を終了してから、やり直してください。"
+en = "Please close OpenUT, then try again."
+
+# [CustomMessages] PrepareSteamVrRunning
+[prepare_steamvr_running]
+place = "インストーラー。準備のページの説明"
+when = "SteamVR が動いているので、インストールできないとき"
+ja = "SteamVR を終了してから、やり直してください。"
+en = "Please close SteamVR, then try again."
+
+# [CustomMessages] UninstallOpenUtRunning
+[uninstall_openut_running]
+place = "アンインストーラーのメッセージボックス"
+when = "OpenUT が動いているので、アンインストールを中止したとき"
+ja = "OpenUT を終了してから、もう一度アンインストールしてください。"
+en = "Please close OpenUT, then try uninstalling again."
+
+# [CustomMessages] UninstallSteamVrRunning
+[uninstall_steamvr_running]
+place = "アンインストーラーのメッセージボックス"
+when = "SteamVR が動いているので、アンインストールを中止したとき"
+ja = "SteamVR を終了してから、もう一度アンインストールしてください。"
+en = "Please close SteamVR, then try uninstalling again."
+
+# [CustomMessages] UninstallUnknown
+[uninstall_unknown]
+place = "アンインストーラーのメッセージボックス。下に、案内のページの URL が並ぶ"
+when = "OpenUT と SteamVR が動いているかを確認できず、アンインストールを中止したとき"
+ja = "OpenUT と SteamVR を終了してから、もう一度アンインストールしてください。くり返し出るときは、次のページを見てください。"
+en = "Please close OpenUT and SteamVR, then try uninstalling again. If this message keeps appearing, see the page below."
+
+# [CustomMessages] UnregisterFailed
+[unregister_failed]
+place = "アンインストーラーのメッセージボックス。下に、案内のページの URL が並ぶ"
+when = "アンインストールは終わったが、SteamVR から OpenUT のドライバーの登録を外せなかったとき"
+ja = "SteamVR に残った OpenUT の登録を、次のページの手順で外してください。"
+en = "Please follow the steps on the page below to remove the OpenUT registration left in SteamVR."
+
+# [CustomMessages] RestoreHubFailed
+[restore_hub_failed]
+place = "アンインストーラーのメッセージボックス。下に、案内のページの URL が並ぶ"
+when = "アンインストールは終わったが、OpenUT が無効にした VIVE Hub の SteamVR ドライバーを、有効に戻せなかったとき"
+ja = "VIVE Hub の SteamVR ドライバーを、次のページの手順で有効に戻してください。"
+en = "Please follow the steps on the page below to turn the VIVE Hub driver for SteamVR back on."
+
+# [CustomMessages] CleanupUnknown
+[cleanup_unknown]
+place = "アンインストーラーのメッセージボックス。下に、案内のページの URL が並ぶ"
+when = "アンインストールは終わったが、OpenUT の登録を外せたかと、VIVE Hub の SteamVR ドライバーを戻せたかが分からないとき"
+ja = "SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバーを、次のページの手順で確認してください。"
+en = "Please follow the steps on the page below to check the OpenUT registration in SteamVR and the VIVE Hub driver for SteamVR."
+
+# [CustomMessages] LaunchOpenUt
+[launch_openut]
+place = "インストーラー。最後のページのチェックボックス"
+when = "インストールが終わったとき。チェックを付けたまま完了すると、OpenUT を起動する"
+ja = "OpenUT を起動する"
+en = "Launch OpenUT"

@@ -13,37 +13,37 @@ en = "OpenUT problem report\nCreated (UTC): {created}\n\nContents:\nREADME.txt"
 place = "報告用のファイルのREADME.txt"
 when = "その項目のファイルを報告用のファイルに含められなかったとき"
 ja = "environment.txt は、個人の情報を除けなかったため、入れていません"
-en = "environment.txt was omitted because personal information could not be removed"
+en = "environment.txt isn't included because personal information couldn't be removed from it"
 
 [logs_privacy]
 place = "報告用のファイルのREADME.txt"
 when = "その項目のファイルを報告用のファイルに含められなかったとき"
 ja = "アプリのログの一部は、個人の情報を除けなかったため、入れていません"
-en = "Some application logs were omitted because personal information could not be removed"
+en = "Some application logs aren't included because personal information couldn't be removed from them"
 
 [recording_privacy]
 place = "報告用のファイルのREADME.txt"
 when = "その項目のファイルを報告用のファイルに含められなかったとき"
 ja = "個人の情報を除けなかった dongle/ のファイルは入れていません"
-en = "Files in dongle/ that could not be cleared of personal information were omitted"
+en = "Files in dongle/ from which personal information couldn't be removed aren't included"
 
 [recording_size]
 place = "報告用のファイルのREADME.txt"
 when = "その項目のファイルを報告用のファイルに含められなかったとき"
 ja = "大きさの上限を超える dongle/ のファイルは入れていません"
-en = "Files in dongle/ exceeding the size limit were omitted"
+en = "Files in dongle/ that exceed the size limit aren't included"
 
 [logs_size]
 place = "報告用のファイルのREADME.txt"
 when = "その項目のファイルを報告用のファイルに含められなかったとき"
 ja = "大きさの上限を超えるアプリのログは、入れていません"
-en = "Application logs exceeding the size limit were omitted"
+en = "Application logs that exceed the size limit aren't included"
 
 [log_unreadable]
 place = "報告用のファイルのREADME.txt"
 when = "その項目のファイルを報告用のファイルに含められなかったとき"
 ja = "読めないアプリのログは、入れていません"
-en = "Unreadable application logs were omitted"
+en = "Application logs that couldn't be read aren't included"
 
 [omitted_log_lines_one]
 place = "報告用のファイルのREADME.txt"
@@ -105,6 +105,7 @@ en = "{file} started (UTC): {started}"
 place = "報告用のファイルのREADME.txt"
 when = "問題の報告用のファイルを作成したとき"
 args = ["file", "end"]
+glossary_skip = "「終了」は、キャリブレーションの終わり方のこと。アプリの終了ではない"
 ja = "{file} の終了状態: {end}"
 en = "{file} end state: {end}"
 
@@ -146,7 +147,7 @@ en = "Unknown"
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "取り消し"
-en = "Cancelled"
+en = "Canceled"
 
 [end_incomplete]
 place = "報告用のファイルのREADME.txt"
@@ -158,73 +159,73 @@ en = "Not determined within the recorded period"
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: 八の字の見本が不足"
-en = "Failed: insufficient figure-eight samples"
+en = "Failed: not enough samples of the figure eight"
 
 [end_small]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: 八の字の広がりが不足"
-en = "Failed: figure-eight motion too small"
+en = "Failed: the figure eight was too small"
 
 [end_uncorrelated]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: トラッカーとコントローラーの動きが合わない"
-en = "Failed: tracker and controller motion do not match"
+en = "Failed: the tracker and controller motions don't match"
 
 [end_grip_slipped]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: 残差または向きのばらつきが上限を超過"
-en = "Failed: residual error or orientation variation exceeds the limit"
+en = "Failed: the residual error or the orientation variation exceeds the limit"
 
 [end_axis_mismatch]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: 軸の判定に失敗"
-en = "Failed: axis identification failed"
+en = "Failed: couldn't identify the axes"
 
 [end_axis_conflict]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: 既知の組との不整合"
-en = "Failed: inconsistent with known device pairs"
+en = "Failed: inconsistent with the known axis group"
 
 [end_scale_out_of_range]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: 倍率が範囲外"
-en = "Failed: scale out of range"
+en = "Failed: the scale is out of range"
 
 [end_space_unavailable]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: SteamVRの空間を取得できない"
-en = "Failed: SteamVR space unavailable"
+en = "Failed: couldn't get the SteamVR space"
 
 [end_space_changed]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: SteamVRの空間が変化"
-en = "Failed: SteamVR space changed"
+en = "Failed: the SteamVR space changed"
 
 [end_save_failed]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録の終了状態を示すとき"
 ja = "失敗: キャリブレーション結果の保存に失敗"
-en = "Failed: calibration result could not be saved"
+en = "Failed: couldn't save the calibration result"
 
 [omit_name]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録を含めなかった理由を示すとき"
 ja = "名前が既定の形式でない"
-en = "name does not use the expected format"
+en = "the name doesn't have the expected format"
 
 [omit_age]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録を含めなかった理由を示すとき"
 ja = "開始時刻が過去24時間の範囲外"
-en = "start time is outside the past 24 hours"
+en = "the start time isn't within the past 24 hours"
 
 [omit_unreadable]
 place = "報告用のファイルのREADME.txt"
@@ -236,13 +237,13 @@ en = "unreadable"
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録を含めなかった理由を示すとき"
 ja = "記録のバージョンが3でない"
-en = "recording version is not 3"
+en = "the recording version isn't 3"
 
 [omit_privacy]
 place = "報告用のファイルのREADME.txt"
 when = "キャリブレーションの記録を含めなかった理由を示すとき"
 ja = "個人情報の検査に失敗"
-en = "personal information check failed"
+en = "the personal information check failed"
 
 [omit_count]
 place = "報告用のファイルのREADME.txt"
@@ -260,7 +261,7 @@ en = "size limit"
 place = "問題の報告のエラーを記録する行"
 when = "問題の報告用のファイルを作成できなかったとき"
 ja = "ファイルを作れませんでした"
-en = "Could not create the file"
+en = "Couldn't create the file"
 
 [config_comment]
 place = "config.tomlの先頭のコメント"

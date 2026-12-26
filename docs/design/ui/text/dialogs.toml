@@ -7,38 +7,45 @@
 place = "終了のダイアログ。題"
 when = "OpenUT を終了しようとしたとき、電源の入ったトラッカーがあるとき。下に、cancel、restart、power_off_and_quit のボタンが並ぶ"
 ja = "トラッカーの電源が入っています"
+en = "Some trackers are still on"
 
 [quit_question]
 place = "終了のダイアログ。題"
 when = "OpenUT を終了しようとしたとき、電源の入ったトラッカーがないとき。下に、cancel、restart と、終了のボタン（common の quit）が並ぶ"
 ja = "OpenUTを終了しますか？"
+en = "Exit OpenUT?"
 
 [cancel]
 place = "終了のダイアログのボタン。左"
 when = "押すと、OpenUT を終了せずに、ダイアログを閉じる"
 ja = "キャンセル"
+en = "Cancel"
 
 [restart]
 place = "終了のダイアログのボタン。中央"
 when = "押すと、OpenUT を終了して、もう一度起動する。トラッカーの電源は切らない"
 ja = "OpenUTを再起動"
+en = "Restart OpenUT"
 
 [power_off_and_quit]
 place = "終了のダイアログのボタン。右"
 when = "電源の入ったトラッカーがあるとき。押すと、すべてのトラッカーの電源を切ってから、OpenUT を終了する"
 ja = "電源を切って終了"
+en = "Turn off and exit"
 
 [power_off_failed_one]
 place = "終了のダイアログ。題"
 when = "電源を切って終了しようとしたが、電源を切れなかったトラッカーが 1 台あるとき。下に、そのトラッカーの呼び名が並ぶ。{count} は台数"
 args = ["count"]
 ja = "{count}台のトラッカーの電源を切れませんでした"
+en = "Couldn't turn off {count}\u00A0tracker"
 
 [power_off_failed_many]
 place = "終了のダイアログ。題"
 when = "電源を切って終了しようとしたが、電源を切れなかったトラッカーが 2 台以上あるとき。下に、そのトラッカーの呼び名が並ぶ。{count} は台数"
 args = ["count"]
 ja = "{count}台のトラッカーの電源を切れませんでした"
+en = "Couldn't turn off {count}\u00A0trackers"
 
 # VIVE Hub のドライバーのダイアログ
 
@@ -46,21 +53,25 @@ ja = "{count}台のトラッカーの電源を切れませんでした"
 place = "VIVE Hub のドライバーのダイアログ。題"
 when = "OpenUT を起動したとき、VIVE Hub が SteamVR に入れたドライバーが有効なとき"
 ja = "VIVE HubのSteamVRドライバーが有効です"
+en = "The VIVE Hub driver for SteamVR is on"
 
 [hub_driver_explained]
 place = "VIVE Hub のドライバーのダイアログ。題の下"
 when = "hub_driver_is_on と一緒に出る。無効にするかを決める材料。2 文目の「設定のSteamVR」は、OpenUT の設定の画面の SteamVR のページ"
 ja = "無効にすると、VIVE Hubを起動しても、SteamVRにトラッカーが二重に出ません。\n設定のSteamVRから、いつでも元に戻せます"
+en = "If you turn it off, trackers won't appear twice in SteamVR even when VIVE Hub is running.\nYou can turn it back on anytime under \"SteamVR\" in Settings."
 
 [not_now]
 place = "VIVE Hub のドライバーのダイアログのボタン。中央"
 when = "押すと、ドライバーを変えずに閉じる。次に OpenUT を起動したときに、また聞く"
 ja = "今はしない"
+en = "Not now"
 
 [never_ask]
 place = "VIVE Hub のドライバーのダイアログのボタン。左"
 when = "押すと、ドライバーを変えずに閉じる。次からは聞かない"
 ja = "今後は聞かない"
+en = "Don't ask again"
 
 # ペアリングを始められなかったときのダイアログ
 
@@ -68,11 +79,13 @@ ja = "今後は聞かない"
 place = "ペアリングを始められなかったときのダイアログ。太字の 1 行目"
 when = "新規ペアリングを押したが、ドングルがトラッカーの受付を始めなかったとき"
 ja = "ペアリングを始められませんでした"
+en = "Couldn't start pairing"
 
 [replug_dongle]
 place = "ペアリングを始められなかったときのダイアログ。2 行目"
 when = "ペアリングを始められなかったとき（pairing_open_failed の下）。差し直すのは、PC の USB ポート"
 ja = "ドングルを差し直すか、OpenUTを再起動してください"
+en = "Unplug the dongle and plug it back in, or restart OpenUT"
 
 # ペアリングの画面
 
@@ -80,28 +93,34 @@ ja = "ドングルを差し直すか、OpenUTを再起動してください"
 place = "ペアリングの画面。手順の 2"
 when = "手順の 1 でトラッカーの電源を入れたあとにすること。電源ボタンは、トラッカーの本体にあるボタン"
 ja = "電源ボタンを2秒長押ししてください"
+en = "Press and hold the power button for 2\u00A0seconds"
 
 [pairing_ended]
 place = "ペアリングの画面。太字の 1 行目"
 when = "ペアリングの画面を開いたまま時間がたち、ドングルが新しいトラッカーを受け付けなくなったとき"
 ja = "ペアリングの受付が終わりました"
+en = "Pairing has timed out"
 
 [pair_again]
 place = "ペアリングの画面。2 行目"
 when = "ペアリングの受付が終わったとき（pairing_ended の下）。閉じて開き直すのは、ペアリングの画面"
 ja = "もう一度ペアリングするには、閉じてから開き直してください"
+en = "To pair again, close this screen, then open it again"
 
 [pairing_full]
 place = "ペアリングの画面。太字の 1 行目"
 when = "ドングルに登録できる 5 台が、すべて埋まっているとき"
 ja = "ペアリングできるのは5台までです"
+en = "You can pair up to 5\u00A0trackers"
 
 [unpair_unused]
 place = "ペアリングの画面。2 行目"
 when = "登録できる 5 台が埋まっているとき（pairing_full の下）。解除は、同じ画面のボタン（common の unpair）でできる"
 ja = "使わないトラッカーのペアリングを解除してください"
+en = "Unpair a tracker you don't use"
 
 [pairing_done]
 place = "ペアリングの画面の右下のボタン"
 when = "押すと、新しいトラッカーの受付をやめて、ペアリングの画面を閉じる"
 ja = "これで完了です"
+en = "Done"

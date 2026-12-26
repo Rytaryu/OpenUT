@@ -460,7 +460,7 @@ en = "report a problem"
 zh-Hans = "报告问题"
 zh-Hant = "回報問題"
 ko = "문제 신고"
-also = { en = ["report the problem"], zh-Hant = ["問題回報"], ko = ["문제를 신고"] }
+also = { en = ["report the problem", "problem report"], zh-Hant = ["問題回報"], ko = ["문제를 신고"] }
 avoid = { zh-Hant = ["報告問題"] }
 source = ["steamvr-news"]
 

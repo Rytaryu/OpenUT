@@ -6,70 +6,82 @@ place = "メインウィンドウと通知。ほかの文の中"
 when = "トラッカーを呼ぶとき。{number} はトラッカーの番号、{tail} はシリアル番号の終わりの数文字"
 args = ["number", "tail"]
 ja = "トラッカー{number}（…{tail}）"
+en = "Tracker\u00A0{number} (…{tail})"
 
 [tracker_number]
 place = "ダイアログとセットアップ。ほかの文の中"
 when = "トラッカーを呼ぶとき。{number} はトラッカーの番号。シリアル番号が分からないとき"
 args = ["number"]
 ja = "トラッカー{number}"
+en = "Tracker\u00A0{number}"
 
 [tracker_tail]
 place = "メインウィンドウと通知。ほかの文の中"
 when = "トラッカーを呼ぶとき。{tail} はシリアル番号の終わりの数文字。番号が分からないとき"
 args = ["tail"]
 ja = "トラッカー（…{tail}）"
+en = "Tracker (…{tail})"
 
 [tracker_host]
 place = "メインウィンドウと通知。ほかの文の中"
 when = "番号もシリアル番号も分からないトラッカーを呼ぶとき。トラッカーの表で、名前の前に★が付いている 1 台を指す"
 ja = "★マークのトラッカー"
+en = "Tracker marked with a star"
 
 [tracker]
 place = "メインウィンドウと通知。ほかの文の中"
 when = "番号もシリアル番号も分からないトラッカーを呼ぶとき"
 ja = "トラッカー"
+en = "Tracker"
 
 [duration_hours_minutes_seconds]
 place = "通知。ほかの文の中"
 when = "時間の長さを言うとき。時間、分、秒のどれも 0 でない"
 args = ["hours", "minutes", "seconds"]
 ja = "{hours}時間{minutes}分{seconds}秒"
+en = "{hours}\u00A0h {minutes}\u00A0min {seconds}\u00A0s"
 
 [duration_hours_minutes]
 place = "メインウィンドウと通知。ほかの文の中"
 when = "時間の長さを言うとき。1 時間以上で、秒は 0 か、言わない"
 args = ["hours", "minutes"]
 ja = "{hours}時間{minutes}分"
+en = "{hours}\u00A0h {minutes}\u00A0min"
 
 [duration_hours_seconds]
 place = "通知。ほかの文の中"
 when = "時間の長さを言うとき。1 時間以上で、分だけが 0"
 args = ["hours", "seconds"]
 ja = "{hours}時間{seconds}秒"
+en = "{hours}\u00A0h {seconds}\u00A0s"
 
 [duration_hours]
 place = "メインウィンドウと通知。ほかの文の中"
 when = "時間の長さを言うとき。ちょうど何時間か"
 args = ["hours"]
 ja = "{hours}時間"
+en = "{hours}\u00A0h"
 
 [duration_minutes_seconds]
 place = "通知。ほかの文の中"
 when = "時間の長さを言うとき。1 時間より短く、分も秒も 0 でない"
 args = ["minutes", "seconds"]
 ja = "{minutes}分{seconds}秒"
+en = "{minutes}\u00A0min {seconds}\u00A0s"
 
 [duration_minutes]
 place = "メインウィンドウと通知。ほかの文の中"
 when = "時間の長さを言うとき。1 時間より短く、秒は 0 か、言わない"
 args = ["minutes"]
 ja = "{minutes}分"
+en = "{minutes}\u00A0min"
 
 [duration_seconds]
 place = "通知。ほかの文の中"
 when = "時間の長さを言うとき。1 分より短い。0 秒のこともある"
 args = ["seconds"]
 ja = "{seconds}秒"
+en = "{seconds}\u00A0s"
 
 # 画面の名前とボタン
 
@@ -77,56 +89,67 @@ ja = "{seconds}秒"
 place = "メインウィンドウの右上に並ぶ 3 つのボタンの、右のボタンのツールチップと、終了のダイアログのボタン"
 when = "押すと、OpenUT を終了する。メインウィンドウのボタンでは、終了の前に、確認のダイアログが出ることがある"
 ja = "終了"
+en = "Exit"
 
 [settings]
 place = "メインウィンドウの中ほどの右端にある歯車のボタンのツールチップと、設定の画面の左上の題"
 when = "OpenUT の設定の画面の名前。歯車のボタンを押すと、この画面を開く"
 ja = "設定"
+en = "Settings"
 
 [pairing]
 place = "メインウィンドウの中ほどの左のカードと、ペアリングの画面の左上の題"
 when = "ドングルにトラッカーを登録する操作の名前。カードの右には、ペアリングの画面を開くボタン（main_window の new_pairing）が並ぶ"
 ja = "トラッカーのペアリング"
+en = "Tracker pairing"
 
 [close]
 place = "ダイアログの右下のボタンと、ペアリングの画面の右上の × のボタンのツールチップ"
 when = "押すと、ダイアログやペアリングの画面を閉じる"
 ja = "閉じる"
+en = "Close"
 
 [back]
 place = "設定の画面の左上にある矢印のボタンのツールチップと、SteamVR のダッシュボードのボタン"
 when = "押すと、前の画面に戻る"
 ja = "戻る"
+en = "Back"
 
 [stop]
 place = "設定のバージョン情報のページの、新しいバージョンの行のボタンと、SteamVR のダッシュボードのボタン"
 when = "更新のファイルのダウンロードや、キャリブレーションをしているとき。押すと、途中でやめる"
 ja = "やめる"
+en = "Stop"
 
 [disable]
 place = "設定の SteamVR のページのボタンと、VIVE Hub のドライバーのダイアログのボタン"
 when = "VIVE Hub の SteamVR ドライバーが有効なとき。押すと、無効にする"
 ja = "無効にする"
+en = "Turn off"
 
 [open_steps]
 place = "メインウィンドウのカードのボタンと、設定の SteamVR のページのボタン"
 when = "SteamVR のドライバーを、OpenUT が登録したり切り替えたりできなかったとき。押すと、手で直す手順のページをブラウザーで開く"
 ja = "手順を開く"
+en = "Open guide"
 
 [unpair]
 place = "メインウィンドウの表の右端のボタンのツールチップと、ペアリングの画面のボタン"
 when = "押すと、そのトラッカーのペアリングを解除する"
 ja = "ペアリングを解除"
+en = "Unpair"
 
 [checking]
 place = "メインウィンドウのステータスパネルの右の 2 行目の値と、設定の SteamVR のページの値"
 when = "トラッカーマップがあるか、SteamVR のドライバーが登録されているかを、OpenUT が確認しているとき"
 ja = "確認中"
+en = "Checking"
 
 [steamvr_not_found]
 place = "メインウィンドウのカードの太字の 1 行目と、設定の SteamVR のページの値"
 when = "SteamVR が PC に入っていないとき"
 ja = "SteamVRが見つかりません"
+en = "SteamVR not found"
 
 # 操作がうまくいかなかったとき
 
@@ -134,46 +157,55 @@ ja = "SteamVRが見つかりません"
 place = "設定の画面の、値を変えた行の下と、VIVE Hub のドライバーのダイアログの中"
 when = "変えた設定を保存できなかったとき。設定の画面の値は、保存されている値に戻る"
 ja = "設定を保存できませんでした"
+en = "Couldn't save the setting"
 
 [unpair_failed]
 place = "メインウィンドウのステータスパネルの下の 1 行と、ペアリングの画面の左下"
 when = "ペアリングの解除を押したが、解除できなかったとき。もう一度押すのは、解除のボタン（unpair）"
 ja = "ペアリングを解除できませんでした。もう一度押してください"
+en = "Couldn't unpair the tracker. Select \"Unpair\" again."
 
 [use_power_button]
 place = "メインウィンドウの案内の 2 行目と、終了のダイアログの、トラッカーの一覧の下"
 when = "OpenUT からトラッカーの電源を切れなかったとき。電源ボタンは、トラッカーの本体にあるボタン"
 ja = "トラッカーの電源ボタンで切ってください"
+en = "Use the tracker's power button to turn it off"
 
 [quit_steamvr_and_press_again]
 place = "設定の SteamVR とバージョン情報のページの行の下と、VIVE Hub のドライバーのダイアログの中"
 when = "SteamVR が動いているので、VIVE Hub のドライバーの切り替えや、OpenUT の更新ができないとき。もう一度押すのは、いま押したボタン"
 ja = "SteamVRを終了してから、もう一度押してください"
+en = "Close SteamVR, then select the button again"
 
 [steamvr_state_unknown]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
 when = "VIVE Hub のドライバーを切り替えようとしたが、SteamVR が動いているかを確認できなかったとき"
 ja = "SteamVRが終了しているかを確かめられませんでした"
+en = "Couldn't check whether SteamVR is closed"
 
 [steamvr_settings_unreadable]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
 when = "VIVE Hub のドライバーを切り替えようとしたが、SteamVR の設定のファイルを読めなかったとき"
 ja = "SteamVRの設定を読めませんでした"
+en = "Couldn't read the SteamVR settings"
 
 [steamvr_settings_not_written]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
 when = "VIVE Hub のドライバーを切り替えようとしたが、SteamVR の設定のファイルに書けなかったとき"
 ja = "SteamVRの設定を書き換えられませんでした"
+en = "Couldn't change the SteamVR settings"
 
 [steamvr_settings_changed]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
 when = "VIVE Hub のドライバーを切り替えているあいだに、ほかのアプリが SteamVR の設定を変えたとき。もう一度押すのは、いま押したボタン"
 ja = "SteamVRの設定が変わりました。\nもう一度押してください"
+en = "The SteamVR settings have changed.\nSelect the button again."
 
 [hub_driver_not_switched]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
 when = "VIVE Hub のドライバーを、OpenUT では切り替えられないとき。右に、手で切り替える手順を開くボタン（open_steps）が並ぶ"
 ja = "VIVE Hubのドライバーを自動で切り替えられませんでした"
+en = "Couldn't turn the VIVE Hub driver on or off automatically"
 
 # 操作を始められない理由（ペアリング、セットアップ、電源で共通のダイアログ）
 
@@ -181,116 +213,139 @@ ja = "VIVE Hubのドライバーを自動で切り替えられませんでした
 place = "操作を始められないときのダイアログ。太字の 1 行目"
 when = "ペアリング、セットアップ、電源の操作を押したが、VIVE Hub が動いているとき"
 ja = "VIVE Hubが起動しています"
+en = "VIVE Hub is running"
 
 [quit_hub_and_retry]
 place = "操作を始められないときのダイアログ。2 行目"
 when = "VIVE Hub が動いているとき（hub_running の下）。やり直すのは、いま押した操作"
 ja = "VIVE Hubを終了してから、やり直してください"
+en = "Close VIVE Hub, then try again"
 
 [hub_started]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
 when = "OpenUT を使っているあいだに VIVE Hub が起動したので、OpenUT がトラッカーの操作を止めているとき"
 ja = "VIVE Hubが起動したので、操作を止めています"
+en = "Tracker controls are unavailable because VIVE Hub started"
 
 [quit_hub_and_restart]
 place = "操作を始められないときのダイアログ。2 行目"
 when = "VIVE Hub が起動したので、操作を止めているとき（hub_started の下）"
 ja = "VIVE Hubを終了してから、OpenUTを再起動してください"
+en = "Close VIVE Hub, then restart OpenUT"
 
 [dongle_fault]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
 when = "ドングルから届いたデータを読み落としたので、OpenUT がトラッカーの操作を止めているとき"
 ja = "ドングルとの通信に問題が起きたので、操作を止めています"
+en = "Tracker controls are unavailable because of a problem communicating with the dongle"
 
 [restart_openut]
 place = "メインウィンドウのステータスパネルの中央と、操作を始められないときのダイアログの 2 行目"
 when = "OpenUT を再起動すると直るとき。ステータスパネルでは、VIVE Hub のログを読めないとき。ダイアログでは、dongle_fault の下"
 ja = "OpenUTを再起動してください"
+en = "Restart OpenUT"
 
 [dongle_missing]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
 when = "ペアリング、セットアップ、電源の操作を押したが、ドングルが PC につながっていないとき"
 ja = "ドングルが接続されていません"
+en = "The dongle isn't connected"
 
 [connect_dongle_and_retry]
 place = "操作を始められないときのダイアログ。2 行目"
 when = "ドングルが PC につながっていないとき（dongle_missing の下）。やり直すのは、いま押した操作"
 ja = "ドングルをPCに接続してから、やり直してください"
+en = "Connect the dongle to your computer, then try again"
 
 [dongle_stopped]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
 when = "OpenUT を使っているあいだにドングルが PC から外れたので、OpenUT がトラッカーの操作を止めているとき"
 ja = "ドングルが外れたので、操作を止めています"
+en = "Tracker controls are unavailable because the dongle was disconnected"
 
 [connect_dongle_and_restart]
 place = "操作を始められないときのダイアログ。2 行目"
 when = "ドングルが外れたので、操作を止めているとき（dongle_stopped の下）"
 ja = "ドングルをPCに接続し、OpenUTを再起動してください"
+en = "Connect the dongle to your computer, then restart OpenUT"
 
 [pairing_running]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
 when = "ペアリングの受付が終わる前に、ほかの操作を押したとき"
 ja = "ペアリングの途中です"
+en = "Pairing is in progress"
 
 [retry_after_pairing]
 place = "操作を始められないときのダイアログ。2 行目"
 when = "ペアリングの途中のとき（pairing_running の下）。やり直すのは、いま押した操作"
 ja = "ペアリングが終わってから、やり直してください"
+en = "Try again after pairing finishes"
 
 [setup_running]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
 when = "トラッカーのセットアップが終わる前に、ほかの操作を押したとき"
 ja = "セットアップの途中です"
+en = "Setup is in progress"
 
 [retry_after_setup]
 place = "操作を始められないときのダイアログ。2 行目"
 when = "トラッカーのセットアップの途中のとき（setup_running の下）。やり直すのは、いま押した操作"
 ja = "セットアップが終わってから、やり直してください"
+en = "Try again after setup finishes"
 
 [powering_off]
 place = "操作を始められないときのダイアログの太字の 1 行目と、終了のダイアログ"
 when = "OpenUT が、トラッカーの電源を切る命令を送って、切れるのを待っているとき"
 ja = "トラッカーの電源を切っています"
+en = "Turning off the trackers"
 
 [retry_after_power_off]
 place = "操作を始められないときのダイアログ。2 行目"
 when = "トラッカーの電源を切っている途中のとき（powering_off の下）。やり直すのは、いま押した操作"
 ja = "電源が切れてから、やり直してください"
+en = "Try again after the trackers turn off"
 
 [unpairing]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
 when = "ペアリングの解除が終わる前に、ほかの操作を押したとき"
 ja = "ペアリングを解除しています"
+en = "Unpairing the tracker"
 
 [retry_after_unpairing]
 place = "操作を始められないときのダイアログ。2 行目"
 when = "ペアリングを解除している途中のとき（unpairing の下）。やり直すのは、いま押した操作"
 ja = "解除が終わってから、やり直してください"
+en = "Try again after unpairing finishes"
 
 [setup]
 place = "メインウィンドウの中ほどのカードと、セットアップ画面の左上"
 when = "部屋をスキャンしてトラッカーマップを作る操作と、その画面の名前"
 ja = "トラッカーのセットアップ"
+en = "Tracker setup"
 
 [connected_before_start]
 place = "メインウィンドウの中央の案内と、セットアップ開始前のダイアログ"
 when = "OpenUTを起動する前からドングルにつながっていたトラッカーがあり、そのままではトラッキングを始められないとき"
 ja = "OpenUTの|起動前に|つながった|トラッカーが|あります"
+en = "Some trackers connected before OpenUT started"
 
 [check_camera]
 place = "メインウィンドウのトラッカーの行の下と、通知の対処方法"
 when = "トラッキングが長く止まっているとき。カメラはトラッカーのカメラ"
 ja = "カメラが|隠れていないか、|周りが|暗くないかを|確認してください"
+en = "Make sure the cameras aren't covered and the room isn't too dark"
 
 [press_power_button]
 place = "ペアリング画面の手順と、通知の対処方法"
 when = "トラッカーの電源を入れるか、スタンバイから戻すよう案内するとき"
 ja = "電源ボタンを押して、電源を入れてください"
+en = "Press the power button to turn on the tracker"
 
 [retry]
 place = "セットアップ画面と、キャリブレーションのダッシュボードのボタン"
 when = "押すと、失敗または取り消した操作をやり直す"
 ja = "やり直す"
+en = "Start over"
 
 [done]
 place = "セットアップ画面の上部の進み具合と、キャリブレーションのダッシュボードのボタン"
@@ -303,3 +358,4 @@ place = "セットアップ画面の中央と、通知の見出し"
 when = "対象のトラッカーの接続が切れたとき。{tracker}は番号やシリアル番号の終わりを含む呼び名"
 args = ["tracker"]
 ja = "{tracker}|の接続が|切れました"
+en = "{tracker} disconnected"

@@ -10,31 +10,37 @@ en = "OpenUT is already running"
 place = "コンソール。トラッカーの名前の表の案内"
 when = "対応できないトラッカーの名前の表を退避し、新しい表に替えたとき"
 ja = "トラッカーの名前の表が壊れているか、対応していない版です。元の表を退避し、新しい表を使います。"
+en = "The list of tracker names was damaged or isn't a supported version. The original list was set aside, and a new one is in use."
 
 [names_corrupt_preserved]
 place = "コンソール。トラッカーの名前の表の案内"
 when = "対応できないトラッカーの名前の表を退避できず、元の表を残したとき"
 ja = "壊れているか、対応していない版のトラッカーの名前の表を退避できませんでした。元の表を残します。"
+en = "Couldn't set aside the list of tracker names, which is damaged or isn't a supported version. The original list will be kept."
 
 [names_unreadable]
 place = "コンソール。トラッカーの名前の表の案内"
 when = "トラッカーの名前の表を読み取れなかったとき"
 ja = "トラッカーの名前の表を読み込めませんでした。"
+en = "Couldn't read the list of tracker names"
 
 [removed_try]
 place = "起動のメッセージボックス。理由の行"
 when = "廃止した --try を起動の引数に指定したとき"
 ja = "--tryはなくなりました。\n引数を付けずに起動してください"
+en = "--try is no longer available.\nStart OpenUT without arguments."
 
 [windows_run]
 place = "コンソール。コマンドの実行結果"
 when = "Windows 以外で openut run を実行したとき"
 ja = "openut run は Windows で利用できます。"
+en = "openut run works only on Windows"
 
 [windows_autostart]
 place = "コンソール。コマンドの実行結果"
 when = "Windows 以外で --autostart を指定したとき"
 ja = "Windowsの起動時に起動する機能はWindowsで利用できます。"
+en = "Starting OpenUT when Windows starts works only on Windows"
 
 [native_cleanup]
 place = "起動のメッセージボックス。理由の行"
@@ -46,96 +52,115 @@ en = "The window operation ended unexpectedly."
 place = "起動のメッセージボックス。理由の行"
 when = "Windows のフォルダーを示す環境変数を読み取れなかったとき"
 ja = "Windowsのフォントのフォルダーが見つかりません。"
+en = "Couldn't find the Windows font folder"
 
 [windows_font_missing]
 place = "起動のメッセージボックス。理由の行"
 when = "表示に必要な日本語の文字を持つフォントを読み込めなかったとき"
 ja = "表示に使うフォント（Yu Gothic UI、Meiryo UI、MS Gothic）がどれも見つかりません。"
+en = "Couldn't find any of the fonts used to show text (Yu Gothic UI, Meiryo UI, MS Gothic)"
 
 [runtime_start]
 place = "起動のメッセージボックス。理由の行"
 when = "トラッカーの処理をするスレッドを作れなかったとき"
 ja = "OpenUTの処理を開始できませんでした。"
+en = "OpenUT couldn't start processing"
 
 [runtime_finish]
 place = "起動のメッセージボックス。理由の行"
 when = "ウィンドウを閉じたあと、トラッカーの処理を終えるための参照を回収できなかったとき"
 ja = "OpenUTの処理を終了できませんでした。"
+en = "OpenUT couldn't exit properly"
 
 [runtime_interrupted]
 place = "起動のメッセージボックス。理由の行"
 when = "トラッカーの処理をするスレッドが予期せず終了したとき"
 ja = "OpenUTの処理が中断されました。"
+en = "OpenUT's processing was interrupted"
 
 [restart_time]
 place = "起動のメッセージボックス。理由の行"
 when = "OpenUT を再起動する操作を受け付けた時刻が見つからないとき"
 ja = "再起動の時刻を取得できませんでした。"
+en = "Couldn't get the restart time"
 
 [dongle_close]
 place = "起動のメッセージボックス。理由の行"
 when = "再起動のために、ドングルとの接続が閉じるのを待ったが、時間内に閉じなかったとき"
 ja = "ドングルとの接続を閉じられませんでした"
+en = "Couldn't close the connection to the dongle"
 
 [dongle_removed]
 place = "起動のメッセージボックス。理由の行"
 when = "読み取り中にドングルとの接続が切れたとき"
 ja = "ドングルとの接続が切れました。"
+en = "The connection to the dongle was lost"
 
 [dongle_read_start]
 place = "起動のメッセージボックス。理由の行"
 when = "ドングルを読むスレッドを作れなかったとき"
 ja = "ドングルの読み取りを開始できませんでした。"
+en = "Couldn't start reading from the dongle"
 
 [dongle_read_interrupted]
 place = "起動のメッセージボックス。理由の行"
 when = "ドングルを読むスレッドが予期せず終了したとき"
 ja = "ドングルの読み取りが中断されました。"
+en = "Reading from the dongle was interrupted"
 
 [firmware_list]
 place = "起動のメッセージボックス。理由の行"
 when = "アプリに入れたファームウェアの確認済み一覧を読み取れなかったとき"
 ja = "確かめたファームウェアの一覧を読み取れませんでした。"
+en = "Couldn't read the list of checked firmware versions"
 
 [hub_process]
 place = "起動のメッセージボックス。理由の行"
 when = "VIVE Hub が動いているか、プロセスの一覧で確かめられなかったとき"
 ja = "VIVE Hub の動作を確認できませんでした。"
+en = "Couldn't check whether VIVE Hub is running"
 
 [dongle_connect]
 place = "起動のメッセージボックス。理由の行"
 when = "ドングルへ送るための接続を作れなかったとき"
 ja = "ドングルに接続できませんでした。"
+en = "Couldn't connect to the dongle"
 
 [hub_watch_start]
 place = "起動のメッセージボックス。理由の行"
 when = "VIVE Hub の動作を確かめるスレッドを作れなかったとき"
 ja = "VIVE Hub の確認を開始できませんでした。"
+en = "Couldn't start checking whether VIVE Hub is running"
 
 [hub_running]
 place = "起動のメッセージボックス。理由の行"
 when = "送信を始める前の確認で、VIVE Hub が動いていると分かったとき"
 ja = "VIVE Hubが起動しています。VIVE Hubを終了してから、OpenUTを起動してください。"
+en = "VIVE Hub is running. Close VIVE Hub, then start OpenUT."
 
 [pairing_close]
 place = "起動のメッセージボックス。理由の行"
 when = "終了前にペアリングの受付を閉じたが、閉じた結果を確認できなかったとき"
 ja = "ペアリングの受け付けを終了できたか確認できませんでした。"
+en = "Couldn't confirm that pairing was closed"
 
 [console_write]
 place = "起動のメッセージボックス。理由の行"
 when = "現在の状態をコンソールに書き込めなかったとき"
 ja = "状態をコンソールに書き込めませんでした。"
+en = "Couldn't write the status to the console"
 
 [console_quit]
 place = "起動のメッセージボックス。理由の行"
 when = "コンソールで Enter キーを受け取るスレッドを作れなかったとき"
 ja = "コンソールから終了する準備ができませんでした。"
+en = "Couldn't get ready to exit from the console"
 
 [console_restart]
 place = "起動のメッセージボックス。理由の行"
 when = "再起動前に、コンソールの終了操作を受け取る準備ができなかったとき"
 ja = "Ctrl+C で終了する準備ができませんでした。"
+en = "Couldn't get ready to exit with Ctrl+C"
 
 [watch_start]
 place = "起動のメッセージボックス。理由の行"
@@ -153,47 +178,55 @@ en = "This folder contains no VIVE Hub logs.\nChoose another folder."
 place = "ログ監視の画面。ステータスパネルの下の赤い行"
 when = "設定の保存先を表すパスを決められなかったとき"
 ja = "設定の保存先を確認できませんでした"
+en = "Couldn't check where to save the settings"
 
 [config_save]
 place = "ログ監視の画面。ステータスパネルの下の赤い行"
 when = "ログのフォルダーか通知の設定を書き込めなかったとき"
 ja = "設定を保存できませんでした。"
-en = "Could not save the settings."
+en = "Couldn't save the settings"
 
 [watch_input_path]
 place = "ログ監視の画面。ステータスパネルの下の赤い行と、起動のメッセージボックスの理由の行"
 when = "選んだログのフォルダーの絶対パスを求められなかったとき"
 ja = "VIVE Hubのログのフォルダーを確認できませんでした"
+en = "Couldn't check the VIVE Hub log folder"
 
 [watch_output_path]
 place = "ログ監視の画面。ステータスパネルの下の赤い行と、起動のメッセージボックスの理由の行"
 when = "OpenUT のデータの保存先の絶対パスを求められなかったとき"
 ja = "OpenUTの保存先を確認できませんでした"
+en = "Couldn't check where OpenUT saves its data"
 
 [watch_own_data]
 place = "ログ監視の画面。ステータスパネルの下の赤い行と、起動のメッセージボックスの理由の行"
 when = "ログのフォルダーの中に OpenUT の保存先があり、ログを変更しないために選択を断ったとき"
 ja = "このフォルダーにはOpenUTのデータのフォルダーが入っています。\n選び直してください"
+en = "This folder contains the OpenUT data folder.\nChoose another folder."
 
 [watch_quit]
 place = "起動のメッセージボックス。理由の行"
 when = "コンソールのログ監視で Enter キーを受け取るスレッドを作れなかったとき"
 ja = "ログ監視の終了操作を準備できませんでした。"
+en = "Couldn't get ready to exit log monitoring"
 
 [dongle_missing]
 place = "起動のメッセージボックス。理由の行"
 when = "対象のドングルが PC に見つからないとき"
 ja = "対象のドングルが見つかりません"
+en = "Couldn't find a supported dongle"
 
 [dongle_ambiguous]
 place = "起動のメッセージボックス。理由の行"
 when = "対象のドングルの候補が複数あり、読み取る機器を一つに決められなかったとき"
 ja = "対象のドングルを 1 件に特定できません"
+en = "Couldn't identify which dongle to use"
 
 [dongle_backend_unknown]
 place = "起動のメッセージボックス。理由の行"
 when = "ドングルの一覧を取得するか接続するときに失敗し、OS の番号が分からないとき"
 ja = "ドングルの一覧取得または接続に失敗しました"
+en = "Couldn't list the dongles or connect to one"
 
 [dongle_read]
 place = "起動のメッセージボックス。理由の行"
@@ -206,24 +239,28 @@ place = "起動のメッセージボックス。理由の行"
 when = "ドングルの一覧を取得するか接続するときに失敗したとき。{code} は OS が返した番号"
 args = ["code"]
 ja = "ドングルの一覧取得または接続に失敗しました（OS 番号 {code}）"
+en = "Couldn't list the dongles or connect to one (OS error\u00A0{code})"
 
 [window_display]
 place = "起動のメッセージボックス。理由の行"
 when = "ウィンドウを表示する処理が失敗したとき。{reason} はライブラリーの理由の原文"
 args = ["reason"]
 ja = "ウィンドウを表示できませんでした。{reason}"
+en = "Couldn't show the window. {reason}"
 
 [bridge_prepare]
 place = "起動のメッセージボックス。理由の行"
 when = "SteamVR に位置と向きを送る準備ができなかったとき。{kind} は OS エラーの種類"
 args = ["kind"]
 ja = "SteamVR への送信を準備できません（{kind}）。"
+en = "Couldn't get ready to send data to SteamVR ({kind})"
 
 [console_stop]
 place = "起動のメッセージボックス。理由の行"
 when = "コンソールの終了操作を受け取る準備ができなかったとき。{kind} は OS エラーの種類"
 args = ["kind"]
 ja = "Ctrl+C で終了する準備ができませんでした（{kind}）。"
+en = "Couldn't get ready to exit with Ctrl+C ({kind})"
 
 [arguments]
 place = "起動のメッセージボックス。1 行目と、その下"
@@ -244,13 +281,14 @@ place = "再起動のメッセージボックス。1 行目と、その下"
 when = "再起動した OpenUT が最初の画面を開く前に止まったとき。{reason} は止まった理由"
 args = ["reason"]
 ja = "OpenUTを再起動できませんでした\n{reason}"
-en = "Could not restart OpenUT\n{reason}"
+en = "Couldn't restart OpenUT\n{reason}"
 
 [update_early]
 place = "更新のメッセージボックス。本文"
 when = "更新した OpenUT が最初の画面を開く前に止まったとき。{version} は起動した版、{reason} は止まった理由"
 args = ["version", "reason"]
 ja = "OpenUT {version}を起動できませんでした\n{reason}\n前のバージョンに戻すときは、GitHub Releasesのページから前のバージョンをインストールしてください"
+en = "Couldn't start OpenUT\u00A0{version}\n{reason}\nTo go back to the previous version, install it from the GitHub Releases page"
 
 [folder_picker]
 place = "ログのフォルダーを選ぶダイアログ。題"
@@ -262,40 +300,48 @@ en = "Choose the VIVE Hub log folder"
 place = "再起動・更新のメッセージボックス。本文"
 when = "原因の番号が分からないか、終了処理が時間内に終わらないとき"
 ja = "OpenUTを再起動できませんでした\nOpenUTをもう一度起動してください"
+en = "Couldn't restart OpenUT\nStart OpenUT again"
 
 [restart_missing]
 place = "再起動・更新のメッセージボックス。本文"
 when = "実行ファイルが見つからないとき"
 ja = "OpenUTを再起動できませんでした\nOpenUTの実行ファイルが見つかりません\nOpenUTをもう一度起動してください"
+en = "Couldn't restart OpenUT\nCouldn't find the OpenUT executable file\nStart OpenUT again"
 
 [restart_denied]
 place = "再起動・更新のメッセージボックス。本文"
 when = "実行ファイルへのアクセスが拒否されるとき"
 ja = "OpenUTを再起動できませんでした\nOpenUTの実行ファイルへのアクセスが拒否されました\nOpenUTをもう一度起動してください"
+en = "Couldn't restart OpenUT\nAccess to the OpenUT executable file was denied\nStart OpenUT again"
 
 [restart_code]
 place = "再起動・更新のメッセージボックス。本文"
 when = "OS がエラーコードを返すとき。{code} は OS が返したエラーコード"
 args = ["code"]
 ja = "OpenUTを再起動できませんでした\nエラーコード {code}\nOpenUTをもう一度起動してください"
+en = "Couldn't restart OpenUT\nError code\u00A0{code}\nStart OpenUT again"
 
 [update_start_plain]
 place = "再起動・更新のメッセージボックス。本文"
 when = "原因の番号が分からないか、終了処理が時間内に終わらないとき"
 ja = "インストーラーを起動できませんでした\nいまのバージョンで再起動します"
+en = "Couldn't start the installer\nOpenUT will restart with the current version"
 
 [update_start_missing]
 place = "再起動・更新のメッセージボックス。本文"
 when = "実行ファイルが見つからないとき"
 ja = "インストーラーを起動できませんでした\nインストーラーが見つかりません\nいまのバージョンで再起動します"
+en = "Couldn't start the installer\nCouldn't find the installer\nOpenUT will restart with the current version"
 
 [update_start_denied]
 place = "再起動・更新のメッセージボックス。本文"
 when = "実行ファイルへのアクセスが拒否されるとき"
 ja = "インストーラーを起動できませんでした\nインストーラーへのアクセスが拒否されました\nいまのバージョンで再起動します"
+en = "Couldn't start the installer\nAccess to the installer was denied\nOpenUT will restart with the current version"
 
 [update_start_code]
 place = "再起動・更新のメッセージボックス。本文"
 when = "OS がエラーコードを返すとき。{code} は OS が返したエラーコード"
 args = ["code"]
 ja = "インストーラーを起動できませんでした\nエラーコード {code}\nいまのバージョンで再起動します"
+en = "Couldn't start the installer\nError code\u00A0{code}\nOpenUT will restart with the current version"

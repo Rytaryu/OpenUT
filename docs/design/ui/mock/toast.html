@@ -8,6 +8,7 @@
 <script src="glyph.js"></script>
 <script src="wrap.js"></script>
 <script src="text.js"></script>
+<script src="l10n.js"></script>
 <style>
   /* Values: docs/design/ui/notify.md, chapter 4. R4 and R5 are not notified (D-62), so they have no toast.
      Windows draws the toast notification; only the content (logo, title,
@@ -29,13 +30,15 @@
 </style>
 </head>
 <body>
-<div id="toast"></div>
+<div id="toast" data-shot></div>
 <script>
 (() => {
   const X = window.OpenUTText, L = (hub, tail, host) => X.label({ hub, tail, host });
   const plain = (s) => (s || "").replace(/\|/g, "");
   // "（ほか{n}件）" with a WORD JOINER between its characters, so Windows does not break inside it (4.1).
   const join = (s) => s.replace(/（ほか(\d+)件）/, (m) => Array.from(m).join("⁠"));
+  // In another language (?lang=; #1187) the captions, which are notes in Japanese, are left out.
+  const ja = window.OpenUTLang === "ja";
   const H = L(2, "0001"), T1 = L(1, "0002"), T3 = L(3, "0003");
   // [caption, logo variant, notice, dark]
   const items = [
@@ -47,11 +50,11 @@
   ];
   // The logo symbol in icon_ok; the badge takes its state colour (glyph.js VARIANTS; notify.md 4.2).
   document.getElementById("toast").innerHTML = items.map(([cap, logo, n, dark]) =>
-    `<div><p class="cap">${cap}</p><div class="toast${dark ? " dark" : ""}">` +
-    `<div class="head"><span class="sender"></span>Windows PowerShell<span class="x">✕</span></div>` +
+    `<div>${ja ? `<p class="cap">${cap}</p>` : ""}<div class="toast${dark ? " dark" : ""}">` +
+    `<div class="head"><span class="sender"></span>Windows PowerShell<span class="x">${ja ? "✕" : "×"}</span></div>` +
     `<div class="content"><canvas data-glyph="${logo}" data-size="96" data-dpr="2" data-color="--icon-ok"></canvas>` +
     `<div><p class="t">${join(plain(n.headline))}</p>` +
-    (n.action ? `<p class="b">${plain(n.action).replace(/\n/g, "<br>")}</p>` : "") +
+    (n.action ? `<p class="b">${plain(n.action).replace(/\n/g, "<br>")}${ja ? "" : "."}</p>` : "") +
     `<p class="by">OpenUT</p></div></div></div></div>`).join("");
 })();
 </script>
