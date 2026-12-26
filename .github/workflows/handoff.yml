@@ -52,9 +52,10 @@ jobs:
     # One sweep at a time. This is set on the job, not on the workflow: a run
     # that is skipped by the `if` below (an unrelated comment) must not take the
     # place of a waiting sweep.
+    # The default single pending slot keeps only the newest full sweep;
+    # cancel-in-progress: false lets the running sweep finish.
     concurrency:
       group: handoff
-      queue: max
       cancel-in-progress: false
     # Comments start a sweep only when they can change the outcome.
     if: >-

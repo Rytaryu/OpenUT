@@ -96,15 +96,31 @@ test('main completion notifications wait for all checks without granting PR jobs
   }
 });
 
-test('explicit main completion dispatches preserve fallback events and serialized sweeps', () => {
+test('explicit main completion dispatches preserve events and one running plus the latest pending sweep', () => {
   assert.match(block(handoff, 'workflow_run', 2), /^    workflows: \[CI, Windows build\]$/m);
   assert.match(block(handoff, 'workflow_run', 2), /^    types: \[completed\]$/m);
   assert.match(block(handoff, 'check_run', 2), /^    types: \[completed\]$/m);
   assert.match(block(handoff, 'schedule', 2), /^    - cron: '47 \* \* \* \*'$/m);
   const concurrency = block(block(handoff, 'sweep', 2), 'concurrency', 4);
   assert.match(concurrency, /^      group: handoff$/m);
-  assert.match(concurrency, /^      queue: max$/m);
+  assert.doesNotMatch(concurrency, /^\s+queue:/m,
+    'default single-pending replaces obsolete waiting sweeps without canceling the active job');
   assert.match(concurrency, /^      cancel-in-progress: false$/m);
+  assert.doesNotMatch(handoff.split(/^jobs:/m)[0], /^concurrency:/m,
+    'the concurrency group stays on the filtered job, not on unrelated events');
+  const sweep = block(handoff, 'sweep', 2);
+  const guard = sweep.match(/^    if: >-\n([\s\S]*?)(?=\n    runs-on:)/m)?.[1]
+    .trim().replace(/\s+/g, ' ');
+  assert.equal(guard,
+    "(github.event_name != 'check_run' || (github.event.check_run.name == 'CodeQL' && github.event.check_run.app.slug == 'github-advanced-security')) && "
+    + "(github.event_name != 'pull_request_target' || github.event.action != 'labeled' || github.event.label.name == 'role:review') && "
+    + "(github.event_name != 'issue_comment' || (github.event.issue.pull_request && (startsWith(github.event.comment.body, 'REVIEW: APPROVE') || "
+    + "startsWith(github.event.comment.body, '再開依頼:') || contains(github.event.comment.body, 'マージの条件を確認'))))",
+    'unrelated skipped events must not replace a valid waiting sweep');
+  assert.match(block(handoff, 'pull_request_target', 2),
+    /^    types: \[opened, synchronize, reopened, ready_for_review, labeled, closed\]$/m);
+  assert.match(block(handoff, 'issues', 2), /^    types: \[closed\]$/m);
+  assert.match(block(handoff, 'issue_comment', 2), /^    types: \[created\]$/m);
   const inputs = block(block(handoff, 'workflow_dispatch', 2), 'inputs', 4);
   for (const name of ['source_run_id', 'source_run_attempt', 'source_sha']) {
     assert.match(block(inputs, name, 6), /^        type: string$/m, `${name} must remain a string`);

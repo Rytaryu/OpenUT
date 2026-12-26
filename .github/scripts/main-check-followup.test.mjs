@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { notifyMainCheck, waitForMainCheck } from './main-check-followup.mjs';
 import { readMainHealth } from './main-health.mjs';
+import { createClient } from './handoff.mjs';
 
 const REPO = 'owner/example';
 const SHA = 'a'.repeat(40);
@@ -337,3 +338,28 @@ for (const method of ['GET', 'POST']) {
     });
   }
 }
+
+test('a quota signal survives preflight and notifier retry boundaries without another request or sleep', async () => {
+  for (const operation of ['wait', 'notify-read', 'notify-write']) {
+    const calls = [];
+    const sleeps = [];
+    const logs = [];
+    const gh = createClient({ repo: REPO, token: 'synthetic-followup',
+      sleep: async (ms) => sleeps.push(ms), fetchImpl: async (url, options) => {
+        calls.push({ method: options.method, path: new URL(url).pathname });
+        if (operation !== 'notify-write' || options.method === 'POST') {
+          return new Response('<html>synthetic-private-response</html>', {
+            status: 403, headers: { 'x-ratelimit-remaining': '0' },
+          });
+        }
+        return new Response(JSON.stringify(url.endsWith('/commits/main') ? { sha: SHA }
+          : source({ status: 'completed', conclusion: 'success' })));
+      } });
+    const options = { gh, sleep: async (ms) => sleeps.push(ms), log: (line) => logs.push(line) };
+    await assert.rejects(operation === 'wait' ? waitForMainCheck({ ...input(), ...options })
+      : notifyMainCheck({ ...notification(), ...options }), (error) => error === gh.rateLimit());
+    assert.equal(calls.length, operation === 'notify-write' ? 3 : 1, operation);
+    assert.deepEqual(sleeps, [], operation);
+    assert.ok(!logs.join('\n').includes('synthetic-private-response'));
+  }
+});
