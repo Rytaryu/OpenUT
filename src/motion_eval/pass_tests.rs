@@ -133,6 +133,145 @@ fn combined_horizons_preserve_length_by_length_accumulation_bits() {
 }
 
 #[test]
+fn unmodified_plain_json_90_second_errors_match_the_5485_replay() {
+    use sha2::{Digest, Sha256};
+
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/motion-pass");
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/motion-pass/manifest.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        manifest["source_commit"],
+        "5485bc64adaadcfb7aac48f843be64f30b36dac8"
+    );
+    assert_eq!(
+        manifest["captured_binary_sha256"],
+        "f1625eed5ce18ffbe97adcba3c5b58ae6d594ad268574bc2e05f7306d2185843"
+    );
+    let case = |name: &str| {
+        manifest["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap()
+    };
+    let captured = |name: &str| {
+        let case = case(name);
+        let mut bytes = Vec::new();
+        flate2::read::GzDecoder::new(
+            std::fs::File::open(fixture.join(case["stdout"].as_str().unwrap())).unwrap(),
+        )
+        .read_to_end(&mut bytes)
+        .unwrap();
+        let digest: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(case["stdout_sha256"], digest);
+        assert_eq!(case["stdout_bytes"].as_u64(), Some(bytes.len() as u64));
+        bytes
+    };
+    let options = parse_args(
+        case("plain-json")["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| match arg.as_str().unwrap() {
+                "@NIGHT1" => fixture.join("night1.jsonl.gz").into_os_string(),
+                "@NIGHT2" => fixture.join("night2").into_os_string(),
+                other => OsString::from(other),
+            }),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(options.json && options.variants.is_empty());
+    assert_eq!(options.paths.len(), 2);
+    let old_intervals: Vec<serde_json::Value> = std::str::from_utf8(&captured("intervals-text"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let old_report: serde_json::Value = serde_json::from_slice(&captured("plain-json")).unwrap();
+    let length = 90 * SECOND;
+    let horizon = LENGTHS.iter().position(|value| *value == length).unwrap();
+    for (night, path) in options.paths.iter().enumerate() {
+        // These windows were captured by the unmodified 5485 executable, so a
+        // shared new selector cannot hide a changed replay interval.
+        let mut old_windows: BTreeMap<Key, Vec<GridWindow>> = BTreeMap::new();
+        for row in &old_intervals {
+            if row["night"].as_u64() != Some(night as u64 + 1)
+                || row["length_s"].as_f64() != Some(90.0)
+                || row["together"].as_bool() != Some(false)
+            {
+                continue;
+            }
+            let (slot, dev) = row["tracker"].as_str().unwrap().split_once(" / ").unwrap();
+            let key = Key(slot.chars().next().unwrap(), dev.parse().unwrap());
+            let start = row["start_s"].as_f64().unwrap() * SECOND as f64;
+            assert_eq!(start.fract(), 0.0);
+            old_windows.entry(key).or_default().push(GridWindow {
+                slot: key.0,
+                dev: key.1,
+                start_us: start as u64,
+                end_us: start as u64 + length,
+            });
+        }
+        assert!(old_windows.contains_key(&Key('B', 2)));
+        let selected = super::super::select::select_many(path, &LENGTHS).unwrap();
+        // The captured interval rows omit keys with no accepted window.
+        assert_eq!(
+            selected[horizon]
+                .windows
+                .values()
+                .flatten()
+                .collect::<Vec<_>>(),
+            old_windows.values().flatten().collect::<Vec<_>>()
+        );
+        let (mut new, _) = combined_replay(path, &options, None, false, None, &selected).unwrap();
+        let new = new.swap_remove(horizon);
+        let (old, _) = artificial_replay_observed(
+            path,
+            length,
+            &options,
+            None,
+            false,
+            None,
+            &mut |_, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(
+            new.keys().collect::<Vec<_>>(),
+            old.keys().collect::<Vec<_>>()
+        );
+        for (key, new) in new {
+            let old = &old[&key];
+            assert_eq!(new.intervals.len(), old.intervals.len());
+            let captured = old_report["trackers"][key.name()]["artificial"]["90.0"]
+                ["estimate"]["end_m"]["median"]
+                .as_f64();
+            for (index, (new, old)) in new.intervals.iter().zip(&old.intervals).enumerate() {
+                assert_eq!(
+                    sum(&new.estimate),
+                    sum(&old.estimate),
+                    "night {} tracker {} interval {index}; old end {} bits {:x}; new end {} bits {:x}; captured median {captured:?} bits {:?}",
+                    night + 1,
+                    key.name(),
+                    old.estimate.end,
+                    old.estimate.end.to_bits(),
+                    new.estimate.end,
+                    new.estimate.end.to_bits(),
+                    captured.map(f64::to_bits)
+                );
+                assert_eq!(sum(&new.hold), sum(&old.hold));
+            }
+        }
+    }
+}
+
+#[test]
 fn one_selection_pass_is_shared_by_every_variant_and_together_replay() {
     for (flags, count) in [
         (vec![], 2),

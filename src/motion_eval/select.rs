@@ -305,3 +305,7 @@ pub(crate) fn base(raw: i8) -> i8 {
         (raw as u8 & 15) as i8
     }
 }
+
+#[cfg(test)]
+#[path = "legacy_select.rs"]
+pub(super) mod legacy;

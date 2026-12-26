@@ -38,6 +38,11 @@ jobs:
         id: plan
         shell: bash
         run: node .github/scripts/release-check.mjs preflight "$OPENUT_RELEASE_TAG" target/release-plan.json
+      - name: Check that the embedded trusted root is current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/release-check.mjs trusted-root
       - name: Build the application
         shell: bash
         run: |
@@ -86,6 +91,7 @@ jobs:
         run: |
           bash ../.github/scripts/release-checksum.sh ../target/release-plan.json "$RELEASE_INSTALLER"
       - name: Attest the installer build provenance
+        id: attest
         uses: actions/attest@v4
         with:
           subject-path: dist/${{ steps.plan.outputs.installer }}
@@ -99,6 +105,28 @@ jobs:
         run: |
           gh attestation verify "$RELEASE_INSTALLER" --repo Rytaryu/OpenUT \
             --signer-workflow Rytaryu/OpenUT/.github/workflows/release.yml
+      - name: Attach the attestation and verify the attached file
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          RELEASE_INSTALLER: ${{ steps.plan.outputs.installer }}
+        run: |
+          cp "$BUNDLE" "$RELEASE_INSTALLER.sigstore.json"
+          node ../.github/scripts/release-check.mjs attestation ../target/release-plan.json
+      - name: Verify the attached file with the built application
+        shell: bash
+        working-directory: dist
+        env:
+          RELEASE_FOLDER: ${{ steps.plan.outputs.folder }}
+        run: node ../.github/scripts/release-check.mjs application ../target/release-plan.json "$RELEASE_FOLDER/OpenUT.exe"
+      - name: Check whether earlier releases can update to this one
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ../.github/scripts/release-check.mjs earlier-releases ../target/release-plan.json
       - name: Assemble the release notes
         shell: bash
         working-directory: dist

@@ -87,14 +87,13 @@ impl FrequencySettings {
     }
 
     /// Persist even a repeated choice. This method never queues a device command.
-    pub fn select(&self, fps: u8) -> Result<(), String> {
-        let result = CameraRate::from_fps(fps)
+    pub fn select(&self, fps: u8) -> io::Result<()> {
+        CameraRate::from_fps(fps)
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
-            .and_then(|rate| self.select_with(rate, RunConfig::save_camera_rate));
-        result.map_err(|error| {
-            crate::watcher::log_ui_failure("電源周波数の保存", error.kind());
-            "設定を保存できませんでした".to_owned()
-        })
+            .and_then(|rate| self.select_with(rate, RunConfig::save_camera_rate))
+            .inspect_err(|error| {
+                crate::watcher::log_ui_failure("電源周波数の保存", error.kind());
+            })
     }
 
     fn select_with(

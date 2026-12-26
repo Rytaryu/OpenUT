@@ -1,9 +1,11 @@
-//! Release screen state and approved copy, without filesystem or network work.
+//! Release screen state and its texts, without filesystem or network work.
 
 use std::time::Duration;
 
 use openut::config::ReleaseSettings;
+use openut::language::Language;
 use openut::steamvr_settings::{HubDriverError, HubDriverState};
+use openut::text::{common, main_window, settings};
 
 #[cfg(any(windows, test))]
 pub(crate) const ISSUE_URL: &str =
@@ -19,59 +21,88 @@ pub(crate) enum Tone {
     Working,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// One line under a settings row, worded for the frame that draws it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Inline {
     pub(crate) tone: Tone,
-    pub(crate) text: String,
+    pub(crate) text: &'static str,
     pub(crate) help: bool,
 }
 
 impl Inline {
-    pub(crate) fn new(tone: Tone, text: impl Into<String>) -> Self {
+    pub(crate) const fn new(tone: Tone, text: &'static str) -> Self {
         Self {
             tone,
-            text: text.into(),
+            text,
             help: false,
+        }
+    }
+
+    const fn with_help(self) -> Self {
+        Self { help: true, ..self }
+    }
+}
+
+/// What a line that stays on the screen says. The state keeps this instead of
+/// the text, so a line that is already shown follows a change of the language.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Notice {
+    SaveFailed,
+    HubDriver(HubDriverError),
+    DriverChanged,
+    RegisterFailed,
+    UnregisterFailed,
+    CreatingReport,
+    ReportCreated,
+    ReportFailed,
+    ReportFolderFailed,
+    Update(UpdateFailure),
+}
+
+impl Notice {
+    pub(crate) const fn inline(self, language: Language) -> Inline {
+        match self {
+            Self::SaveFailed => Inline::new(Tone::Fault, common::save_failed(language)),
+            Self::HubDriver(error) => hub_error(language, error),
+            Self::DriverChanged => Inline::new(
+                Tone::Waiting,
+                settings::driver_changes_after_restart(language),
+            ),
+            Self::RegisterFailed => {
+                Inline::new(Tone::Fault, settings::register_failed(language)).with_help()
+            }
+            Self::UnregisterFailed => {
+                Inline::new(Tone::Fault, settings::unregister_failed(language))
+            }
+            Self::CreatingReport => Inline::new(Tone::Working, settings::creating_report(language)),
+            Self::ReportCreated => Inline::new(Tone::Ok, settings::report_created(language)),
+            Self::ReportFailed => Inline::new(Tone::Fault, settings::report_failed(language)),
+            Self::ReportFolderFailed => {
+                Inline::new(Tone::Fault, settings::report_folder_failed(language))
+            }
+            Self::Update(failure) => failure.inline(language),
         }
     }
 }
 
-pub(crate) fn hub_error(error: &HubDriverError) -> Inline {
+const fn hub_error(language: Language, error: HubDriverError) -> Inline {
     use HubDriverError as E;
-    let (tone, text, help) = match error {
-        E::SteamVrRunning => (
+    match error {
+        E::SteamVrRunning => Inline::new(
             Tone::Waiting,
-            "SteamVRを終了してから、もう一度押してください",
-            false,
+            common::quit_steamvr_and_press_again(language),
         ),
-        E::ProcessUnavailable => (
-            Tone::Fault,
-            "SteamVRが終了しているかを確かめられませんでした",
-            false,
-        ),
+        E::ProcessUnavailable => Inline::new(Tone::Fault, common::steamvr_state_unknown(language)),
         E::MissingSettings | E::ReadSettings(_) | E::InvalidSettings => {
-            (Tone::Fault, "SteamVRの設定を読めませんでした", false)
+            Inline::new(Tone::Fault, common::steamvr_settings_unreadable(language))
         }
-        E::Lock(_) | E::Backup(_) | E::RestoreRecord(_) | E::Write(_) | E::Verify => (
-            Tone::Fault,
-            "SteamVRの設定を書き換えられませんでした",
-            false,
-        ),
-        E::RecordDestination | E::UnboundRecord => (
-            Tone::Fault,
-            "VIVE Hubのドライバーを自動で切り替えられませんでした",
-            true,
-        ),
-        E::Changed => (
-            Tone::Waiting,
-            "SteamVRの設定が変わりました。\nもう一度押してください",
-            false,
-        ),
-    };
-    Inline {
-        tone,
-        text: text.to_owned(),
-        help,
+        E::Lock(_) | E::Backup(_) | E::RestoreRecord(_) | E::Write(_) | E::Verify => {
+            Inline::new(Tone::Fault, common::steamvr_settings_not_written(language))
+        }
+        E::RecordDestination | E::UnboundRecord => {
+            Inline::new(Tone::Fault, common::hub_driver_not_switched(language)).with_help()
+        }
+        E::Changed => Inline::new(Tone::Waiting, common::steamvr_settings_changed(language)),
     }
 }
 
@@ -119,42 +150,27 @@ pub(crate) enum UpdateFailure {
 }
 
 impl UpdateFailure {
-    pub(crate) fn inline(self, _version: &str) -> Inline {
+    const fn inline(self, language: Language) -> Inline {
         use UpdateFailure as F;
         let (tone, text) = match self {
             F::NotInstalled => (
                 Tone::Waiting,
-                "ダウンロードページからインストールしてください".to_owned(),
+                settings::install_from_download_page(language),
             ),
             F::SteamVr => (
                 Tone::Waiting,
-                "SteamVRを終了してから、もう一度押してください".to_owned(),
+                common::quit_steamvr_and_press_again(language),
             ),
-            F::Pairing => (
-                Tone::Waiting,
-                "ペアリングが終わってから、もう一度押してください".to_owned(),
-            ),
-            F::Setup => (
-                Tone::Waiting,
-                "セットアップが終わってから、もう一度押してください".to_owned(),
-            ),
+            F::Pairing => (Tone::Waiting, settings::press_again_after_pairing(language)),
+            F::Setup => (Tone::Waiting, settings::press_again_after_setup(language)),
             F::Power => (
                 Tone::Waiting,
-                "トラッカーの電源が切れてから、もう一度押してください".to_owned(),
+                settings::press_again_after_power_off(language),
             ),
-            F::Stopping => (
-                Tone::Waiting,
-                "少し待ってから、もう一度押してください".to_owned(),
-            ),
-            F::Location => (
-                Tone::Fault,
-                "更新できませんでした。ダウンロードページからインストールしてください".to_owned(),
-            ),
-            F::Download => (Tone::Fault, "ダウンロードできませんでした".to_owned()),
-            F::InvalidFile => (
-                Tone::Fault,
-                "ダウンロードしたファイルが正しくありません".to_owned(),
-            ),
+            F::Stopping => (Tone::Waiting, settings::press_again_later(language)),
+            F::Location => (Tone::Fault, settings::update_failed(language)),
+            F::Download => (Tone::Fault, settings::download_failed(language)),
+            F::InvalidFile => (Tone::Fault, settings::download_invalid(language)),
         };
         Inline::new(tone, text)
     }
@@ -163,7 +179,7 @@ impl UpdateFailure {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ReportState {
     pub(crate) working: bool,
-    pub(crate) notices: Vec<Inline>,
+    pub(crate) notices: Vec<Notice>,
 }
 
 impl ReportState {
@@ -172,7 +188,7 @@ impl ReportState {
             return false;
         }
         self.working = true;
-        self.notices = vec![Inline::new(Tone::Working, "ファイルを作成しています")];
+        self.notices = vec![Notice::CreatingReport];
         true
     }
 
@@ -181,16 +197,12 @@ impl ReportState {
         self.working = false;
         self.notices.clear();
         let Ok(explorer_opened) = result else {
-            self.notices
-                .push(Inline::new(Tone::Fault, "ファイルを作成できませんでした"));
+            self.notices.push(Notice::ReportFailed);
             return;
         };
-        self.notices.push(Inline::new(
-            Tone::Ok,
-            "匿名化した報告用のファイルを作成しました",
-        ));
+        self.notices.push(Notice::ReportCreated);
         if !explorer_opened {
-            self.notices.push(Inline::new(Tone::Fault, "フォルダーを開けませんでした。\nファイルは%LOCALAPPDATA%\\OpenUT\\reportsにあります"));
+            self.notices.push(Notice::ReportFolderFailed);
         }
     }
 }
@@ -201,8 +213,8 @@ pub(crate) struct DriverState {
     pub(crate) steamvr_available: bool,
     pub(crate) registered: bool,
     pub(crate) hub: HubDriverState,
-    pub(crate) registration_notice: Option<Inline>,
-    pub(crate) hub_notice: Option<Inline>,
+    pub(crate) registration_notice: Option<Notice>,
+    pub(crate) hub_notice: Option<Notice>,
 }
 
 impl Default for DriverState {
@@ -231,7 +243,7 @@ pub(crate) struct HubQuestion {
     shown: bool,
     deferred: bool,
     pub(crate) visible: bool,
-    pub(crate) notice: Option<Inline>,
+    pub(crate) notice: Option<Notice>,
 }
 
 impl HubQuestion {
@@ -285,26 +297,27 @@ impl HubQuestion {
         if success {
             self.visible = false;
         } else {
-            self.notice = Some(Inline::new(Tone::Fault, "設定を保存できませんでした"));
+            self.notice = Some(Notice::SaveFailed);
         }
     }
 
-    pub(crate) fn disabled(&mut self, result: Result<(), &HubDriverError>) {
+    pub(crate) fn disabled(&mut self, result: Result<(), HubDriverError>) {
         match result {
             Ok(()) => {
                 self.visible = false;
                 self.notice = None;
             }
-            Err(error) => self.notice = Some(hub_error(error)),
+            Err(error) => self.notice = Some(Notice::HubDriver(error)),
         }
     }
 }
 
+/// One card of the main window, worded for the frame that draws it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Card {
     pub(crate) tone: Tone,
     pub(crate) headline: String,
-    pub(crate) action: Option<String>,
+    pub(crate) action: Option<&'static str>,
     pub(crate) help: bool,
 }
 
@@ -343,7 +356,12 @@ impl Cards {
         false
     }
 
-    pub(crate) fn visible(&mut self, _now: Duration, connected: Option<bool>) -> Vec<Card> {
+    pub(crate) fn visible(
+        &mut self,
+        language: Language,
+        _now: Duration,
+        connected: Option<bool>,
+    ) -> Vec<Card> {
         if self.registration == Some(RegistrationNotice::Registered) {
             self.registration = None;
         }
@@ -354,19 +372,19 @@ impl Cards {
             Some(RegistrationNotice::Registered) | None => None,
             Some(RegistrationNotice::RegisteredWhileRunning) => Some((
                 Tone::Waiting,
-                "SteamVRを再起動すると、トラッカーが出ます",
+                main_window::trackers_after_steamvr_restart(language),
                 None,
                 false,
             )),
             Some(RegistrationNotice::Missing) => Some((
                 Tone::Waiting,
-                "SteamVRが見つかりません",
-                Some("SteamVRを入れてから、OpenUTを再起動してください"),
+                common::steamvr_not_found(language),
+                Some(main_window::install_steamvr(language)),
                 false,
             )),
             Some(RegistrationNotice::Failed) => Some((
                 Tone::Fault,
-                "SteamVRにOpenUTを登録できませんでした",
+                main_window::driver_register_failed(language),
                 None,
                 true,
             )),
@@ -375,14 +393,14 @@ impl Cards {
             result.push(Card {
                 tone,
                 headline: headline.to_owned(),
-                action: action.map(str::to_owned),
+                action,
                 help,
             });
         }
         if let Some(version) = &self.updated_version {
             result.push(Card {
                 tone: Tone::Ok,
-                headline: format!("OpenUT {version}に更新しました"),
+                headline: main_window::updated(language, version),
                 action: None,
                 help: false,
             });
@@ -409,7 +427,7 @@ pub(crate) struct ReleaseState {
     pub(crate) install_target: Option<AvailableRelease>,
     pub(crate) install_phase: InstallPhase,
     pub(crate) install_worker_active: bool,
-    pub(crate) update_notice: Option<Inline>,
+    pub(crate) update_notice: Option<Notice>,
     pub(crate) report: ReportState,
     pub(crate) driver: DriverState,
     pub(crate) hub_question: HubQuestion,
@@ -539,12 +557,7 @@ impl ReleaseState {
     }
 
     pub(crate) fn install_failed(&mut self, failure: UpdateFailure) {
-        let version = self
-            .install_target
-            .as_ref()
-            .or(self.available.as_ref())
-            .map_or("", |release| release.version.as_str());
-        self.update_notice = Some(failure.inline(version));
+        self.update_notice = Some(Notice::Update(failure));
         self.install_phase = InstallPhase::Idle;
     }
 
@@ -565,23 +578,17 @@ impl ReleaseState {
     ) {
         if success {
             self.driver.registered = !unregister;
-            self.driver.registration_notice = running
-                .unwrap_or(true)
-                .then(|| Inline::new(Tone::Waiting, "SteamVRを再起動すると切り替わります"));
+            self.driver.registration_notice =
+                running.unwrap_or(true).then_some(Notice::DriverChanged);
             if !unregister && self.cards.registration == Some(RegistrationNotice::Failed) {
                 self.cards.registration = None;
             }
         } else {
-            let mut notice = Inline::new(
-                Tone::Fault,
-                if unregister {
-                    "登録を解除できませんでした"
-                } else {
-                    "登録できませんでした"
-                },
-            );
-            notice.help = !unregister;
-            self.driver.registration_notice = Some(notice);
+            self.driver.registration_notice = Some(if unregister {
+                Notice::UnregisterFailed
+            } else {
+                Notice::RegisterFailed
+            });
         }
     }
 
@@ -617,6 +624,124 @@ pub(crate) fn beta_row_visible(version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const JA: Language = Language::Ja;
+
+    fn shown(notice: Option<Notice>) -> Inline {
+        notice.expect("a line is shown").inline(JA)
+    }
+
+    fn lines(report: &ReportState) -> Vec<Inline> {
+        report
+            .notices
+            .iter()
+            .map(|notice| notice.inline(JA))
+            .collect()
+    }
+
+    #[test]
+    fn every_line_keeps_its_approved_text_mark_and_button() {
+        use std::io::ErrorKind::PermissionDenied;
+
+        use HubDriverError as E;
+        use Notice as N;
+        use UpdateFailure as F;
+
+        const READ: &str = "SteamVRの設定を読めませんでした";
+        const WRITE: &str = "SteamVRの設定を書き換えられませんでした";
+        const BY_HAND: &str = "VIVE Hubのドライバーを自動で切り替えられませんでした";
+        const QUIT_STEAMVR: &str = "SteamVRを終了してから、もう一度押してください";
+        for (notice, tone, text) in [
+            (N::SaveFailed, Tone::Fault, "設定を保存できませんでした"),
+            (N::HubDriver(E::SteamVrRunning), Tone::Waiting, QUIT_STEAMVR),
+            (
+                N::HubDriver(E::ProcessUnavailable),
+                Tone::Fault,
+                "SteamVRが終了しているかを確かめられませんでした",
+            ),
+            (N::HubDriver(E::MissingSettings), Tone::Fault, READ),
+            (
+                N::HubDriver(E::ReadSettings(PermissionDenied)),
+                Tone::Fault,
+                READ,
+            ),
+            (N::HubDriver(E::InvalidSettings), Tone::Fault, READ),
+            (N::HubDriver(E::Lock(PermissionDenied)), Tone::Fault, WRITE),
+            (
+                N::HubDriver(E::Backup(PermissionDenied)),
+                Tone::Fault,
+                WRITE,
+            ),
+            (
+                N::HubDriver(E::RestoreRecord(PermissionDenied)),
+                Tone::Fault,
+                WRITE,
+            ),
+            (N::HubDriver(E::Write(PermissionDenied)), Tone::Fault, WRITE),
+            (N::HubDriver(E::Verify), Tone::Fault, WRITE),
+            (N::HubDriver(E::RecordDestination), Tone::Fault, BY_HAND),
+            (N::HubDriver(E::UnboundRecord), Tone::Fault, BY_HAND),
+            (
+                N::HubDriver(E::Changed),
+                Tone::Waiting,
+                "SteamVRの設定が変わりました。\nもう一度押してください",
+            ),
+            (
+                N::DriverChanged,
+                Tone::Waiting,
+                "SteamVRを再起動すると切り替わります",
+            ),
+            (N::RegisterFailed, Tone::Fault, "登録できませんでした"),
+            (
+                N::UnregisterFailed,
+                Tone::Fault,
+                "登録を解除できませんでした",
+            ),
+            (N::CreatingReport, Tone::Working, "ファイルを作成しています"),
+            (
+                N::ReportCreated,
+                Tone::Ok,
+                "匿名化した報告用のファイルを作成しました",
+            ),
+            (
+                N::ReportFailed,
+                Tone::Fault,
+                "ファイルを作成できませんでした",
+            ),
+            (
+                N::ReportFolderFailed,
+                Tone::Fault,
+                "フォルダーを開けませんでした。\nファイルは%LOCALAPPDATA%\\OpenUT\\reportsにあります",
+            ),
+            (N::Update(F::SteamVr), Tone::Waiting, QUIT_STEAMVR),
+            (
+                N::Update(F::Pairing),
+                Tone::Waiting,
+                "ペアリングが終わってから、もう一度押してください",
+            ),
+            (
+                N::Update(F::Setup),
+                Tone::Waiting,
+                "セットアップが終わってから、もう一度押してください",
+            ),
+            (
+                N::Update(F::Power),
+                Tone::Waiting,
+                "トラッカーの電源が切れてから、もう一度押してください",
+            ),
+            (
+                N::Update(F::Stopping),
+                Tone::Waiting,
+                "少し待ってから、もう一度押してください",
+            ),
+        ] {
+            let help = matches!(
+                notice,
+                N::RegisterFailed | N::HubDriver(E::RecordDestination | E::UnboundRecord)
+            );
+            assert_eq!(notice.inline(JA), Inline { tone, text, help });
+        }
+    }
 
     #[test]
     fn displayed_release_uses_the_install_target_in_every_active_phase() {
@@ -796,7 +921,7 @@ mod tests {
                 assert!(!state.can_offer_install());
                 assert!(!state.begin_install(Busy::default()));
                 assert_eq!(
-                    state.update_notice.as_ref().unwrap().text,
+                    shown(state.update_notice).text,
                     "ダウンロードページからインストールしてください"
                 );
                 state.installed = true;
@@ -816,12 +941,9 @@ mod tests {
         assert!(state.update_notice.is_none());
         assert!(state.install_worker_active);
         assert!(!state.begin_install(Busy::default()));
-        assert_eq!(state.update_notice.as_ref().unwrap().tone, Tone::Waiting);
+        assert_eq!(shown(state.update_notice).tone, Tone::Waiting);
         assert!(
-            state
-                .update_notice
-                .as_ref()
-                .unwrap()
+            shown(state.update_notice)
                 .text
                 .contains("少し待ってから、もう一度押してください")
         );
@@ -866,7 +988,7 @@ mod tests {
             state.checked(Some(latest()));
             assert!(!state.begin_install(busy));
             assert!(!state.install_worker_active);
-            assert!(state.update_notice.unwrap().text.contains(expected));
+            assert!(shown(state.update_notice).text.contains(expected));
         }
     }
 
@@ -894,7 +1016,7 @@ mod tests {
                 Tone::Fault,
             ),
         ] {
-            let notice = reason.inline("0.1.0-beta.2");
+            let notice = Notice::Update(reason).inline(JA);
             assert_eq!(notice.tone, tone);
             assert_eq!(notice.text, expected);
             assert_eq!(notice.text.lines().count(), 1);
@@ -904,7 +1026,7 @@ mod tests {
             registration: Some(RegistrationNotice::Missing),
             ..Default::default()
         };
-        let output = missing.visible(Duration::ZERO, None);
+        let output = missing.visible(JA, Duration::ZERO, None);
         assert_eq!(output[0].tone, Tone::Waiting);
         assert_eq!(output[0].headline, "SteamVRが見つかりません");
         assert!(
@@ -921,27 +1043,24 @@ mod tests {
         let mut state = ReportState::default();
         assert!(state.begin());
         assert_eq!(
-            state.notices,
+            lines(&state),
             vec![Inline::new(Tone::Working, "ファイルを作成しています")]
         );
         assert!(!state.begin());
         state.finished(Ok(false));
         assert!(!state.working);
-        assert_eq!(state.notices.len(), 2);
+        let notices = lines(&state);
+        assert_eq!(notices.len(), 2);
         assert_eq!(
-            state.notices[0],
+            notices[0],
             Inline::new(Tone::Ok, "匿名化した報告用のファイルを作成しました")
         );
-        assert_eq!(state.notices[1].tone, Tone::Fault);
-        assert!(
-            state.notices[1]
-                .text
-                .contains("%LOCALAPPDATA%\\OpenUT\\reports")
-        );
+        assert_eq!(notices[1].tone, Tone::Fault);
+        assert!(notices[1].text.contains("%LOCALAPPDATA%\\OpenUT\\reports"));
         assert!(state.begin());
         state.finished(Err(()));
         assert_eq!(
-            state.notices,
+            lines(&state),
             vec![Inline::new(Tone::Fault, "ファイルを作成できませんでした")]
         );
     }
@@ -952,7 +1071,7 @@ mod tests {
         assert!(report.begin());
         report.finished(Ok(true));
         assert_eq!(
-            report.notices,
+            lines(&report),
             vec![Inline::new(
                 Tone::Ok,
                 "匿名化した報告用のファイルを作成しました"
@@ -970,16 +1089,13 @@ mod tests {
         question.rechecked(true);
         assert!(question.show_when_available(true, false));
         assert!(question.choose(HubChoice::Disable));
-        question.disabled(Err(&HubDriverError::SteamVrRunning));
+        question.disabled(Err(HubDriverError::SteamVrRunning));
         assert!(question.visible);
-        assert_eq!(question.notice.as_ref().unwrap().tone, Tone::Waiting);
+        assert_eq!(shown(question.notice).tone, Tone::Waiting);
         assert!(question.choose(HubChoice::NeverAsk));
         question.saved_never_ask(false);
         assert!(question.visible);
-        assert_eq!(
-            question.notice.as_ref().unwrap().text,
-            "設定を保存できませんでした"
-        );
+        assert_eq!(shown(question.notice).text, "設定を保存できませんでした");
         question.saved_never_ask(true);
         assert!(!question.visible);
     }
@@ -1001,7 +1117,7 @@ mod tests {
             ..Cards::default()
         };
         for at in [0, 30, 900] {
-            assert!(cards.visible(Duration::from_secs(at), None).is_empty());
+            assert!(cards.visible(JA, Duration::from_secs(at), None).is_empty());
         }
     }
 
@@ -1013,7 +1129,7 @@ mod tests {
         };
         assert!(!cards.observe_connection(Some(true)));
         assert!(!cards.observe_connection(Some(false)));
-        let visible = cards.visible(Duration::from_secs(900), Some(false));
+        let visible = cards.visible(JA, Duration::from_secs(900), Some(false));
         assert_eq!(visible.len(), 1);
         assert_eq!(
             visible[0].headline,
@@ -1028,7 +1144,7 @@ mod tests {
         assert!(cards.observe_connection(Some(false)));
         assert!(
             cards
-                .visible(Duration::from_secs(901), Some(false))
+                .visible(JA, Duration::from_secs(901), Some(false))
                 .is_empty()
         );
         assert!(!registration_disconnected(false, true, Some(false)));
@@ -1062,7 +1178,7 @@ mod tests {
             ..Default::default()
         };
         for at in [0, 30, 900] {
-            let shown = cards.visible(Duration::from_secs(at), None);
+            let shown = cards.visible(JA, Duration::from_secs(at), None);
             assert_eq!(shown.len(), 1);
             assert_eq!(shown[0].headline, "OpenUT 0.1.0-beta.2に更新しました");
         }
@@ -1097,7 +1213,7 @@ mod tests {
             updated_version: Some("0.1.0-beta.2".to_owned()),
             ..Cards::default()
         };
-        let output = cards.visible(Duration::ZERO, None);
+        let output = cards.visible(JA, Duration::ZERO, None);
         assert_eq!(output.len(), 2);
         assert_eq!(output[0].headline, "SteamVRにOpenUTを登録できませんでした");
         assert!(output[0].help);
@@ -1244,7 +1360,7 @@ mod replay_tests {
                     state.hub_question.choose(HubChoice::Disable);
                     state
                         .hub_question
-                        .disabled(Err(&HubDriverError::SteamVrRunning));
+                        .disabled(Err(HubDriverError::SteamVrRunning));
                     assert!(state.hub_question.visible);
                 }
                 "disable-hub-done" => {

@@ -7,7 +7,7 @@ use eframe::egui::{
 
 use eframe::egui::{InnerResponse, UiBuilder};
 use openut::language::Language;
-use openut::text::main_window;
+use openut::text::{common, main_window};
 use openut_core::display::Overall;
 
 use crate::ui::window_frame::{
@@ -232,7 +232,7 @@ impl Frame {
                         },
                         Glyph::Maximize(input.maximized),
                     ),
-                    (main_window::close(language), Glyph::Close),
+                    (common::quit(language), Glyph::Close),
                 ]
                 .into_iter()
                 .enumerate()

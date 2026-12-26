@@ -8,8 +8,6 @@ mod icons;
 #[cfg(any(windows, test))]
 mod licenses;
 #[cfg(any(windows, test))]
-mod operation_reason;
-#[cfg(any(windows, test))]
 mod pairing;
 #[cfg(any(windows, test))]
 mod power;

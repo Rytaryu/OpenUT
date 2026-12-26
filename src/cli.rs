@@ -305,12 +305,17 @@ pub(crate) fn dispatch_checked(args: impl Iterator<Item = OsString>) -> Result<i
 }
 
 fn run_installer(args: impl Iterator<Item = OsString>) -> Result<i32, String> {
-    run_installer_with(args, openut::installer_io::run)
+    run_installer_with(
+        args,
+        openut::installer_io::run,
+        openut::installer_io::verify,
+    )
 }
 
 fn run_installer_with(
     mut args: impl Iterator<Item = OsString>,
     execute: impl FnOnce(openut::installer::Operation, Option<&Path>) -> i32,
+    verify: impl FnOnce(&Path, &Path, &str) -> i32,
 ) -> Result<i32, String> {
     use openut::installer::Operation;
 
@@ -327,6 +332,19 @@ fn run_installer_with(
             Ok(execute(Operation::Prepare, Some(Path::new(&folder))))
         }
         Some("uninstall") if args.next().is_none() => Ok(execute(Operation::Uninstall, None)),
+        // For release.yml only (release.md 16.8), so it is not in the usage text either.
+        Some("verify") => {
+            let mut operand = || args.next().filter(|operand| !operand.is_empty());
+            let (Some(installer), Some(bundle), Some(version)) = (operand(), operand(), operand())
+            else {
+                return Err(invalid());
+            };
+            let version = version.to_str().ok_or_else(invalid)?;
+            if args.next().is_some() {
+                return Err(invalid());
+            }
+            Ok(verify(Path::new(&installer), Path::new(&bundle), version))
+        }
         _ => Err(invalid()),
     }
 }
@@ -1385,7 +1403,8 @@ mod command_tests {
                         assert_eq!(operation, Operation::Prepare);
                         assert_eq!(folder, Some(Path::new(r"C:\Apps\OpenUT")));
                         code
-                    }
+                    },
+                    |_, _, _| unreachable!()
                 ),
                 Ok(code)
             );
@@ -1396,11 +1415,45 @@ mod command_tests {
                         assert_eq!(operation, Operation::Uninstall);
                         assert!(folder.is_none());
                         code
-                    }
+                    },
+                    |_, _, _| unreachable!()
                 ),
                 Ok(code)
             );
         }
+    }
+
+    #[test]
+    fn installer_verify_needs_exactly_its_three_operands() {
+        let run = |args: &[&str], code| {
+            run_installer_with(
+                args.iter().map(OsString::from),
+                |_, _| unreachable!(),
+                |installer, bundle, version| {
+                    assert_eq!(installer, Path::new("setup.exe"));
+                    assert_eq!(bundle, Path::new("setup.exe.sigstore.json"));
+                    assert_eq!(version, "0.1.6");
+                    code
+                },
+            )
+        };
+        let complete = ["verify", "setup.exe", "setup.exe.sigstore.json", "0.1.6"];
+        for code in [0, 30, 31, 32] {
+            assert_eq!(run(&complete, code), Ok(code));
+        }
+        let invalid = run_installer_with(std::iter::empty(), |_, _| 0, |_, _, _| 0);
+        for args in [
+            &complete[..1],
+            &complete[..2],
+            &complete[..3],
+            &["verify", "", "setup.exe.sigstore.json", "0.1.6"],
+            &["verify", "setup.exe", "", "0.1.6"],
+            &["verify", "setup.exe", "setup.exe.sigstore.json", ""],
+            &[&complete[..], &["extra"]].concat(),
+        ] {
+            assert_eq!(run(args, 0), invalid, "{args:?}");
+        }
+        assert!(invalid.is_err());
     }
 
     #[test]

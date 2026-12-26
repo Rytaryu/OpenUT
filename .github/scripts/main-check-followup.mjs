@@ -19,6 +19,9 @@ async function retry(operation, { sleep, log, deadline, now = Date.now }) {
   for (let n = 1; ; n++) {
     if (deadline !== undefined && now() >= deadline) throw new Error('Main-check follow-up timed out');
     try { return await operation(); } catch (error) {
+      // The API client has stopped this invocation. Preserve its deferred
+      // result instead of retrying or replacing it with a generic failure.
+      if (error?.rateLimited) throw error;
       // Never print API bodies, which can contain private diagnostic details.
       const status = Number.isInteger(error?.status) ? error.status : 'network';
       log(`Main-check follow-up API attempt ${n}/3 failed (HTTP ${status})`);

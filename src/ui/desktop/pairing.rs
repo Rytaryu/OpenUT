@@ -2,6 +2,7 @@
 
 use super::render::pairing;
 use eframe::egui;
+use openut::language::Language;
 use openut_runtime::pairing::{PairingAction, PairingBlock, PairingNotice, PairingView};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -59,6 +60,7 @@ impl Dialogs {
     pub(super) fn draw_behind_exit(
         &mut self,
         ui: &mut egui::Ui,
+        language: Language,
         view: Option<&PairingView>,
         serial_tail_length: usize,
     ) {
@@ -66,7 +68,15 @@ impl Dialogs {
             && let Some(view) = view
         {
             // Keep admission visible without consuming Escape or changing its focus state.
-            let _ = pairing::admission(ui, view, serial_tail_length, &mut self.motion, false, true);
+            let _ = pairing::admission(
+                ui,
+                language,
+                view,
+                serial_tail_length,
+                &mut self.motion,
+                false,
+                true,
+            );
         }
     }
 
@@ -123,6 +133,7 @@ impl Dialogs {
     pub(super) fn draw(
         &mut self,
         ui: &mut egui::Ui,
+        language: Language,
         view: Option<&PairingView>,
         serial_tail_length: usize,
     ) -> Option<PairingAction> {
@@ -133,6 +144,7 @@ impl Dialogs {
             let focus = !overlay && std::mem::take(&mut self.focus_admission);
             pairing::admission(
                 ui,
+                language,
                 view,
                 serial_tail_length,
                 &mut self.motion,
@@ -143,7 +155,7 @@ impl Dialogs {
             None
         };
         if let Some(reason) = self.reason {
-            if pairing::reason(ui, reason, std::mem::take(&mut self.focus_reason)) {
+            if pairing::reason(ui, language, reason, std::mem::take(&mut self.focus_reason)) {
                 self.reason = None;
                 self.focus_admission = self.admission;
                 ui.ctx().request_repaint();

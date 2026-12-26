@@ -28,8 +28,14 @@ mod settings {
 
     const COMMAND_LIMIT: usize = 260;
     const QUOTE: u16 = b'"' as u16;
-    const READ_FAILED: &str = "Windowsの起動時に起動する設定を読み取れませんでした";
-    const WRITE_FAILED: &str = "Windowsの起動時に起動する設定を変更できませんでした";
+
+    /// Why the switch may not match what the user chose. The settings screen
+    /// says only that the value was not saved.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum SwitchError {
+        Read,
+        Write,
+    }
 
     fn command_for(executable: &[u16]) -> Option<Vec<u16>> {
         if !executable_path(executable) {
@@ -145,7 +151,7 @@ mod settings {
 
     struct Switch {
         enabled: bool,
-        error: Option<&'static str>,
+        error: Option<SwitchError>,
     }
 
     impl Switch {
@@ -159,7 +165,7 @@ mod settings {
                 return (
                     Self {
                         enabled: false,
-                        error: Some(READ_FAILED),
+                        error: Some(SwitchError::Read),
                     },
                     None,
                 );
@@ -187,7 +193,7 @@ mod settings {
                 },
                 Err(_) => Self {
                     enabled: false,
-                    error: Some(READ_FAILED),
+                    error: Some(SwitchError::Read),
                 },
             }
         }
@@ -200,7 +206,7 @@ mod settings {
             };
             let mut switch = Self::read(registry);
             if result.is_err() {
-                switch.error = Some(WRITE_FAILED);
+                switch.error = Some(SwitchError::Write);
             }
             switch
         }
@@ -307,7 +313,7 @@ mod settings {
 
             pub fn refresh(&mut self) {
                 let mut updated = Switch::read(&UserRegistry);
-                if self.switch.error == Some(WRITE_FAILED) && updated.error.is_none() {
+                if self.switch.error == Some(SwitchError::Write) && updated.error.is_none() {
                     updated.error = self.switch.error;
                 }
                 self.switch = updated;
@@ -327,7 +333,7 @@ mod settings {
                 self.switch.enabled
             }
 
-            pub fn error(&self) -> Option<&'static str> {
+            pub fn error(&self) -> Option<SwitchError> {
                 self.switch.error
             }
         }
