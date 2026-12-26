@@ -147,6 +147,7 @@ pub(crate) enum UpdateFailure {
     Location,
     Download,
     InvalidFile,
+    Clock,
 }
 
 impl UpdateFailure {
@@ -171,6 +172,10 @@ impl UpdateFailure {
             F::Location => (Tone::Fault, settings::update_failed(language)),
             F::Download => (Tone::Fault, settings::download_failed(language)),
             F::InvalidFile => (Tone::Fault, settings::download_invalid(language)),
+            F::Clock => (
+                Tone::Waiting,
+                settings::adjust_clock_and_press_again(language),
+            ),
         };
         Inline::new(tone, text)
     }
@@ -1012,8 +1017,13 @@ mod tests {
             ),
             (
                 UpdateFailure::InvalidFile,
-                "ダウンロードしたファイルが正しくありません",
+                "ダウンロードしたファイルが正規のものか確認できませんでした",
                 Tone::Fault,
+            ),
+            (
+                UpdateFailure::Clock,
+                "PCの日付と時刻を合わせてから、もう一度押してください",
+                Tone::Waiting,
             ),
         ] {
             let notice = Notice::Update(reason).inline(JA);

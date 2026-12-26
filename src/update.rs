@@ -29,6 +29,7 @@ pub struct DownloadAsset {
 pub struct InstallAssets {
     pub installer: DownloadAsset,
     pub checksum: DownloadAsset,
+    pub provenance: DownloadAsset,
     pub digest: [u8; 32],
 }
 
@@ -184,6 +185,7 @@ fn install_assets(version: &str, tag: &str, assets: Option<&Value>) -> Option<In
     let assets = assets?.as_array()?;
     let name = format!("OpenUT-{version}-windows-x64-setup.exe");
     let checksum_name = format!("{name}.sha256");
+    let provenance_name = format!("{name}.sigstore.json");
     let asset = |name: &str, limit: u64| -> Option<(&Value, DownloadAsset)> {
         let mut matches = assets
             .iter()
@@ -212,9 +214,11 @@ fn install_assets(version: &str, tag: &str, assets: Option<&Value>) -> Option<In
     let (entry, installer) = asset(&name, INSTALLER_LIMIT)?;
     let digest = parse_digest(entry.get("digest")?.as_str()?.strip_prefix("sha256:")?)?;
     let (_, checksum) = asset(&checksum_name, CHECKSUM_LIMIT)?;
+    let (_, provenance) = asset(&provenance_name, provenance::BUNDLE_LIMIT)?;
     Some(InstallAssets {
         installer,
         checksum,
+        provenance,
         digest,
     })
 }

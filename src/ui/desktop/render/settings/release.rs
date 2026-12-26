@@ -1131,6 +1131,14 @@ mod beta_tests {
                 release::UpdateFailure::Location,
                 "更新できませんでした。ダウンロードページからインストールしてください",
             ),
+            (
+                release::UpdateFailure::InvalidFile,
+                "ダウンロードしたファイルが正規のものか確認できませんでした",
+            ),
+            (
+                release::UpdateFailure::Clock,
+                "PCの日付と時刻を合わせてから、もう一度押してください",
+            ),
         ] {
             let context = context();
             let mut state = SettingsState::default();

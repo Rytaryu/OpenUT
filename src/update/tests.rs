@@ -16,7 +16,8 @@ pub(super) fn installable(version: &str) -> Value {
     let name = format!("OpenUT-{version}-windows-x64-setup.exe");
     entry["assets"] = json!([
         {"name":name,"state":"uploaded","size":123,"digest":format!("sha256:{}","ab".repeat(32)),"browser_download_url":format!("{RELEASES_PAGE}/download/v{version}/{name}")},
-        {"name":format!("{name}.sha256"),"state":"uploaded","size":100,"digest":null,"browser_download_url":format!("{RELEASES_PAGE}/download/v{version}/{name}.sha256")}
+        {"name":format!("{name}.sha256"),"state":"uploaded","size":100,"digest":null,"browser_download_url":format!("{RELEASES_PAGE}/download/v{version}/{name}.sha256")},
+        {"name":format!("{name}.sigstore.json"),"state":"uploaded","size":100,"digest":null,"browser_download_url":format!("{RELEASES_PAGE}/download/v{version}/{name}.sigstore.json")}
     ]);
     entry
 }
@@ -268,6 +269,15 @@ fn each_asset_requirement_is_enforced_independently() {
         ),
         (1, "name", json!("wrong.sha256")),
         (1, "state", json!("new")),
+        (2, "name", json!("wrong.sigstore.json")),
+        (2, "state", json!("new")),
+        (2, "size", json!(0)),
+        (2, "size", json!(provenance::BUNDLE_LIMIT + 1)),
+        (
+            2,
+            "browser_download_url",
+            json!("https://github.com/other/proof"),
+        ),
         (1, "size", json!(0)),
         (1, "size", json!(CHECKSUM_LIMIT + 1)),
         (
@@ -283,12 +293,21 @@ fn each_asset_requirement_is_enforced_independently() {
             "asset {index} field {key}"
         );
     }
-    for index in [0, 1] {
+    for index in [0, 1, 2] {
         let mut duplicate = valid.clone();
         let asset = duplicate["assets"][index].clone();
         duplicate["assets"].as_array_mut().unwrap().push(asset);
         assert!(select("0.1.0", vec![duplicate]).unwrap().assets.is_none());
     }
+}
+
+#[test]
+fn missing_proof_keeps_the_newest_notice_without_an_install_action() {
+    let mut newest = installable("0.3.0");
+    newest["assets"].as_array_mut().unwrap().pop();
+    let notice = select("0.1.0", vec![installable("0.2.0"), newest]).unwrap();
+    assert_eq!(notice.version, "0.3.0");
+    assert!(notice.assets.is_none());
 }
 
 #[test]
@@ -423,13 +442,17 @@ fn latest_zip_only_release_is_announced_without_selecting_an_older_installer() {
 
 #[test]
 fn asset_sizes_accept_both_inclusive_limits_and_reject_mismatched_https_urls() {
-    for (setup, checksum) in [(1, 1), (INSTALLER_LIMIT, CHECKSUM_LIMIT)] {
+    for (setup, checksum, bundle) in [
+        (1, 1, 1),
+        (INSTALLER_LIMIT, CHECKSUM_LIMIT, provenance::BUNDLE_LIMIT),
+    ] {
         let mut valid = installable("0.2.0");
         valid["assets"][0]["size"] = json!(setup);
         valid["assets"][1]["size"] = json!(checksum);
+        valid["assets"][2]["size"] = json!(bundle);
         assert!(select("0.1.0", vec![valid]).unwrap().assets.is_some());
     }
-    for index in [0, 1] {
+    for index in [0, 1, 2] {
         for url in [
             "https://github.com/Rytaryu/OpenUT/releases/download/v9.9.9/other.exe",
             "https://github.com/Rytaryu/OpenUT/releases/download/v0.2.0/other.exe",
