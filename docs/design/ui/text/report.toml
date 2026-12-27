@@ -105,7 +105,6 @@ en = "{file} started (UTC): {started}"
 [attempt_end]
 place = "報告用のファイルのREADME.txt"
 when = "問題の報告用のファイルを作成したとき"
-glossary_skip = "記録した試行の終了状態を表す欄で、アプリを終了する操作ではないため。"
 args = ["file", "end"]
 glossary_skip = "「終了」は、キャリブレーションの終わり方のこと。アプリの終了ではない"
 ja = "{file} の終了状態: {end}"
