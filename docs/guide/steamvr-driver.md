@@ -1,3 +1,5 @@
+日本語 | [English](en/steamvr-driver.md)
+
 # SteamVR のドライバーを手動で直す
 
 自動での登録・解除や、VIVE Hub のドライバーの切り替えがうまくいかなかったときに直す手順です。
