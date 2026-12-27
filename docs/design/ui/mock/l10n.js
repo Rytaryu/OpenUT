@@ -32,7 +32,7 @@
   const merged = (id, values, more) => (more ? t(`${id}_${more === 1 ? "one" : "many"}`, { ...values, count: more }) : t(id, values));
   const lost = (tracker, more) => (more ? merged("notice.connection_lost", { tracker }, more) : t("common.connection_lost", { tracker }));
   // "The play area changed". Not in the .toml files: the app does not show this notice yet (notify.md 2.6).
-  const RECALIB = { en: "The play area changed", "zh-Hans": "游玩区已更改" };
+  const RECALIB = { en: "The play area changed", "zh-Hans": "游玩区已更改", "zh-Hant": "遊玩區已變更" };
   const catalog = () => ({
     label: (d) => (!d.tail ? t(d.host ? "common.tracker_host" : "common.tracker") : d.hub ? t("common.tracker_number_tail", { number: d.hub, tail: d.tail }) : t("common.tracker_tail", { tail: d.tail })),
     rowName: (number) => (number ? t("main_window.tracker_name", { number }) : t("main_window.tracker_name_only")),
@@ -200,44 +200,6 @@
   });
   // Drafts to check the layout with, until #1190 writes the real texts.
   const draft = {
-    "zh-Hant": {
-      label: (d) => (!d.tail ? (d.host ? "有星形標記的追蹤器" : "追蹤器") : (d.hub ? `追蹤器${N}${d.hub}` : "追蹤器") + `（…${d.tail}）`),
-      battery: (t, p, more) => ({ headline: `${t}電量偏低（剩餘${N}${p}%）${more ? `（另有${N}${more}${N}個）` : ""}`, action: "請充電" }),
-      words: {
-        back: "返回", settings: "設定",
-        set: {
-          title: "設定", close: "關閉", nav: { general: "一般", steamvr: "SteamVR", report: "回報問題", about: "關於" },
-          language: "語言", languageAuto: "自動（Windows 顯示語言）", languageFailed: "無法載入字型，因此無法變更語言",
-          autostart: "在 Windows 啟動時啟動 OpenUT", notifyVr: "在 VR 中顯示通知", notifyDesktop: "在桌面上顯示通知",
-          freq: "電源頻率", freqs: [`50${N}Hz`, `60${N}Hz`], estimate: "失去追蹤時估算追蹤器位置", on: "開啟", off: "關閉",
-          docs: { name: "說明", button: "在 GitHub 開啟" }, license: { name: "授權", button: "開啟資料夾" },
-          freqPending: "將追蹤器關閉再重新開啟後才會生效", saveFailed: "無法儲存設定",
-        },
-        exit: {
-          title: "追蹤器的電源仍為開啟", cancel: "取消", restart: "重新啟動 OpenUT", off: "關閉電源並結束", quitTitle: "要結束 OpenUT 嗎？", quit: "結束",
-          offing: "正在關閉追蹤器的電源", failed: (n) => ({ title: `無法關閉${N}${n}${N}個追蹤器的電源`, body: "請使用追蹤器的電源按鈕關閉", ok: "結束" }),
-        },
-        rel: { update: "更新並重新啟動", page: "開啟下載頁面", newer: "新版本", check: "檢查新版本",
-          vr: { openut: "OpenUT 驅動程式", registered: "已註冊", unregistered: "未註冊", noVr: "找不到 SteamVR", checking: "正在檢查", register: "註冊", unregister: "取消註冊",
-                regFailed: "無法註冊", hub: "VIVE Hub 驅動程式", enabled: "已啟用", disabled: "已停用", none: "無", disable: "停用", restore: "啟用", howto: "查看步驟" },
-          beta: { stable: "開啟穩定版頁面" },
-          report: { file: "回報用檔案", make: "建立", send: "回報問題", sendButton: "在 GitHub 開啟" } },
-      },
-      calib: {
-        hold: "請用單手將追蹤器和控制器疊在一起握住", steps: { hold: "單手疊在一起握住", eight: "畫 8 字形" },
-        start: "開始校正", finish: "完成", again: "重新校正", back: "返回", stop: "停止", left: (s) => `剩餘${N}${s}${N}秒`,
-        needed: "需要校正", recal: "需要重新校正", retry: "重新校正", calibrated: { headline: "已校正", action: "如果位置偏移，請重新校正" },
-        collecting: { headline: "正在校正", move: "請慢慢畫 8 字形", Apart: "移動時請讓追蹤器和控制器保持疊在一起", Small: "請將 8 字形畫大一點" }, saving: "請稍候",
-        completed: { ready: "準備就緒", readyAction: "請關閉主控台，確認追蹤器的位置", headline: "校正完成",
-          waitAction: "請將有外框的追蹤器拿到胸前，並讓相機朝外", faultAction: "請在主視窗查看有外框的追蹤器該如何處理" },
-        failed: "無法校正",
-        reason: { NoMotion: "請慢慢畫 8 字形", Small: "請將 8 字形畫大一點", Uncorrelated: "移動時請讓追蹤器和控制器保持疊在一起",
-          ScaleOutOfRange: "移動時請讓追蹤器和控制器保持疊在一起", GripSlipped: "請握緊追蹤器和控制器，避免錯位", AxisMismatch: "請再試一次",
-          AxisConflict: "請再試一次。如果再次失敗，請回報問題。", SpaceChanged: "請不要變更遊玩區，再試一次", SpaceUnavailable: "請重新啟動 SteamVR" },
-        otherReason: "請再試一次，慢慢畫 8 字形", saveFailed: "無法儲存結果",
-        saveAction: (prev) => (prev ? "正在使用上一次的結果。" : "") + "請確認可用空間，然後再儲存一次" + (prev ? "。" : ""), saveAgain: "再儲存一次",
-      },
-    },
     ko: {
       label: (d) => (!d.tail ? (d.host ? "별표가 있는 트래커" : "트래커") : (d.hub ? `트래커${N}${d.hub}` : "트래커") + `(…${d.tail})`),
       battery: (t, p, more) => ({ headline: `${t}의 배터리가 부족합니다(${p}%${N}남음)${more ? `(외${N}${more}개)` : ""}`, action: "충전하세요" }),

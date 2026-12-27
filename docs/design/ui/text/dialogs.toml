@@ -9,6 +9,7 @@ when = "OpenUT を終了しようとしたとき、電源の入ったトラッ�
 ja = "トラッカーの電源が入っています"
 en = "Some trackers are still on"
 zh-Hans = "追踪器的电源仍处于打开状态"
+zh-Hant = "追蹤器的電源仍為開啟狀態"
 
 [quit_question]
 place = "終了のダイアログ。題"
@@ -16,6 +17,7 @@ when = "OpenUT を終了しようとしたとき、電源の入ったトラッ�
 ja = "OpenUTを終了しますか？"
 en = "Exit OpenUT?"
 zh-Hans = "要退出 OpenUT 吗？"
+zh-Hant = "要結束 OpenUT 嗎？"
 
 [cancel]
 place = "終了のダイアログのボタン。左"
@@ -23,6 +25,7 @@ when = "押すと、OpenUT を終了せずに、ダイアログを閉じる"
 ja = "キャンセル"
 en = "Cancel"
 zh-Hans = "取消"
+zh-Hant = "取消"
 
 [restart]
 place = "終了のダイアログのボタン。中央"
@@ -30,6 +33,7 @@ when = "押すと、OpenUT を終了して、もう一度起動する。トラ�
 ja = "OpenUTを再起動"
 en = "Restart OpenUT"
 zh-Hans = "重启 OpenUT"
+zh-Hant = "重新啟動 OpenUT"
 
 [power_off_and_quit]
 place = "終了のダイアログのボタン。右"
@@ -37,6 +41,7 @@ when = "電源の入ったトラッカーがあるとき。押すと、すべて
 ja = "電源を切って終了"
 en = "Turn off and exit"
 zh-Hans = "关闭电源并退出"
+zh-Hant = "關閉電源並結束"
 
 [power_off_failed_one]
 place = "終了のダイアログ。題"
@@ -45,6 +50,7 @@ args = ["count"]
 ja = "{count}台のトラッカーの電源を切れませんでした"
 en = "Couldn't turn off {count}\u00A0tracker"
 zh-Hans = "无法关闭 {count}\u00A0个追踪器的电源"
+zh-Hant = "無法關閉 {count}\u00A0個追蹤器的電源"
 
 [power_off_failed_many]
 place = "終了のダイアログ。題"
@@ -53,6 +59,7 @@ args = ["count"]
 ja = "{count}台のトラッカーの電源を切れませんでした"
 en = "Couldn't turn off {count}\u00A0trackers"
 zh-Hans = "无法关闭 {count}\u00A0个追踪器的电源"
+zh-Hant = "無法關閉 {count}\u00A0個追蹤器的電源"
 
 # VIVE Hub のドライバーのダイアログ
 
@@ -62,6 +69,7 @@ when = "OpenUT を起動したとき、VIVE Hub が SteamVR に入れたドラ�
 ja = "VIVE HubのSteamVRドライバーが有効です"
 en = "The VIVE Hub driver for SteamVR is on"
 zh-Hans = "VIVE Hub 的 SteamVR 驱动程序已启用"
+zh-Hant = "VIVE Hub 的 SteamVR 驅動程式已啟用"
 
 [hub_driver_explained]
 place = "VIVE Hub のドライバーのダイアログ。題の下"
@@ -69,6 +77,7 @@ when = "hub_driver_is_on と一緒に出る。無効にするかを決める材�
 ja = "無効にすると、VIVE Hubを起動しても、SteamVRにトラッカーが二重に出ません。\n設定のSteamVRから、いつでも元に戻せます"
 en = "If you turn it off, trackers won't appear twice in SteamVR even when VIVE Hub is running.\nYou can turn it back on anytime under \"SteamVR\" in Settings."
 zh-Hans = "禁用后，即使启动 VIVE Hub，SteamVR 中也不会重复显示追踪器。\n可以随时在设置的“SteamVR”中恢复。"
+zh-Hant = "停用後，即使啟動 VIVE Hub，SteamVR 中也不會重複顯示追蹤器。\n隨時都可以在設定的「SteamVR」中復原。"
 
 [not_now]
 place = "VIVE Hub のドライバーのダイアログのボタン。中央"
@@ -76,6 +85,7 @@ when = "押すと、ドライバーを変えずに閉じる。次に OpenUT を�
 ja = "今はしない"
 en = "Not now"
 zh-Hans = "暂不禁用"
+zh-Hant = "暫不停用"
 
 [never_ask]
 place = "VIVE Hub のドライバーのダイアログのボタン。左"
@@ -83,6 +93,7 @@ when = "押すと、ドライバーを変えずに閉じる。次からは聞か
 ja = "今後は聞かない"
 en = "Don't ask again"
 zh-Hans = "不再询问"
+zh-Hant = "不要再詢問"
 
 # ペアリングを始められなかったときのダイアログ
 
@@ -92,6 +103,7 @@ when = "新規ペアリングを押したが、ドングルがトラッカーの
 ja = "ペアリングを始められませんでした"
 en = "Couldn't start pairing"
 zh-Hans = "无法开始配对"
+zh-Hant = "無法開始配對"
 
 [replug_dongle]
 place = "ペアリングを始められなかったときのダイアログ。2 行目"
@@ -99,6 +111,7 @@ when = "ペアリングを始められなかったとき（pairing_open_failed �
 ja = "ドングルを差し直すか、OpenUTを再起動してください"
 en = "Unplug the dongle and plug it back in, or restart OpenUT"
 zh-Hans = "请重新插拔接收器，或重启 OpenUT"
+zh-Hant = "請將接收器拔除後重新插入，或重新啟動 OpenUT"
 
 # ペアリングの画面
 
@@ -108,6 +121,7 @@ when = "手順の 1 でトラッカーの電源を入れたあとにすること
 ja = "電源ボタンを2秒長押ししてください"
 en = "Press and hold the power button for 2\u00A0seconds"
 zh-Hans = "请按住电源按钮 2\u00A0秒"
+zh-Hant = "請按住電源按鈕 2\u00A0秒"
 
 [pairing_ended]
 place = "ペアリングの画面。太字の 1 行目"
@@ -115,6 +129,7 @@ when = "ペアリングの画面を開いたまま時間がたち、ドングル
 ja = "ペアリングの受付が終わりました"
 en = "Pairing has timed out"
 zh-Hans = "配对已超时"
+zh-Hant = "配對已逾時"
 
 [pair_again]
 place = "ペアリングの画面。2 行目"
@@ -122,6 +137,7 @@ when = "ペアリングの受付が終わったとき（pairing_ended の下）�
 ja = "もう一度ペアリングするには、閉じてから開き直してください"
 en = "To pair again, close this screen, then open it again"
 zh-Hans = "如需再次配对，请关闭此界面，然后重新打开"
+zh-Hant = "如要再次配對，請關閉此畫面，然後重新開啟"
 
 [pairing_full]
 place = "ペアリングの画面。太字の 1 行目"
@@ -129,6 +145,7 @@ when = "ドングルに登録できる 5 台が、すべて埋まっていると
 ja = "ペアリングできるのは5台までです"
 en = "You can pair up to 5\u00A0trackers"
 zh-Hans = "最多可以配对 5\u00A0个追踪器"
+zh-Hant = "最多可以配對 5\u00A0個追蹤器"
 
 [unpair_unused]
 place = "ペアリングの画面。2 行目"
@@ -136,6 +153,7 @@ when = "登録できる 5 台が埋まっているとき（pairing_full の下�
 ja = "使わないトラッカーのペアリングを解除してください"
 en = "Unpair a tracker you don't use"
 zh-Hans = "请将不使用的追踪器取消配对"
+zh-Hant = "請將不使用的追蹤器解除配對"
 
 [pairing_done]
 place = "ペアリングの画面の右下のボタン"
@@ -143,3 +161,4 @@ when = "押すと、新しいトラッカーの受付をやめて、ペアリン
 ja = "これで完了です"
 en = "Done"
 zh-Hans = "完成"
+zh-Hant = "完成"

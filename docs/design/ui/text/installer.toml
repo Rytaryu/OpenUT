@@ -9,46 +9,57 @@ when = "デスクトップにアイコンを作るかなどを選ぶとき。「
 ja = "[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。"
 en = "Select the additional tasks you would like Setup to perform while installing [name], then click Install."
 zh-Hans = "选择您想要安装程序在安装 [name] 时执行的附加任务，然后点击“安装”。"
+zh-Hant = "請選擇安裝 [name] 時要執行的附加工作，然後按 「安裝」 繼續。"
 
 # [CustomMessages] PrepareOpenUtRunning
 [prepare_openut_running]
 place = "インストーラー。準備のページの説明"
 when = "OpenUT が動いているので、インストールできないとき"
+glossary_skip = "繁体字では Inno Setup の標準の文に合わせて、ほかのアプリを終えることを「關閉」と書くため。"
 ja = "OpenUT を終了してから、やり直してください。"
 en = "Please close OpenUT, then try again."
 zh-Hans = "请退出 OpenUT，然后重试。"
+zh-Hant = "請關閉 OpenUT，然後再試一次。"
 
 # [CustomMessages] PrepareSteamVrRunning
 [prepare_steamvr_running]
 place = "インストーラー。準備のページの説明"
 when = "SteamVR が動いているので、インストールできないとき"
+glossary_skip = "繁体字では Inno Setup の標準の文に合わせて、ほかのアプリを終えることを「關閉」と書くため。"
 ja = "SteamVR を終了してから、やり直してください。"
 en = "Please close SteamVR, then try again."
 zh-Hans = "请退出 SteamVR，然后重试。"
+zh-Hant = "請關閉 SteamVR，然後再試一次。"
 
 # [CustomMessages] UninstallOpenUtRunning
 [uninstall_openut_running]
 place = "アンインストーラーのメッセージボックス"
 when = "OpenUT が動いているので、アンインストールを中止したとき"
+glossary_skip = "繁体字では Inno Setup の標準の文に合わせて、ほかのアプリを終えることを「關閉」と書くため。"
 ja = "OpenUT を終了してから、もう一度アンインストールしてください。"
 en = "Please close OpenUT, then try uninstalling again."
 zh-Hans = "请退出 OpenUT，然后重新卸载。"
+zh-Hant = "請關閉 OpenUT，然後再次解除安裝。"
 
 # [CustomMessages] UninstallSteamVrRunning
 [uninstall_steamvr_running]
 place = "アンインストーラーのメッセージボックス"
 when = "SteamVR が動いているので、アンインストールを中止したとき"
+glossary_skip = "繁体字では Inno Setup の標準の文に合わせて、ほかのアプリを終えることを「關閉」と書くため。"
 ja = "SteamVR を終了してから、もう一度アンインストールしてください。"
 en = "Please close SteamVR, then try uninstalling again."
 zh-Hans = "请退出 SteamVR，然后重新卸载。"
+zh-Hant = "請關閉 SteamVR，然後再次解除安裝。"
 
 # [CustomMessages] UninstallUnknown
 [uninstall_unknown]
 place = "アンインストーラーのメッセージボックス。下に、案内のページの URL が並ぶ"
 when = "OpenUT と SteamVR が動いているかを確認できず、アンインストールを中止したとき"
+glossary_skip = "繁体字では Inno Setup の標準の文に合わせて、ほかのアプリを終えることを「關閉」と書くため。"
 ja = "OpenUT と SteamVR を終了してから、もう一度アンインストールしてください。くり返し出るときは、次のページを見てください。"
 en = "Please close OpenUT and SteamVR, then try uninstalling again. If this message keeps appearing, see the page below."
 zh-Hans = "请退出 OpenUT 和 SteamVR，然后重新卸载。如果此消息反复出现，请查看以下页面。"
+zh-Hant = "請關閉 OpenUT 和 SteamVR，然後再次解除安裝。如果此訊息重複出現，請查看以下頁面。"
 
 # [CustomMessages] UnregisterFailed
 [unregister_failed]
@@ -57,6 +68,7 @@ when = "アンインストールは終わったが、SteamVR から OpenUT の�
 ja = "SteamVR に残った OpenUT の登録を、次のページの手順で外してください。"
 en = "Please follow the steps on the page below to remove the OpenUT registration left in SteamVR."
 zh-Hans = "请按照以下页面中的步骤，移除残留在 SteamVR 中的 OpenUT 注册。"
+zh-Hant = "請依照以下頁面的步驟，移除殘留在 SteamVR 中的 OpenUT 註冊。"
 
 # [CustomMessages] RestoreHubFailed
 [restore_hub_failed]
@@ -65,6 +77,7 @@ when = "アンインストールは終わったが、OpenUT が無効にした V
 ja = "VIVE Hub の SteamVR ドライバーを、次のページの手順で有効に戻してください。"
 en = "Please follow the steps on the page below to turn the VIVE Hub driver for SteamVR back on."
 zh-Hans = "请按照以下页面中的步骤，重新启用 VIVE Hub 的 SteamVR 驱动程序。"
+zh-Hant = "請依照以下頁面的步驟，重新啟用 VIVE Hub 的 SteamVR 驅動程式。"
 
 # [CustomMessages] CleanupUnknown
 [cleanup_unknown]
@@ -73,6 +86,7 @@ when = "アンインストールは終わったが、OpenUT の登録を外せ�
 ja = "SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバーを、次のページの手順で確認してください。"
 en = "Please follow the steps on the page below to check the OpenUT registration in SteamVR and the VIVE Hub driver for SteamVR."
 zh-Hans = "请按照以下页面中的步骤，检查 SteamVR 中的 OpenUT 注册和 VIVE Hub 的 SteamVR 驱动程序。"
+zh-Hant = "請依照以下頁面的步驟，檢查 SteamVR 中的 OpenUT 註冊和 VIVE Hub 的 SteamVR 驅動程式。"
 
 # [CustomMessages] LaunchOpenUt
 [launch_openut]
@@ -81,3 +95,4 @@ when = "インストールが終わったとき。チェックを付けたまま
 ja = "OpenUT を起動する"
 en = "Launch OpenUT"
 zh-Hans = "启动 OpenUT"
+zh-Hant = "啟動 OpenUT"

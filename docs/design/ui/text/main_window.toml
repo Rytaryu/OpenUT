@@ -9,6 +9,7 @@ when = "押すと、ウィンドウを最小化する"
 ja = "最小化"
 en = "Minimize"
 zh-Hans = "最小化"
+zh-Hant = "最小化"
 
 [maximize]
 place = "メインウィンドウの右上に並ぶ 3 つのボタンの、中央のボタンのツールチップ"
@@ -16,6 +17,7 @@ when = "ウィンドウを最大化していないとき。押すと、最大化
 ja = "最大化"
 en = "Maximize"
 zh-Hans = "最大化"
+zh-Hant = "最大化"
 
 [restore]
 place = "メインウィンドウの右上に並ぶ 3 つのボタンの、中央のボタンのツールチップ"
@@ -23,6 +25,7 @@ when = "ウィンドウを最大化しているとき。押すと、最大化す
 ja = "元に戻す"
 en = "Restore"
 zh-Hans = "还原"
+zh-Hant = "還原"
 
 [new_version]
 place = "メインウィンドウの上の帯にあるボタン"
@@ -30,6 +33,7 @@ when = "OpenUT の新しいバージョンがあるとき。押すと、設定�
 ja = "新しいバージョンがあります"
 en = "New version available"
 zh-Hans = "有新版本可用"
+zh-Hant = "有新版本可用"
 
 # ステータスパネル
 
@@ -39,6 +43,7 @@ when = "全体の状態。つながっているトラッカーを、すべてト
 ja = "正常"
 en = "Ready"
 zh-Hans = "正常"
+zh-Hant = "正常"
 
 [overall_waiting]
 place = "メインウィンドウのステータスパネルの左。大きな文字"
@@ -46,6 +51,7 @@ when = "全体の状態。トラッカーがつながるのを待っている、
 ja = "待機中"
 en = "Waiting"
 zh-Hans = "等待中"
+zh-Hant = "等待中"
 
 [overall_fault]
 place = "メインウィンドウのステータスパネルの左。大きな文字"
@@ -53,6 +59,7 @@ when = "全体の状態。トラッキングが始まらないなど、利用者
 ja = "異常"
 en = "Problem"
 zh-Hans = "异常"
+zh-Hant = "異常"
 
 [start_hub]
 place = "メインウィンドウのステータスパネルの中央"
@@ -60,6 +67,7 @@ when = "OpenUT を VIVE Hub のログ監視だけで使っていて、VIVE Hub �
 ja = "VIVE Hubを起動してください"
 en = "Start VIVE Hub"
 zh-Hans = "请启动 VIVE Hub"
+zh-Hant = "請啟動 VIVE Hub"
 
 [restart_hub]
 place = "メインウィンドウのステータスパネルの中央"
@@ -67,6 +75,7 @@ when = "OpenUT を VIVE Hub のログ監視だけで使っていて、VIVE Hub �
 ja = "VIVE Hubを再起動してください"
 en = "Restart VIVE Hub"
 zh-Hans = "请重启 VIVE Hub"
+zh-Hant = "請重新啟動 VIVE Hub"
 
 [update_openut]
 place = "メインウィンドウのステータスパネルの中央"
@@ -74,6 +83,7 @@ when = "OpenUT を VIVE Hub のログ監視だけで使っていて、VIVE Hub �
 ja = "OpenUTを新しいバージョンにしてください"
 en = "Update OpenUT to a newer version"
 zh-Hans = "请将 OpenUT 更新到新版本"
+zh-Hant = "請將 OpenUT 更新至新版本"
 
 [choose_folder]
 place = "メインウィンドウのステータスパネルの中央にあるボタン"
@@ -81,6 +91,7 @@ when = "OpenUT を VIVE Hub のログ監視だけで使っていて、VIVE Hub �
 ja = "フォルダーを選ぶ"
 en = "Choose folder"
 zh-Hans = "选择文件夹"
+zh-Hant = "選擇資料夾"
 
 [waiting_for_trackers]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。太字の 1 行目"
@@ -88,6 +99,7 @@ when = "ペアリング済みのトラッカーが、まだ 1 台もつながっ
 ja = "ペアリング済みの|トラッカーを|待っています"
 en = "Waiting for paired trackers"
 zh-Hans = "正在等待已配对的追踪器"
+zh-Hant = "正在等待已配對的追蹤器"
 
 [power_on_trackers]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。2 行目"
@@ -95,6 +107,7 @@ when = "ペアリング済みのトラッカーを待っているとき（waitin
 ja = "使う|トラッカーの|電源を|入れてください"
 en = "Turn on the trackers you want to use"
 zh-Hans = "请打开要使用的追踪器的电源"
+zh-Hant = "請開啟要使用的追蹤器電源"
 
 [no_tracker_connected]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。太字の 1 行目"
@@ -102,6 +115,7 @@ when = "30 秒ほど待っても、トラッカーが 1 台もつながらない
 ja = "トラッカーが|つながっていません"
 en = "No trackers connected"
 zh-Hans = "没有已连接的追踪器"
+zh-Hant = "沒有已連線的追蹤器"
 
 [restart_trackers_or_pair]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。2 行目"
@@ -109,6 +123,7 @@ when = "ペアリング済みのトラッカーが 1 台もつながらず、新
 ja = "電源を|入れ直してください。\nそれでも|つながらないときは、|新規ペアリングを|開いてください"
 en = "Turn the trackers off and on again.\nIf they still don't connect, open \"Pair new\"."
 zh-Hans = "请关闭追踪器电源，然后重新打开。\n如果仍然无法连接，请打开“配对新设备”。"
+zh-Hant = "請關閉追蹤器電源，再重新開啟。\n如果仍然無法連線，請開啟「配對新裝置」。"
 
 [restart_trackers]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。2 行目"
@@ -116,6 +131,7 @@ when = "ペアリング済みのトラッカーが 1 台もつながらず、新
 ja = "トラッカーの|電源を|入れ直してください"
 en = "Turn the trackers off and on again"
 zh-Hans = "请关闭追踪器电源，然后重新打开"
+zh-Hant = "請關閉追蹤器電源，再重新開啟"
 
 [no_paired_tracker]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。太字の 1 行目"
@@ -123,6 +139,7 @@ when = "ドングルにペアリング済みのトラッカーが 1 台もない
 ja = "ペアリング済みの|トラッカーが|ありません"
 en = "No paired trackers"
 zh-Hans = "没有已配对的追踪器"
+zh-Hant = "沒有已配對的追蹤器"
 
 [pair_trackers]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。2 行目"
@@ -130,6 +147,7 @@ when = "ペアリングすると使えるようになるとき（no_tracker_conn
 ja = "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください"
 en = "Open \"Pair new\", then press and hold the tracker's power button for 2\u00A0seconds"
 zh-Hans = "请打开“配对新设备”，然后按住追踪器的电源按钮 2\u00A0秒"
+zh-Hant = "請開啟「配對新裝置」，然後按住追蹤器的電源按鈕 2\u00A0秒"
 
 [pair_in_hub]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。2 行目"
@@ -137,6 +155,7 @@ when = "ペアリング済みのトラッカーが 1 台もなく、OpenUT で�
 ja = "VIVE Hubで|ペアリングしてから、|OpenUTを|起動し直してください"
 en = "Pair the trackers in VIVE Hub, then restart OpenUT"
 zh-Hans = "请在 VIVE Hub 中配对，然后重启 OpenUT"
+zh-Hant = "請在 VIVE Hub 中配對，然後重新啟動 OpenUT"
 
 [restart_all_trackers]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。2 行目"
@@ -144,6 +163,7 @@ when = "OpenUT を起動する前からつながっていたトラッカーが�
 ja = "すべての|トラッカーの|電源を|入れ直してください"
 en = "Turn all trackers off and on again"
 zh-Hans = "请关闭所有追踪器的电源，然后重新打开"
+zh-Hant = "請關閉所有追蹤器的電源，再重新開啟"
 
 [tracker_not_linked]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。太字の 1 行目"
@@ -152,6 +172,7 @@ args = ["tracker"]
 ja = "{tracker}が|ほかの|トラッカーと|つながりません"
 en = "{tracker} can't connect to the other trackers"
 zh-Hans = "{tracker}无法连接到其他追踪器"
+zh-Hant = "{tracker}無法與其他追蹤器連線"
 
 [restart_tracker]
 place = "メインウィンドウのステータスパネルの中央か、その下の案内。2 行目"
@@ -159,6 +180,7 @@ when = "トラッカーがほかのトラッカーとつながらないとき（
 ja = "電源を|入れ直してください"
 en = "Turn it off and on again"
 zh-Hans = "请关闭电源，然后重新打开"
+zh-Hant = "請關閉電源，再重新開啟"
 
 [dongle]
 place = "メインウィンドウのステータスパネルの右。1 行目の名前"
@@ -166,6 +188,7 @@ when = "いつも出る。右に、ドングルの状態（dongle_connected な�
 ja = "ドングル"
 en = "Dongle"
 zh-Hans = "接收器"
+zh-Hant = "接收器"
 
 [dongle_connected]
 place = "メインウィンドウのステータスパネルの右。1 行目の値"
@@ -173,6 +196,7 @@ when = "ドングルが PC につながっているとき"
 ja = "接続済み"
 en = "Connected"
 zh-Hans = "已连接"
+zh-Hant = "已連線"
 
 [dongle_disconnected]
 place = "メインウィンドウのステータスパネルの右。1 行目の値"
@@ -180,6 +204,7 @@ when = "ドングルが PC につながっていないとき"
 ja = "未接続"
 en = "Not connected"
 zh-Hans = "未连接"
+zh-Hant = "未連線"
 
 [tracker_map]
 place = "メインウィンドウのステータスパネルの右。2 行目の名前"
@@ -187,6 +212,7 @@ when = "いつも出る。トラッカーマップは、トラッカーがカメ
 ja = "トラッカーマップ"
 en = "Tracking map"
 zh-Hans = "追踪地图"
+zh-Hant = "追蹤地圖"
 
 [map_ready]
 place = "メインウィンドウのステータスパネルの右。2 行目の値"
@@ -194,6 +220,7 @@ when = "トラッカーマップがあり、使えるとき"
 ja = "準備完了"
 en = "Ready"
 zh-Hans = "已就绪"
+zh-Hant = "已就緒"
 
 [map_needed]
 place = "メインウィンドウのステータスパネルの右。2 行目の値"
@@ -201,6 +228,7 @@ when = "トラッカーマップがまだないとき"
 ja = "未作成"
 en = "Not created"
 zh-Hans = "未创建"
+zh-Hant = "尚未建立"
 
 [map_creating]
 place = "メインウィンドウのステータスパネルの右。2 行目の値"
@@ -208,6 +236,7 @@ when = "トラッカーのセットアップで、トラッカーマップを作
 ja = "作成中"
 en = "Creating"
 zh-Hans = "正在创建"
+zh-Hant = "正在建立"
 
 [calibration]
 place = "メインウィンドウのステータスパネルの右。3 行目の名前"
@@ -215,6 +244,7 @@ when = "いつも出る。キャリブレーションは、トラッカーの位
 ja = "キャリブレーション"
 en = "Calibration"
 zh-Hans = "校准"
+zh-Hant = "校正"
 
 [calibration_done]
 place = "メインウィンドウのステータスパネルの右。3 行目の値"
@@ -222,6 +252,7 @@ when = "キャリブレーションが済んでいるとき"
 ja = "校正完了"
 en = "Done"
 zh-Hans = "已完成"
+zh-Hant = "已完成"
 
 [calibration_running]
 place = "メインウィンドウのステータスパネルの右。3 行目の値"
@@ -229,6 +260,7 @@ when = "キャリブレーションをしているとき"
 ja = "校正中"
 en = "In progress"
 zh-Hans = "进行中"
+zh-Hant = "進行中"
 
 [calibration_needed]
 place = "メインウィンドウのステータスパネルの右。3 行目の値"
@@ -236,6 +268,7 @@ when = "キャリブレーションをしていないか、やり直しが要る
 ja = "必要"
 en = "Needed"
 zh-Hans = "需要校准"
+zh-Hant = "需要校正"
 
 # 操作の行
 
@@ -245,6 +278,7 @@ when = "押すと、ペアリングの画面を開いて、新しいトラッカ
 ja = "新規ペアリング"
 en = "Pair new"
 zh-Hans = "配对新设备"
+zh-Hant = "配對新裝置"
 
 [start_setup]
 place = "メインウィンドウの中ほどの右のカードのボタン"
@@ -252,6 +286,7 @@ when = "押すと、トラッカーのセットアップを始める画面を開
 ja = "設定の開始"
 en = "Start setup"
 zh-Hans = "开始设置"
+zh-Hant = "開始設定"
 
 # 案内とカード
 
@@ -261,6 +296,7 @@ when = "ペアリング、セットアップ、電源の操作を押したが、
 ja = "操作を受け付けられませんでした。もう一度押してください"
 en = "Couldn't start that action. Select the button again."
 zh-Hans = "无法执行此操作。请再次点击。"
+zh-Hant = "無法執行此操作。請再點選一次。"
 
 [pairing_not_closed]
 place = "メインウィンドウのステータスパネルの下の 1 行"
@@ -268,6 +304,7 @@ when = "ペアリングの画面を閉じたが、ドングルが新しいトラ
 ja = "ペアリングを完了できませんでした。新規ペアリングを開いて、「これで完了です」を押してください"
 en = "Couldn't finish pairing. Open \"Pair new\", then select \"Done\"."
 zh-Hans = "无法完成配对。请打开“配对新设备”，然后点击“完成”。"
+zh-Hant = "無法完成配對。請開啟「配對新裝置」，然後點選「完成」。"
 
 [power_off_failed]
 place = "メインウィンドウのステータスパネルの下の案内。太字の 1 行目"
@@ -276,6 +313,7 @@ args = ["tracker"]
 ja = "{tracker}の電源を切れませんでした"
 en = "Couldn't turn off {tracker}"
 zh-Hans = "无法关闭{tracker}的电源"
+zh-Hant = "無法關閉{tracker}的電源"
 
 [trackers_after_steamvr_restart]
 place = "メインウィンドウのカード。太字の 1 行目"
@@ -283,6 +321,7 @@ when = "SteamVR が動いているあいだに、OpenUT のドライバーを St
 ja = "SteamVRを再起動すると、トラッカーが出ます"
 en = "Restart SteamVR to show the trackers"
 zh-Hans = "重启 SteamVR 后，将显示追踪器"
+zh-Hant = "重新啟動 SteamVR 後，就會顯示追蹤器"
 
 [install_steamvr]
 place = "メインウィンドウのカード。2 行目"
@@ -290,6 +329,7 @@ when = "SteamVR が PC に入っていないとき（common の steamvr_not_foun
 ja = "SteamVRを入れてから、OpenUTを再起動してください"
 en = "Install SteamVR, then restart OpenUT"
 zh-Hans = "请安装 SteamVR，然后重启 OpenUT"
+zh-Hant = "請安裝 SteamVR，然後重新啟動 OpenUT"
 
 [driver_register_failed]
 place = "メインウィンドウのカード。太字の 1 行目"
@@ -297,6 +337,7 @@ when = "起動のときに、OpenUT のドライバーを SteamVR に登録で�
 ja = "SteamVRにOpenUTを登録できませんでした"
 en = "Couldn't register OpenUT with SteamVR"
 zh-Hans = "无法将 OpenUT 注册到 SteamVR"
+zh-Hant = "無法在 SteamVR 註冊 OpenUT"
 
 [updated]
 place = "メインウィンドウのカード。太字の 1 行目"
@@ -305,6 +346,7 @@ args = ["version"]
 ja = "OpenUT {version}に更新しました"
 en = "Updated to OpenUT\u00A0{version}"
 zh-Hans = "已更新到 OpenUT\u00A0{version}"
+zh-Hant = "已更新至 OpenUT\u00A0{version}"
 
 # トラッカーの表
 
@@ -314,6 +356,7 @@ when = "OpenUT からトラッカーを操作できるとき。押すと、つ�
 ja = "すべてオフにする"
 en = "Turn all off"
 zh-Hans = "全部关闭"
+zh-Hant = "全部關閉"
 
 [power_off]
 place = "メインウィンドウの表の 5 列目のボタンのツールチップ"
@@ -321,6 +364,7 @@ when = "押すと、この行のトラッカーの電源を切る"
 ja = "電源を切る"
 en = "Turn off"
 zh-Hans = "关闭电源"
+zh-Hant = "關閉電源"
 
 [tracking_count]
 place = "メインウィンドウの表の左上"
@@ -329,6 +373,7 @@ args = ["tracking", "total"]
 ja = "現在トラッキング中：{tracking} / {total}"
 en = "Tracking now: {tracking} / {total}"
 zh-Hans = "正在追踪：{tracking} / {total}"
+zh-Hant = "正在追蹤：{tracking} / {total}"
 
 [column_tracker]
 place = "メインウィンドウの表の 1 列目の見出し"
@@ -336,6 +381,7 @@ when = "いつも出る。下に、トラッカーの名前とシリアル番号
 ja = "PCトラッカー"
 en = "PC trackers"
 zh-Hans = "PC 追踪器"
+zh-Hant = "PC 追蹤器"
 
 [column_state]
 place = "メインウィンドウの表の 2 列目の見出し"
@@ -343,6 +389,7 @@ when = "いつも出る。下に、トラッカーごとの状態（state_connec
 ja = "状態"
 en = "Status"
 zh-Hans = "状态"
+zh-Hant = "狀態"
 
 [column_battery]
 place = "メインウィンドウの表の 3 列目の見出し"
@@ -350,6 +397,7 @@ when = "いつも出る。下に、電池の残りが並ぶ"
 ja = "バッテリー"
 en = "Battery"
 zh-Hans = "电量"
+zh-Hant = "電量"
 
 [column_firmware]
 place = "メインウィンドウの表の 4 列目の見出し"
@@ -357,6 +405,7 @@ when = "いつも出る。下に、トラッカーのファームウェアのバ
 ja = "ファームウェア"
 en = "Firmware"
 zh-Hans = "固件"
+zh-Hant = "韌體"
 
 [column_action]
 place = "メインウィンドウの表の 5 列目の見出し"
@@ -364,6 +413,7 @@ when = "OpenUT からトラッカーを操作できるとき。下に、電源�
 ja = "アクション"
 en = "Actions"
 zh-Hans = "操作"
+zh-Hant = "操作"
 
 [tracker_name]
 place = "メインウィンドウの表の 1 列目。トラッカーの名前"
@@ -372,6 +422,7 @@ args = ["number"]
 ja = "VIVE Ultimate Tracker {number}"
 en = "VIVE Ultimate Tracker\u00A0{number}"
 zh-Hans = "VIVE 自定位追踪器\u00A0{number}"
+zh-Hant = "VIVE 自定位追蹤器\u00A0{number}"
 
 [tracker_name_only]
 place = "メインウィンドウの表の 1 列目。トラッカーの名前"
@@ -379,6 +430,7 @@ when = "トラッカーの番号が分からないとき。製品の名前"
 ja = "VIVE Ultimate Tracker"
 en = "VIVE Ultimate Tracker"
 zh-Hans = "VIVE 自定位追踪器"
+zh-Hant = "VIVE 自定位追蹤器"
 
 [state_connected]
 place = "メインウィンドウの表の 2 列目"
@@ -386,6 +438,7 @@ when = "トラッカーがドングルとつながり、トラッキングして
 ja = "接続済み"
 en = "Connected"
 zh-Hans = "已连接"
+zh-Hant = "已連線"
 
 [state_usb]
 place = "メインウィンドウの表の 2 列目"
@@ -393,6 +446,7 @@ when = "トラッカーが USB ケーブルでつながり、トラッキング�
 ja = "USB接続"
 en = "USB connected"
 zh-Hans = "USB 已连接"
+zh-Hant = "USB 已連接"
 
 [state_syncing]
 place = "メインウィンドウの表の 2 列目"
@@ -400,6 +454,7 @@ when = "トラッカーはつながったが、トラッキングが始まって
 ja = "同期中"
 en = "Syncing"
 zh-Hans = "正在同步"
+zh-Hant = "正在同步"
 
 [state_preparing]
 place = "メインウィンドウの表の 2 列目"
@@ -407,6 +462,7 @@ when = "トラッカーはつながったが、起動の途中で、シリアル
 ja = "準備中"
 en = "Getting ready"
 zh-Hans = "正在准备"
+zh-Hant = "正在準備"
 
 [state_estimating]
 place = "メインウィンドウの表の 2 列目"
@@ -414,6 +470,7 @@ when = "トラッカーがカメラでの追跡を失っていて、OpenUT が�
 ja = "位置を推定中"
 en = "Estimating"
 zh-Hans = "正在估算位置"
+zh-Hant = "正在估算位置"
 
 [state_disconnected]
 place = "メインウィンドウの表の 2 列目"
@@ -421,6 +478,7 @@ when = "トラッカーがつながっていないとき"
 ja = "未接続"
 en = "Not connected"
 zh-Hans = "未连接"
+zh-Hant = "未連線"
 
 [state_off]
 place = "メインウィンドウの表の 2 列目"
@@ -428,6 +486,7 @@ when = "長いあいだ追跡を失ったトラッカーの電源が、自動で
 ja = "電源オフ"
 en = "Off"
 zh-Hans = "电源已关闭"
+zh-Hant = "電源已關閉"
 
 [state_fault]
 place = "メインウィンドウの表の 2 列目"
@@ -435,6 +494,7 @@ when = "このトラッカーに、利用者の操作が要る問題があると
 ja = "異常"
 en = "Problem"
 zh-Hans = "异常"
+zh-Hant = "異常"
 
 [turn_on_tracker]
 place = "メインウィンドウの表。トラッカーの行の下"
@@ -442,6 +502,7 @@ when = "トラッカーの電源が自動で切れたとき（状態は state_of
 ja = "トラッカーの|電源ボタンを押して、|電源を入れてください"
 en = "Press the tracker's power button to turn it on"
 zh-Hans = "请按追踪器的电源按钮打开电源"
+zh-Hant = "請按追蹤器的電源按鈕開啟電源"
 
 [still_preparing]
 place = "メインウィンドウの表。トラッカーの行の下"
@@ -449,6 +510,7 @@ when = "トラッカーが起動の途中のとき（状態は state_preparing�
 ja = "しばらく|待っても|準備中の|ままなら、|トラッカーの|電源ボタンで|入れ直してください"
 en = "If \"Getting ready\" doesn't go away after a while, turn the tracker off and on again with its power button"
 zh-Hans = "如果过一会儿仍显示“正在准备”，请用追踪器的电源按钮关闭电源，然后重新打开"
+zh-Hant = "如果過一段時間仍顯示「正在準備」，請用追蹤器的電源按鈕關閉電源，再重新開啟"
 
 [tracking_stopped]
 place = "メインウィンドウの表。トラッカーの行の下。太字"
@@ -457,3 +519,4 @@ args = ["duration"]
 ja = "トラッキングが|{duration}|止まっています"
 en = "No tracking for {duration}"
 zh-Hans = "追踪已停止 {duration}"
+zh-Hant = "追蹤已停止 {duration}"
