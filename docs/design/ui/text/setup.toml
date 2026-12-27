@@ -356,7 +356,7 @@ when = "スキャンした範囲の品質が分からず、マップを保存し
 ja = "トラッカーマップの|品質を|確認できなかったので、|保存しませんでした"
 en = "The tracking map wasn't saved because its quality couldn't be confirmed"
 zh-Hans = "无法确认追踪地图的质量，因此未保存"
-zh-Hant = "無法確認追蹤地圖的品質，因此未儲存"
+zh-Hant = "無法確認追蹤地圖品質，因此未儲存"
 
 [setup_not_completed]
 place = "セットアップ画面。手順に沿った説明と案内"

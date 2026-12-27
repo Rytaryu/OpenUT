@@ -406,7 +406,7 @@ zh-Hant = "主控台"
 ko = "대시보드"
 avoid = { zh-Hans = ["仪表板", "仪表盘", "控制面板", "主控面板"], zh-Hant = ["儀表板", "主面板", "控制面板", "主控面板", "控制台"] }
 source = ["steamvr-store", "steamvr-news", "vive-calib"]
-note = "SteamVR の画面の名前なので、SteamVR の語に合わせる。中国語は、SteamVR が「主面板」、VIVE のページが「主控面板」、Microsoft の用語集が「仪表板」。繁体字は、SteamVR が「主控台」、VIVE のページが「SteamVR 面板」、Microsoft の用語集が「儀表板」。"
+note = "SteamVR の画面の名前なので、SteamVR の語に合わせる。中国語は、SteamVR が「主面板」、VIVE のページが「主控面板」、Microsoft の用語集が「仪表板」。繁体字は、SteamVR が「主控台」、VIVE のページが「SteamVR 面板」、Microsoft の用語集が「儀表板」。繁体字では Windows のコンソールも「主控台」と呼ぶので、コンソールは「主控台視窗」と書いて区別する。"
 
 [driver]
 ja = ["ドライバー"]

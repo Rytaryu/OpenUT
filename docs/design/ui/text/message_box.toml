@@ -199,7 +199,7 @@ when = "現在の状態をコンソールに書き込めなかったとき"
 ja = "状態をコンソールに書き込めませんでした。"
 en = "Couldn't write the status to the console"
 zh-Hans = "无法将状态写入控制台"
-zh-Hant = "無法將狀態寫入主控台"
+zh-Hant = "無法將狀態寫入主控台視窗"
 
 [console_quit]
 place = "起動のメッセージボックス。理由の行"
@@ -207,7 +207,7 @@ when = "コンソールで Enter キーを受け取るスレッドを作れな�
 ja = "コンソールから終了する準備ができませんでした。"
 en = "Couldn't get ready to exit from the console"
 zh-Hans = "无法准备从控制台退出"
-zh-Hant = "無法準備從主控台結束"
+zh-Hant = "無法準備從主控台視窗結束"
 
 [console_restart]
 place = "起動のメッセージボックス。理由の行"

@@ -915,7 +915,7 @@ window.OpenUTCatalog = {
   "setup.setup_timed_out": "追蹤器設定未在時限內完成",
   "setup.map_save_failed": "無法儲存追蹤地圖",
   "setup.not_enough_scan": "掃描不足，因此未儲存追蹤地圖",
-  "setup.quality_not_confirmed": "無法確認追蹤地圖的品質，因此未儲存",
+  "setup.quality_not_confirmed": "無法確認追蹤地圖品質，因此未儲存",
   "setup.setup_not_completed": "無法完成追蹤器設定",
   "setup.restart_tracker_and_retry": "請關閉追蹤器電源再重新開啟，然後再試一次",
   "setup.no_tracker_connected": "沒有已連線的追蹤器",

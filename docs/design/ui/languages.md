@@ -22,7 +22,7 @@
 | `lang-zh-Hant-….png`（同じ名前） | 中国語（繁体字）。同じ場面 |
 | `lang-zh-settings.png`、`lang-zh-Hant-settings.png`、`lang-ko-settings.png` | 中国語（簡体字、繁体字）と韓国語の `全般`。最小の大きさ（`settings.html?s=le`、`le`、`ld`） |
 
-英語と中国語（簡体字、繁体字）は `text/*.toml` の訳（#1187、#1190）。韓国語は、配置を見るための仮の訳（`mock/l10n.js`）で、正式な訳は #1190 で作る。
+英語と中国語（簡体字、繁体字）は `text/*.toml` の訳（#1187、#1190）。韓国語は配置を見るための仮の訳（`mock/l10n.js`）で、正式な訳は #1190 で作る。
 
 ## 1. 言語を選ぶ行
 
