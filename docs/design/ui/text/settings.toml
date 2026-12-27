@@ -10,6 +10,7 @@ ja = "全般"
 en = "General"
 zh-Hans = "常规"
 zh-Hant = "一般"
+ko = "일반"
 
 [report]
 place = "設定の画面の左に並ぶページの名前。3 番目"
@@ -18,6 +19,7 @@ ja = "問題の報告"
 en = "Report a problem"
 zh-Hans = "报告问题"
 zh-Hant = "回報問題"
+ko = "문제 신고"
 
 [version]
 place = "設定の画面の左に並ぶページの名前。最後"
@@ -26,6 +28,7 @@ ja = "バージョン情報"
 en = "About"
 zh-Hans = "关于"
 zh-Hant = "關於"
+ko = "정보"
 
 # スイッチの値
 
@@ -36,6 +39,7 @@ ja = "オン"
 en = "On"
 zh-Hans = "开"
 zh-Hant = "開啟"
+ko = "켬"
 
 [off]
 place = "設定の画面。スイッチの左の値"
@@ -44,6 +48,7 @@ ja = "オフ"
 en = "Off"
 zh-Hans = "关"
 zh-Hant = "關閉"
+ko = "끔"
 
 # 全般のページ
 
@@ -56,6 +61,7 @@ ja = "言語"
 en = "Language"
 zh-Hans = "语言"
 zh-Hant = "語言"
+ko = "언어"
 
 [language_auto]
 place = "設定の全般のページ。言語の行の選択肢。1 番目"
@@ -64,6 +70,7 @@ ja = "自動（Windowsの表示言語）"
 en = "Automatic (Windows display language)"
 zh-Hans = "自动（Windows 显示语言）"
 zh-Hant = "自動（Windows 顯示語言）"
+ko = "자동(Windows 표시 언어)"
 
 [language_font_failed]
 place = "設定の全般のページ。言語の行の下"
@@ -72,6 +79,7 @@ ja = "フォントを読み込めないため、言語を変更できません�
 en = "Couldn't change the language because its font couldn't be loaded"
 zh-Hans = "无法加载字体，因此无法更改语言"
 zh-Hant = "無法載入字型，因此無法變更語言"
+ko = "글꼴을 불러올 수 없어 언어를 변경하지 못했습니다"
 
 [start_with_windows]
 place = "設定の全般のページ。スイッチの名前"
@@ -80,6 +88,7 @@ ja = "Windowsの起動時にOpenUTを起動する"
 en = "Start OpenUT when Windows starts"
 zh-Hans = "在 Windows 启动时启动 OpenUT"
 zh-Hant = "在 Windows 啟動時啟動 OpenUT"
+ko = "Windows 시작 시 OpenUT 시작"
 
 [notify_in_vr]
 place = "設定の全般のページ。スイッチの名前"
@@ -88,6 +97,7 @@ ja = "VRの中に通知を表示する"
 en = "Show notifications in VR"
 zh-Hans = "在 VR 中显示通知"
 zh-Hant = "在 VR 中顯示通知"
+ko = "VR 안에 알림 표시"
 
 [notify_on_desktop]
 place = "設定の全般のページ。スイッチの名前"
@@ -96,6 +106,7 @@ ja = "デスクトップに通知を表示する"
 en = "Show notifications on the desktop"
 zh-Hans = "在桌面上显示通知"
 zh-Hant = "在桌面上顯示通知"
+ko = "바탕 화면에 알림 표시"
 
 [estimate_position]
 place = "設定の全般のページ。スイッチの名前"
@@ -104,6 +115,7 @@ ja = "トラッキング喪失時にトラッカー位置を推定する"
 en = "Estimate tracker positions when tracking is lost"
 zh-Hans = "丢失追踪时估算追踪器位置"
 zh-Hant = "失去追蹤時估算追蹤器位置"
+ko = "트래킹이 끊기면 트래커 위치 추정"
 
 [power_frequency]
 place = "設定の全般のページ。50Hz と 60Hz を選ぶ行の名前"
@@ -112,6 +124,7 @@ ja = "電源周波数"
 en = "Power frequency"
 zh-Hans = "电源频率"
 zh-Hant = "電源頻率"
+ko = "전원 주파수"
 
 [power_frequency_50]
 place = "設定の全般のページ。電源周波数の行の選択肢。左"
@@ -120,6 +133,7 @@ ja = "50Hz"
 en = "50\u00A0Hz"
 zh-Hans = "50\u00A0Hz"
 zh-Hant = "50\u00A0Hz"
+ko = "50Hz"
 
 [power_frequency_60]
 place = "設定の全般のページ。電源周波数の行の選択肢。右"
@@ -128,6 +142,7 @@ ja = "60Hz"
 en = "60\u00A0Hz"
 zh-Hans = "60\u00A0Hz"
 zh-Hant = "60\u00A0Hz"
+ko = "60Hz"
 
 [power_frequency_pending]
 place = "設定の全般のページ。電源周波数の行の下"
@@ -136,6 +151,7 @@ ja = "トラッカーの電源を入れ直すと切り替わります"
 en = "Turn the trackers off and on again to apply this change"
 zh-Hans = "重新打开追踪器电源后生效"
 zh-Hant = "將追蹤器關閉再重新開啟後才會生效"
+ko = "트래커의 전원을 껐다가 켜면 적용됩니다"
 
 # SteamVR のページ
 
@@ -146,6 +162,7 @@ ja = "OpenUTのドライバー"
 en = "OpenUT driver"
 zh-Hans = "OpenUT 驱动程序"
 zh-Hant = "OpenUT 驅動程式"
+ko = "OpenUT 드라이버"
 
 [driver_registered]
 place = "設定の SteamVR のページ。1 行目の値"
@@ -154,6 +171,7 @@ ja = "登録済み"
 en = "Registered"
 zh-Hans = "已注册"
 zh-Hant = "已註冊"
+ko = "등록됨"
 
 [driver_not_registered]
 place = "設定の SteamVR のページ。1 行目の値"
@@ -162,6 +180,7 @@ ja = "未登録"
 en = "Not registered"
 zh-Hans = "未注册"
 zh-Hant = "未註冊"
+ko = "등록되지 않음"
 
 [register]
 place = "設定の SteamVR のページ。1 行目のボタン"
@@ -170,6 +189,7 @@ ja = "登録"
 en = "Register"
 zh-Hans = "注册"
 zh-Hant = "註冊"
+ko = "등록"
 
 [unregister]
 place = "設定の SteamVR のページ。1 行目のボタン"
@@ -178,6 +198,7 @@ ja = "登録を解除"
 en = "Unregister"
 zh-Hans = "取消注册"
 zh-Hant = "取消註冊"
+ko = "등록 해제"
 
 [driver_changes_after_restart]
 place = "設定の SteamVR のページ。1 行目の下"
@@ -186,6 +207,7 @@ ja = "SteamVRを再起動すると切り替わります"
 en = "Restart SteamVR to apply this change"
 zh-Hans = "重启 SteamVR 后生效"
 zh-Hant = "重新啟動 SteamVR 後才會生效"
+ko = "SteamVR을 다시 시작하면 적용됩니다"
 
 [register_failed]
 place = "設定の SteamVR のページ。1 行目の下"
@@ -194,6 +216,7 @@ ja = "登録できませんでした"
 en = "Couldn't register the driver"
 zh-Hans = "无法注册"
 zh-Hant = "無法註冊"
+ko = "등록하지 못했습니다"
 
 [unregister_failed]
 place = "設定の SteamVR のページ。1 行目の下"
@@ -202,6 +225,7 @@ ja = "登録を解除できませんでした"
 en = "Couldn't unregister the driver"
 zh-Hans = "无法取消注册"
 zh-Hant = "無法取消註冊"
+ko = "등록을 해제하지 못했습니다"
 
 [hub_driver]
 place = "設定の SteamVR のページ。2 行目の名前"
@@ -210,6 +234,7 @@ ja = "VIVE Hubのドライバー"
 en = "VIVE Hub driver"
 zh-Hans = "VIVE Hub 驱动程序"
 zh-Hant = "VIVE Hub 驅動程式"
+ko = "VIVE Hub 드라이버"
 
 [hub_driver_absent]
 place = "設定の SteamVR のページ。2 行目の値"
@@ -218,6 +243,7 @@ ja = "なし"
 en = "Not installed"
 zh-Hans = "未安装"
 zh-Hant = "未安裝"
+ko = "설치되지 않음"
 
 [hub_driver_enabled]
 place = "設定の SteamVR のページ。2 行目の値"
@@ -226,6 +252,7 @@ ja = "有効"
 en = "On"
 zh-Hans = "已启用"
 zh-Hant = "已啟用"
+ko = "켜짐"
 
 [hub_driver_disabled]
 place = "設定の SteamVR のページ。2 行目の値"
@@ -234,6 +261,7 @@ ja = "無効"
 en = "Off"
 zh-Hans = "已禁用"
 zh-Hant = "已停用"
+ko = "꺼짐"
 
 [enable]
 place = "設定の SteamVR のページ。2 行目のボタン"
@@ -242,6 +270,7 @@ ja = "有効にする"
 en = "Turn on"
 zh-Hans = "启用"
 zh-Hant = "啟用"
+ko = "켜기"
 
 # 問題の報告のページ
 
@@ -252,6 +281,7 @@ ja = "報告用のファイル"
 en = "Report file"
 zh-Hans = "报告文件"
 zh-Hant = "回報用檔案"
+ko = "신고용 파일"
 
 [create_report]
 place = "設定の問題の報告のページ。1 行目のボタン"
@@ -260,6 +290,7 @@ ja = "作成"
 en = "Create"
 zh-Hans = "创建"
 zh-Hant = "建立"
+ko = "만들기"
 
 [creating_report]
 place = "設定の問題の報告のページ。1 行目の下"
@@ -268,6 +299,7 @@ ja = "ファイルを作成しています"
 en = "Creating the file"
 zh-Hans = "正在创建文件"
 zh-Hant = "正在建立檔案"
+ko = "파일을 만들고 있습니다"
 
 [report_created]
 place = "設定の問題の報告のページ。1 行目の下"
@@ -276,6 +308,7 @@ ja = "匿名化した報告用のファイルを作成しました"
 en = "Created an anonymized report file"
 zh-Hans = "已创建经过匿名处理的报告文件"
 zh-Hant = "已建立經過匿名處理的回報用檔案"
+ko = "익명 처리한 신고용 파일을 만들었습니다"
 
 [report_failed]
 place = "設定の問題の報告のページ。1 行目の下"
@@ -284,6 +317,7 @@ ja = "ファイルを作成できませんでした"
 en = "Couldn't create the file"
 zh-Hans = "无法创建文件"
 zh-Hant = "無法建立檔案"
+ko = "파일을 만들지 못했습니다"
 
 [report_folder_failed]
 place = "設定の問題の報告のページ。1 行目の下"
@@ -292,6 +326,7 @@ ja = "フォルダーを開けませんでした。\nファイルは%LOCALAPPDAT
 en = "Couldn't open the folder.\nThe file is in %LOCALAPPDATA%\\OpenUT\\reports."
 zh-Hans = "无法打开文件夹。\n文件位于 %LOCALAPPDATA%\\OpenUT\\reports。"
 zh-Hant = "無法開啟資料夾。\n檔案位於 %LOCALAPPDATA%\\OpenUT\\reports。"
+ko = "폴더를 열지 못했습니다.\n파일은 %LOCALAPPDATA%\\OpenUT\\reports에 있습니다."
 
 [send_report]
 place = "設定の問題の報告のページ。2 行目の名前"
@@ -300,6 +335,7 @@ ja = "報告する"
 en = "Report the problem"
 zh-Hans = "报告问题"
 zh-Hant = "回報問題"
+ko = "문제 신고"
 
 [open_github]
 place = "設定の問題の報告のページとバージョン情報のページ。行の右のボタン"
@@ -308,6 +344,7 @@ ja = "GitHubで開く"
 en = "Open on GitHub"
 zh-Hans = "在 GitHub 上打开"
 zh-Hant = "在 GitHub 開啟"
+ko = "GitHub에서 열기"
 
 # バージョン情報のページ
 
@@ -318,6 +355,7 @@ ja = "新しいバージョン"
 en = "New version"
 zh-Hans = "新版本"
 zh-Hant = "新版本"
+ko = "새 버전"
 
 [update_and_restart]
 place = "設定のバージョン情報のページ。新しいバージョンの行のボタン"
@@ -326,6 +364,7 @@ ja = "更新して再起動"
 en = "Update and restart"
 zh-Hans = "更新并重启"
 zh-Hant = "更新並重新啟動"
+ko = "업데이트 후 다시 시작"
 
 [open_download_page]
 place = "設定のバージョン情報のページ。新しいバージョンの行のボタン"
@@ -334,6 +373,7 @@ ja = "ダウンロードページを開く"
 en = "Open download page"
 zh-Hans = "打开下载页面"
 zh-Hant = "開啟下載頁面"
+ko = "다운로드 페이지 열기"
 
 [preparing_update]
 place = "設定のバージョン情報のページ。新しいバージョンの行の値"
@@ -342,6 +382,7 @@ ja = "準備しています"
 en = "Preparing"
 zh-Hans = "正在准备"
 zh-Hant = "正在準備"
+ko = "준비 중"
 
 [restarting]
 place = "設定のバージョン情報のページ。新しいバージョンの行の値"
@@ -350,6 +391,7 @@ ja = "再起動しています"
 en = "Restarting"
 zh-Hans = "正在重启"
 zh-Hant = "正在重新啟動"
+ko = "다시 시작 중"
 
 [install_from_download_page]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
@@ -358,6 +400,7 @@ ja = "ダウンロードページからインストールしてください"
 en = "Install the new version from the download page"
 zh-Hans = "请从下载页面安装"
 zh-Hant = "請從下載頁面安裝"
+ko = "다운로드 페이지에서 설치하세요"
 
 [update_failed]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
@@ -366,6 +409,7 @@ ja = "更新できませんでした。ダウンロードページからイン�
 en = "Couldn't update. Install the new version from the download page."
 zh-Hans = "无法更新。请从下载页面安装。"
 zh-Hant = "無法更新。請從下載頁面安裝。"
+ko = "업데이트하지 못했습니다. 다운로드 페이지에서 설치하세요."
 
 [download_failed]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
@@ -374,6 +418,7 @@ ja = "ダウンロードできませんでした"
 en = "Couldn't download the new version"
 zh-Hans = "无法下载"
 zh-Hant = "無法下載"
+ko = "다운로드하지 못했습니다"
 
 [download_invalid]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
@@ -382,6 +427,7 @@ ja = "ダウンロードしたファイルが正規のものか確認できま�
 en = "Couldn't confirm that the downloaded file is genuine"
 zh-Hans = "无法确认下载的文件是否为官方文件"
 zh-Hant = "無法確認下載的檔案是否為官方檔案"
+ko = "다운로드한 파일이 공식 파일인지 확인하지 못했습니다"
 
 [adjust_clock_and_press_again]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
@@ -390,6 +436,7 @@ ja = "PCの日付と時刻を合わせてから、もう一度押してくださ
 en = "Set the correct date and time on your computer, then select the button again"
 zh-Hans = "请将电脑的日期和时间调整正确，然后再次点击"
 zh-Hant = "請將電腦的日期和時間調整正確，然後再點選一次"
+ko = "PC의 날짜와 시간을 맞춘 후 다시 누르세요"
 
 [press_again_after_pairing]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
@@ -398,6 +445,7 @@ ja = "ペアリングが終わってから、もう一度押してください"
 en = "Select the button again after pairing finishes"
 zh-Hans = "请在配对结束后再次点击"
 zh-Hant = "請在配對結束後再點選一次"
+ko = "페어링이 끝난 후 다시 누르세요"
 
 [press_again_after_setup]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
@@ -406,6 +454,7 @@ ja = "セットアップが終わってから、もう一度押してくださ�
 en = "Select the button again after setup finishes"
 zh-Hans = "请在追踪器设置结束后再次点击"
 zh-Hant = "請在追蹤器設定結束後再點選一次"
+ko = "트래커 설정이 끝난 후 다시 누르세요"
 
 [press_again_after_power_off]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
@@ -414,6 +463,7 @@ ja = "トラッカーの電源が切れてから、もう一度押してくだ�
 en = "Select the button again after the trackers turn off"
 zh-Hans = "请在追踪器电源关闭后再次点击"
 zh-Hant = "請在追蹤器電源關閉後再點選一次"
+ko = "트래커의 전원이 꺼진 후 다시 누르세요"
 
 [press_again_later]
 place = "設定のバージョン情報のページ。新しいバージョンの行の下"
@@ -422,6 +472,7 @@ ja = "少し待ってから、もう一度押してください"
 en = "Wait a moment, then select the button again"
 zh-Hans = "请稍候，然后再次点击"
 zh-Hant = "請稍候，然後再點選一次"
+ko = "잠시 기다린 후 다시 누르세요"
 
 [check_for_updates]
 place = "設定のバージョン情報のページ。スイッチの名前"
@@ -430,6 +481,7 @@ ja = "新しいバージョンを確認する"
 en = "Check for new versions"
 zh-Hans = "检查新版本"
 zh-Hant = "檢查新版本"
+ko = "새 버전 확인"
 
 [receive_beta]
 place = "設定のバージョン情報のページ。check_for_updates の下のスイッチの名前"
@@ -438,6 +490,7 @@ ja = "ベータ版を受け取る"
 en = "Get beta versions"
 zh-Hans = "接收测试版"
 zh-Hant = "接收測試版"
+ko = "베타 버전 받기"
 
 [beta_description]
 place = "設定のバージョン情報のページ。receive_beta のスイッチの名前の下の説明"
@@ -446,6 +499,7 @@ ja = "試験的な機能を先に使えますが、不具合が残っている�
 en = "You can try experimental features early, but some problems may remain"
 zh-Hans = "可以抢先使用试验性功能，但可能仍有问题"
 zh-Hant = "可以搶先使用實驗性功能，但可能仍有問題"
+ko = "실험적인 기능을 먼저 사용할 수 있지만 문제가 남아 있을 수 있습니다"
 
 [beta_waiting]
 place = "設定のバージョン情報のページ。receive_beta のスイッチの下"
@@ -454,6 +508,7 @@ ja = "次の安定版が出たら通知します"
 en = "You'll be notified when the next stable version is available"
 zh-Hans = "下一个稳定版发布后会发送通知"
 zh-Hant = "下一個穩定版推出後會傳送通知"
+ko = "다음 안정 버전이 나오면 알림을 보냅니다"
 
 [open_stable_page]
 place = "設定のバージョン情報のページ。beta_waiting の右のボタン"
@@ -462,6 +517,7 @@ ja = "安定版のページを開く"
 en = "Open stable version page"
 zh-Hans = "打开稳定版页面"
 zh-Hant = "開啟穩定版頁面"
+ko = "안정 버전 페이지 열기"
 
 [help]
 place = "設定のバージョン情報のページ。下のまとまりの 1 行目の名前"
@@ -470,6 +526,7 @@ ja = "ヘルプ"
 en = "Help"
 zh-Hans = "帮助"
 zh-Hant = "說明"
+ko = "도움말"
 
 [licenses]
 place = "設定のバージョン情報のページ。下のまとまりの 2 行目の名前"
@@ -478,6 +535,7 @@ ja = "ライセンス"
 en = "Licenses"
 zh-Hans = "许可证"
 zh-Hant = "授權"
+ko = "라이선스"
 
 [open_folder]
 place = "設定のバージョン情報のページ。ライセンスの行のボタン"
@@ -486,6 +544,7 @@ ja = "フォルダーを開く"
 en = "Open folder"
 zh-Hans = "打开文件夹"
 zh-Hant = "開啟資料夾"
+ko = "폴더 열기"
 
 [licenses_missing]
 place = "設定のバージョン情報のページ。ライセンスの行の下"
@@ -494,6 +553,7 @@ ja = "ライセンスのファイルが見つかりません"
 en = "Couldn't find the license files"
 zh-Hans = "找不到许可证文件"
 zh-Hant = "找不到授權檔案"
+ko = "라이선스 파일을 찾을 수 없습니다"
 
 [licenses_not_opened]
 place = "設定のバージョン情報のページ。ライセンスの行の下"
@@ -502,3 +562,4 @@ ja = "ライセンスのフォルダーを開けませんでした"
 en = "Couldn't open the license folder"
 zh-Hans = "无法打开许可证文件夹"
 zh-Hant = "無法開啟授權資料夾"
+ko = "라이선스 폴더를 열지 못했습니다"

@@ -1,8 +1,7 @@
 // Usage: node docs/design/ui/mock/l10n-fit.js   (prints the tables of languages.md, 4). Needs Playwright, fonts-noto-cjk
-// and Selawik (languages.md 5). Measures the words that have a fixed place, in every language of l10n.js: the
-// settings, the dialogs, the main window, the setup steps, the SteamVR dashboard and the notice in VR. A language that has
-// only drafts (l10n.js) is left out of the rows without drafts. It stops when l10n-text.js is not the copy of
-// docs/design/ui/text/*.toml (#1187, #1190).
+// and Selawik (languages.md 5). Measures the words that have a fixed place, in every language of l10n.js: the settings, the
+// dialogs, the main window, the setup steps, the SteamVR dashboard and the notice in VR. It stops when l10n-text.js is not
+// the copy of docs/design/ui/text/*.toml (#1187, #1190).
 const { chromium } = require("playwright");
 const fs = require("fs");
 const path = require("path");
@@ -14,7 +13,7 @@ const url = (file, lang) => "file://" + path.resolve(__dirname, file) + (lang ==
 function measureDesktop() {
   const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
   const m = (w, px, s) => window.OpenUTWrap.measure(`${w} ${px}px ${fam}`, s.replace(/\|/g, ""));
-  const X = window.OpenUTText, W = X.words, T = W.set, R = W.rel, V = R.vr, E = W.exit, lang = window.OpenUTLang;
+  const X = window.OpenUTText, W = X.words, T = W.set, R = W.rel, V = R.vr, E = W.exit;
   const rows = [];
   const add = (place, w, px, list, room, extra) => {
     const all = list.map((s) => [s.replace(/\|/g, ""), m(w, px, s) + (extra || 0)]).sort((a, b) => b[1] - a[1]);
@@ -37,23 +36,21 @@ function measureDesktop() {
   add("終了のダイアログの題（432）", 700, 16, [E.title, E.quitTitle, E.failed(5).title], 432);
   const btns = (a) => a.reduce((x, s) => x + m(700, 14, s) + 32, 0) + 8 * (a.length - 1);
   rows.push({ place: "終了のダイアログのボタン 3 つ（432）", words: [E.cancel, E.restart, E.off].join("、"), need: Math.ceil(btns([E.cancel, E.restart, E.off])), room: 432 });
-  if (lang === "ja" || window.OpenUTCatalog[lang]) {
-    const D = W.dlg, keys = ["hub", "dongle", "stopHub", "stopData", "stopDongle"];
-    add("操作を始められないときのダイアログの題（392）", 700, 16, keys.map((k) => D[k].title), 392);
-    add("同じダイアログの本文（392）", 400, 14, keys.map((k) => D[k].body), 392);
-    const H = R.hubAsk;
-    rows.push({ place: "VIVE Hub のドライバーを聞くダイアログのボタン 3 つ（432）", words: [H.never, H.later, H.ok].join("、"), need: Math.ceil(btns([H.never, H.later, H.ok])), room: 432 });
-    add("メインウィンドウの全体の状態（168。左 20、印 22、間 10）", 700, 22, Object.values(W.overall), 168, 52);
-    add("ドングルの列の名前（112）", 400, 12, [W.dongleName, W.space.map.name, W.space.calib.name], 112);
-    const cw = (o) => X.cardWord(o);
-    add("行の状態（列 128。印 12、間 8）", 700, 14, [cw({ link: "none" }), cw({ link: "dongle", state: "fault" }), cw({ link: "dongle", state: "wait" }),
-      cw({ link: "dongle", state: "wait", estimating: true }), cw({ link: "dongle", state: "ok" }), cw({ link: "usb", state: "ok" }), cw({ hint: "standby" }), cw({ hint: "identify", link: "dongle" })], 128, 20);
-    add("操作の行のボタン（いま 132）", 700, 14, [W.ops.pair.button, W.ops.setup.button], 132, 32);
-    add("［すべてオフにする］（いま 132。左右 14）", 700, 13, [W.allOff], 132, 28);
-    add("帯の新しいバージョンのボタン（最小の大きさ。印と余白を含む）", 400, 13, [R.strip], 700, 38);
-    rows.push({ place: "セットアップの手順の並び（960）", words: W.setup.steps.join("、"), need: Math.ceil(W.setup.steps.reduce((x, s) => x + 32 + m(700, 14, s), 0) + 5 * 40), room: 960 });
-    add("ペアリングの手順（648）", 400, 14, W.pair.steps, 648, 50);
-  }
+  const D = W.dlg, keys = ["hub", "dongle", "stopHub", "stopData", "stopDongle"];
+  add("操作を始められないときのダイアログの題（392）", 700, 16, keys.map((k) => D[k].title), 392);
+  add("同じダイアログの本文（392）", 400, 14, keys.map((k) => D[k].body), 392);
+  const H = R.hubAsk;
+  rows.push({ place: "VIVE Hub のドライバーを聞くダイアログのボタン 3 つ（432）", words: [H.never, H.later, H.ok].join("、"), need: Math.ceil(btns([H.never, H.later, H.ok])), room: 432 });
+  add("メインウィンドウの全体の状態（168。左 20、印 22、間 10）", 700, 22, Object.values(W.overall), 168, 52);
+  add("ドングルの列の名前（112）", 400, 12, [W.dongleName, W.space.map.name, W.space.calib.name], 112);
+  const cw = (o) => X.cardWord(o);
+  add("行の状態（列 128。印 12、間 8）", 700, 14, [cw({ link: "none" }), cw({ link: "dongle", state: "fault" }), cw({ link: "dongle", state: "wait" }),
+    cw({ link: "dongle", state: "wait", estimating: true }), cw({ link: "dongle", state: "ok" }), cw({ link: "usb", state: "ok" }), cw({ hint: "standby" }), cw({ hint: "identify", link: "dongle" })], 128, 20);
+  add("操作の行のボタン（いま 132）", 700, 14, [W.ops.pair.button, W.ops.setup.button], 132, 32);
+  add("［すべてオフにする］（いま 132。左右 14）", 700, 13, [W.allOff], 132, 28);
+  add("帯の新しいバージョンのボタン（最小の大きさ。印と余白を含む）", 400, 13, [R.strip], 700, 38);
+  rows.push({ place: "セットアップの手順の並び（960）", words: W.setup.steps.join("、"), need: Math.ceil(W.setup.steps.reduce((x, s) => x + 32 + m(700, 14, s), 0) + 5 * 40), room: 960 });
+  add("ペアリングの手順（648）", 400, 14, W.pair.steps, 648, 50);
   return rows;
 }
 function measureDashboard() {
@@ -105,7 +102,7 @@ function measureNotice() {
   const table = (t) => {
     console.log("| 場所 | 幅 | 日本語 | 英語（いちばん長い語） | 簡体字 | 繁体字 | 韓国語 |\n|---|---|---|---|---|---|---|");
     for (const row of t.ja) {
-      const cell = (l) => { const r = t[l].find((x) => x.place === row.place); if (!r) return "—"; const over = r.need > r.room; if (over) bad++; return `${over ? "**" : ""}${r.need}${over ? "**" : ""}${l === "en" ? `（\`${esc(r.words)}\`）` : ""}`; };
+      const cell = (l) => { const r = t[l].find((x) => x.place === row.place); const over = r.need > r.room; if (over) bad++; return `${over ? "**" : ""}${r.need}${over ? "**" : ""}${l === "en" ? `（\`${esc(r.words)}\`）` : ""}`; };
       console.log(`| ${row.place} | ${row.room} | ${LANGS.map(cell).join(" | ")} |`);
     }
   };

@@ -9,6 +9,7 @@ ja = "トラッカー{number}（…{tail}）"
 en = "Tracker\u00A0{number} (…{tail})"
 zh-Hans = "追踪器\u00A0{number}（…{tail}）"
 zh-Hant = "追蹤器\u00A0{number}（…{tail}）"
+ko = "트래커\u00A0{number}(…{tail})"
 
 [tracker_number]
 place = "ダイアログとセットアップ。ほかの文の中"
@@ -18,6 +19,7 @@ ja = "トラッカー{number}"
 en = "Tracker\u00A0{number}"
 zh-Hans = "追踪器\u00A0{number}"
 zh-Hant = "追蹤器\u00A0{number}"
+ko = "트래커\u00A0{number}"
 
 [tracker_tail]
 place = "メインウィンドウと通知。ほかの文の中"
@@ -27,6 +29,7 @@ ja = "トラッカー（…{tail}）"
 en = "Tracker (…{tail})"
 zh-Hans = "追踪器（…{tail}）"
 zh-Hant = "追蹤器（…{tail}）"
+ko = "트래커(…{tail})"
 
 [tracker_host]
 place = "メインウィンドウと通知。ほかの文の中"
@@ -35,6 +38,7 @@ ja = "★マークのトラッカー"
 en = "Tracker marked with a star"
 zh-Hans = "带星标的追踪器"
 zh-Hant = "有星形標記的追蹤器"
+ko = "별표가 있는 트래커"
 
 [tracker]
 place = "メインウィンドウと通知。ほかの文の中"
@@ -43,6 +47,7 @@ ja = "トラッカー"
 en = "Tracker"
 zh-Hans = "追踪器"
 zh-Hant = "追蹤器"
+ko = "트래커"
 
 [duration_hours_minutes_seconds]
 place = "通知。ほかの文の中"
@@ -52,6 +57,7 @@ ja = "{hours}時間{minutes}分{seconds}秒"
 en = "{hours}\u00A0h {minutes}\u00A0min {seconds}\u00A0s"
 zh-Hans = "{hours}\u00A0小时 {minutes}\u00A0分钟 {seconds}\u00A0秒"
 zh-Hant = "{hours}\u00A0小時 {minutes}\u00A0分鐘 {seconds}\u00A0秒"
+ko = "{hours}시간 {minutes}분 {seconds}초"
 
 [duration_hours_minutes]
 place = "メインウィンドウと通知。ほかの文の中"
@@ -61,6 +67,7 @@ ja = "{hours}時間{minutes}分"
 en = "{hours}\u00A0h {minutes}\u00A0min"
 zh-Hans = "{hours}\u00A0小时 {minutes}\u00A0分钟"
 zh-Hant = "{hours}\u00A0小時 {minutes}\u00A0分鐘"
+ko = "{hours}시간 {minutes}분"
 
 [duration_hours_seconds]
 place = "通知。ほかの文の中"
@@ -70,6 +77,7 @@ ja = "{hours}時間{seconds}秒"
 en = "{hours}\u00A0h {seconds}\u00A0s"
 zh-Hans = "{hours}\u00A0小时 {seconds}\u00A0秒"
 zh-Hant = "{hours}\u00A0小時 {seconds}\u00A0秒"
+ko = "{hours}시간 {seconds}초"
 
 [duration_hours]
 place = "メインウィンドウと通知。ほかの文の中"
@@ -79,6 +87,7 @@ ja = "{hours}時間"
 en = "{hours}\u00A0h"
 zh-Hans = "{hours}\u00A0小时"
 zh-Hant = "{hours}\u00A0小時"
+ko = "{hours}시간"
 
 [duration_minutes_seconds]
 place = "通知。ほかの文の中"
@@ -88,6 +97,7 @@ ja = "{minutes}分{seconds}秒"
 en = "{minutes}\u00A0min {seconds}\u00A0s"
 zh-Hans = "{minutes}\u00A0分钟 {seconds}\u00A0秒"
 zh-Hant = "{minutes}\u00A0分鐘 {seconds}\u00A0秒"
+ko = "{minutes}분 {seconds}초"
 
 [duration_minutes]
 place = "メインウィンドウと通知。ほかの文の中"
@@ -97,6 +107,7 @@ ja = "{minutes}分"
 en = "{minutes}\u00A0min"
 zh-Hans = "{minutes}\u00A0分钟"
 zh-Hant = "{minutes}\u00A0分鐘"
+ko = "{minutes}분"
 
 [duration_seconds]
 place = "通知。ほかの文の中"
@@ -106,6 +117,7 @@ ja = "{seconds}秒"
 en = "{seconds}\u00A0s"
 zh-Hans = "{seconds}\u00A0秒"
 zh-Hant = "{seconds}\u00A0秒"
+ko = "{seconds}초"
 
 # 画面の名前とボタン
 
@@ -116,6 +128,7 @@ ja = "終了"
 en = "Exit"
 zh-Hans = "退出"
 zh-Hant = "結束"
+ko = "종료"
 
 [settings]
 place = "メインウィンドウの中ほどの右端にある歯車のボタンのツールチップと、設定の画面の左上の題"
@@ -124,6 +137,7 @@ ja = "設定"
 en = "Settings"
 zh-Hans = "设置"
 zh-Hant = "設定"
+ko = "설정"
 
 [pairing]
 place = "メインウィンドウの中ほどの左のカードと、ペアリングの画面の左上の題"
@@ -132,6 +146,7 @@ ja = "トラッカーのペアリング"
 en = "Tracker pairing"
 zh-Hans = "追踪器配对"
 zh-Hant = "追蹤器配對"
+ko = "트래커 페어링"
 
 [close]
 place = "ダイアログの右下のボタンと、ペアリングの画面の右上の × のボタンのツールチップ"
@@ -140,6 +155,7 @@ ja = "閉じる"
 en = "Close"
 zh-Hans = "关闭"
 zh-Hant = "關閉"
+ko = "닫기"
 
 [back]
 place = "設定の画面の左上にある矢印のボタンのツールチップと、SteamVR のダッシュボードのボタン"
@@ -148,6 +164,7 @@ ja = "戻る"
 en = "Back"
 zh-Hans = "返回"
 zh-Hant = "返回"
+ko = "뒤로"
 
 [stop]
 place = "設定のバージョン情報のページの、新しいバージョンの行のボタンと、SteamVR のダッシュボードのボタン"
@@ -156,6 +173,7 @@ ja = "やめる"
 en = "Stop"
 zh-Hans = "停止"
 zh-Hant = "停止"
+ko = "중지"
 
 [disable]
 place = "設定の SteamVR のページのボタンと、VIVE Hub のドライバーのダイアログのボタン"
@@ -164,6 +182,7 @@ ja = "無効にする"
 en = "Turn off"
 zh-Hans = "禁用"
 zh-Hant = "停用"
+ko = "끄기"
 
 [open_steps]
 place = "メインウィンドウのカードのボタンと、設定の SteamVR のページのボタン"
@@ -172,6 +191,7 @@ ja = "手順を開く"
 en = "Open guide"
 zh-Hans = "查看步骤"
 zh-Hant = "查看步驟"
+ko = "방법 보기"
 
 [unpair]
 place = "メインウィンドウの表の右端のボタンのツールチップと、ペアリングの画面のボタン"
@@ -180,6 +200,7 @@ ja = "ペアリングを解除"
 en = "Unpair"
 zh-Hans = "取消配对"
 zh-Hant = "解除配對"
+ko = "페어링 해제"
 
 [checking]
 place = "メインウィンドウのステータスパネルの右の 2 行目の値と、設定の SteamVR のページの値"
@@ -188,6 +209,7 @@ ja = "確認中"
 en = "Checking"
 zh-Hans = "正在检查"
 zh-Hant = "正在檢查"
+ko = "확인 중"
 
 [steamvr_not_found]
 place = "メインウィンドウのカードの太字の 1 行目と、設定の SteamVR のページの値"
@@ -196,6 +218,7 @@ ja = "SteamVRが見つかりません"
 en = "SteamVR not found"
 zh-Hans = "找不到 SteamVR"
 zh-Hant = "找不到 SteamVR"
+ko = "SteamVR을 찾을 수 없음"
 
 # 操作がうまくいかなかったとき
 
@@ -206,6 +229,7 @@ ja = "設定を保存できませんでした"
 en = "Couldn't save the setting"
 zh-Hans = "无法保存设置"
 zh-Hant = "無法儲存設定"
+ko = "설정을 저장하지 못했습니다"
 
 [unpair_failed]
 place = "メインウィンドウのステータスパネルの下の 1 行と、ペアリングの画面の左下"
@@ -214,6 +238,7 @@ ja = "ペアリングを解除できませんでした。もう一度押して�
 en = "Couldn't unpair the tracker. Select \"Unpair\" again."
 zh-Hans = "无法取消配对。请再次点击“取消配对”。"
 zh-Hant = "無法解除配對。請再點選一次「解除配對」。"
+ko = "페어링을 해제하지 못했습니다. \"페어링 해제\"를 다시 누르세요."
 
 [use_power_button]
 place = "メインウィンドウの案内の 2 行目と、終了のダイアログの、トラッカーの一覧の下"
@@ -222,6 +247,7 @@ ja = "トラッカーの電源ボタンで切ってください"
 en = "Use the tracker's power button to turn it off"
 zh-Hans = "请用追踪器的电源按钮关闭电源"
 zh-Hant = "請用追蹤器的電源按鈕關閉電源"
+ko = "트래커의 전원 버튼으로 전원을 끄세요"
 
 [quit_steamvr_and_press_again]
 place = "設定の SteamVR とバージョン情報のページの行の下と、VIVE Hub のドライバーのダイアログの中"
@@ -230,6 +256,7 @@ ja = "SteamVRを終了してから、もう一度押してください"
 en = "Close SteamVR, then select the button again"
 zh-Hans = "请退出 SteamVR，然后再次点击"
 zh-Hant = "請結束 SteamVR，然後再點選一次"
+ko = "SteamVR을 종료한 후 다시 누르세요"
 
 [steamvr_state_unknown]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
@@ -238,6 +265,7 @@ ja = "SteamVRが終了しているかを確かめられませんでした"
 en = "Couldn't check whether SteamVR is closed"
 zh-Hans = "无法确认 SteamVR 是否已退出"
 zh-Hant = "無法確認 SteamVR 是否已結束"
+ko = "SteamVR이 종료되었는지 확인하지 못했습니다"
 
 [steamvr_settings_unreadable]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
@@ -246,6 +274,7 @@ ja = "SteamVRの設定を読めませんでした"
 en = "Couldn't read the SteamVR settings"
 zh-Hans = "无法读取 SteamVR 设置"
 zh-Hant = "無法讀取 SteamVR 設定"
+ko = "SteamVR 설정을 읽지 못했습니다"
 
 [steamvr_settings_not_written]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
@@ -254,6 +283,7 @@ ja = "SteamVRの設定を書き換えられませんでした"
 en = "Couldn't change the SteamVR settings"
 zh-Hans = "无法更改 SteamVR 设置"
 zh-Hant = "無法變更 SteamVR 設定"
+ko = "SteamVR 설정을 변경하지 못했습니다"
 
 [steamvr_settings_changed]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
@@ -262,6 +292,7 @@ ja = "SteamVRの設定が変わりました。\nもう一度押してくださ�
 en = "The SteamVR settings have changed.\nSelect the button again."
 zh-Hans = "SteamVR 设置已更改。\n请再次点击。"
 zh-Hant = "SteamVR 設定已變更。\n請再點選一次。"
+ko = "SteamVR 설정이 변경되었습니다.\n다시 누르세요."
 
 [hub_driver_not_switched]
 place = "設定の SteamVR のページの行の下と、VIVE Hub のドライバーのダイアログの中"
@@ -270,6 +301,7 @@ ja = "VIVE Hubのドライバーを自動で切り替えられませんでした
 en = "Couldn't turn the VIVE Hub driver on or off automatically"
 zh-Hans = "无法自动启用或禁用 VIVE Hub 驱动程序"
 zh-Hant = "無法自動啟用或停用 VIVE Hub 驅動程式"
+ko = "VIVE Hub 드라이버를 자동으로 켜거나 끄지 못했습니다"
 
 # 操作を始められない理由（ペアリング、セットアップ、電源で共通のダイアログ）
 
@@ -280,6 +312,7 @@ ja = "VIVE Hubが起動しています"
 en = "VIVE Hub is running"
 zh-Hans = "VIVE Hub 正在运行"
 zh-Hant = "VIVE Hub 正在執行"
+ko = "VIVE Hub가 실행 중입니다"
 
 [quit_hub_and_retry]
 place = "操作を始められないときのダイアログ。2 行目"
@@ -288,6 +321,7 @@ ja = "VIVE Hubを終了してから、やり直してください"
 en = "Close VIVE Hub, then try again"
 zh-Hans = "请退出 VIVE Hub，然后重试"
 zh-Hant = "請結束 VIVE Hub，然後再試一次"
+ko = "VIVE Hub를 종료한 후 다시 시도하세요"
 
 [hub_started]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
@@ -296,6 +330,7 @@ ja = "VIVE Hubが起動したので、操作を止めています"
 en = "Tracker controls are unavailable because VIVE Hub started"
 zh-Hans = "VIVE Hub 已启动，目前无法操作追踪器"
 zh-Hant = "VIVE Hub 已啟動，因此目前無法操作追蹤器"
+ko = "VIVE Hub가 시작되어 트래커를 조작할 수 없습니다"
 
 [quit_hub_and_restart]
 place = "操作を始められないときのダイアログ。2 行目"
@@ -304,6 +339,7 @@ ja = "VIVE Hubを終了してから、OpenUTを再起動してください"
 en = "Close VIVE Hub, then restart OpenUT"
 zh-Hans = "请退出 VIVE Hub，然后重启 OpenUT"
 zh-Hant = "請結束 VIVE Hub，然後重新啟動 OpenUT"
+ko = "VIVE Hub를 종료한 후 OpenUT를 다시 시작하세요"
 
 [dongle_fault]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
@@ -312,6 +348,7 @@ ja = "ドングルとの通信に問題が起きたので、操作を止めて�
 en = "Tracker controls are unavailable because of a problem communicating with the dongle"
 zh-Hans = "与接收器的通信出现问题，目前无法操作追踪器"
 zh-Hant = "與接收器的通訊發生問題，因此目前無法操作追蹤器"
+ko = "동글과의 통신에 문제가 생겨 트래커를 조작할 수 없습니다"
 
 [restart_openut]
 place = "メインウィンドウのステータスパネルの中央と、操作を始められないときのダイアログの 2 行目"
@@ -320,6 +357,7 @@ ja = "OpenUTを再起動してください"
 en = "Restart OpenUT"
 zh-Hans = "请重启 OpenUT"
 zh-Hant = "請重新啟動 OpenUT"
+ko = "OpenUT를 다시 시작하세요"
 
 [dongle_missing]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
@@ -328,6 +366,7 @@ ja = "ドングルが接続されていません"
 en = "The dongle isn't connected"
 zh-Hans = "接收器未连接"
 zh-Hant = "尚未連接接收器"
+ko = "동글이 연결되어 있지 않습니다"
 
 [connect_dongle_and_retry]
 place = "操作を始められないときのダイアログ。2 行目"
@@ -336,6 +375,7 @@ ja = "ドングルをPCに接続してから、やり直してください"
 en = "Connect the dongle to your computer, then try again"
 zh-Hans = "请将接收器连接到电脑，然后重试"
 zh-Hant = "請將接收器連接到電腦，然後再試一次"
+ko = "동글을 PC에 연결한 후 다시 시도하세요"
 
 [dongle_stopped]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
@@ -344,6 +384,7 @@ ja = "ドングルが外れたので、操作を止めています"
 en = "Tracker controls are unavailable because the dongle was disconnected"
 zh-Hans = "接收器已断开连接，目前无法操作追踪器"
 zh-Hant = "接收器已拔除，因此目前無法操作追蹤器"
+ko = "동글이 분리되어 트래커를 조작할 수 없습니다"
 
 [connect_dongle_and_restart]
 place = "操作を始められないときのダイアログ。2 行目"
@@ -352,6 +393,7 @@ ja = "ドングルをPCに接続し、OpenUTを再起動してください"
 en = "Connect the dongle to your computer, then restart OpenUT"
 zh-Hans = "请将接收器连接到电脑，然后重启 OpenUT"
 zh-Hant = "請將接收器連接到電腦，然後重新啟動 OpenUT"
+ko = "동글을 PC에 연결한 후 OpenUT를 다시 시작하세요"
 
 [pairing_running]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
@@ -360,6 +402,7 @@ ja = "ペアリングの途中です"
 en = "Pairing is in progress"
 zh-Hans = "正在配对"
 zh-Hant = "正在配對"
+ko = "페어링 중입니다"
 
 [retry_after_pairing]
 place = "操作を始められないときのダイアログ。2 行目"
@@ -368,6 +411,7 @@ ja = "ペアリングが終わってから、やり直してください"
 en = "Try again after pairing finishes"
 zh-Hans = "请在配对结束后重试"
 zh-Hant = "請在配對結束後再試一次"
+ko = "페어링이 끝난 후 다시 시도하세요"
 
 [setup_running]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
@@ -376,6 +420,7 @@ ja = "セットアップの途中です"
 en = "Setup is in progress"
 zh-Hans = "正在进行追踪器设置"
 zh-Hant = "正在進行追蹤器設定"
+ko = "트래커 설정 중입니다"
 
 [retry_after_setup]
 place = "操作を始められないときのダイアログ。2 行目"
@@ -384,6 +429,7 @@ ja = "セットアップが終わってから、やり直してください"
 en = "Try again after setup finishes"
 zh-Hans = "请在追踪器设置结束后重试"
 zh-Hant = "請在追蹤器設定結束後再試一次"
+ko = "트래커 설정이 끝난 후 다시 시도하세요"
 
 [powering_off]
 place = "操作を始められないときのダイアログの太字の 1 行目と、終了のダイアログ"
@@ -392,6 +438,7 @@ ja = "トラッカーの電源を切っています"
 en = "Turning off the trackers"
 zh-Hans = "正在关闭追踪器电源"
 zh-Hant = "正在關閉追蹤器電源"
+ko = "트래커의 전원을 끄고 있습니다"
 
 [retry_after_power_off]
 place = "操作を始められないときのダイアログ。2 行目"
@@ -400,6 +447,7 @@ ja = "電源が切れてから、やり直してください"
 en = "Try again after the trackers turn off"
 zh-Hans = "请在电源关闭后重试"
 zh-Hant = "請在電源關閉後再試一次"
+ko = "전원이 꺼진 후 다시 시도하세요"
 
 [unpairing]
 place = "操作を始められないときのダイアログ。太字の 1 行目"
@@ -408,6 +456,7 @@ ja = "ペアリングを解除しています"
 en = "Unpairing the tracker"
 zh-Hans = "正在取消配对"
 zh-Hant = "正在解除配對"
+ko = "페어링을 해제하고 있습니다"
 
 [retry_after_unpairing]
 place = "操作を始められないときのダイアログ。2 行目"
@@ -416,6 +465,7 @@ ja = "解除が終わってから、やり直してください"
 en = "Try again after unpairing finishes"
 zh-Hans = "请在取消配对完成后重试"
 zh-Hant = "請在解除配對完成後再試一次"
+ko = "페어링 해제가 끝난 후 다시 시도하세요"
 
 [setup]
 place = "メインウィンドウの中ほどのカードと、セットアップ画面の左上"
@@ -424,6 +474,7 @@ ja = "トラッカーのセットアップ"
 en = "Tracker setup"
 zh-Hans = "追踪器设置"
 zh-Hant = "追蹤器設定"
+ko = "트래커 설정"
 
 [connected_before_start]
 place = "メインウィンドウの中央の案内と、セットアップ開始前のダイアログ"
@@ -432,6 +483,7 @@ ja = "OpenUTの|起動前に|つながった|トラッカーが|あります"
 en = "Some trackers connected before OpenUT started"
 zh-Hans = "有追踪器在 OpenUT 启动前已连接"
 zh-Hant = "有追蹤器在 OpenUT 啟動前就已連線"
+ko = "OpenUT를 시작하기 전에 연결된 트래커가 있습니다"
 
 [check_camera]
 place = "メインウィンドウのトラッカーの行の下と、通知の対処方法"
@@ -440,6 +492,7 @@ ja = "カメラが|隠れていないか、|周りが|暗くないかを|確認�
 en = "Make sure the cameras aren't covered and the room isn't too dark"
 zh-Hans = "请检查摄像头是否被遮挡，以及周围是否太暗"
 zh-Hant = "請確認沒有東西遮住相機，周圍也不會太暗"
+ko = "카메라가 가려져 있지 않은지, 주변이 어둡지 않은지 확인하세요"
 
 [press_power_button]
 place = "ペアリング画面の手順と、通知の対処方法"
@@ -448,6 +501,7 @@ ja = "電源ボタンを押して、電源を入れてください"
 en = "Press the power button to turn on the tracker"
 zh-Hans = "请按电源按钮打开电源"
 zh-Hant = "請按電源按鈕開啟電源"
+ko = "전원 버튼을 눌러 전원을 켜세요"
 
 [retry]
 place = "セットアップ画面と、キャリブレーションのダッシュボードのボタン"
@@ -456,6 +510,7 @@ ja = "やり直す"
 en = "Start over"
 zh-Hans = "重新开始"
 zh-Hant = "重新開始"
+ko = "다시 하기"
 
 [done]
 place = "セットアップ画面の上部の進み具合と、キャリブレーションのダッシュボードのボタン"
@@ -464,6 +519,7 @@ ja = "完了"
 en = "Done"
 zh-Hans = "完成"
 zh-Hant = "完成"
+ko = "완료"
 
 [connection_lost]
 place = "セットアップ画面の中央と、通知の見出し"
@@ -473,3 +529,4 @@ ja = "{tracker}|の接続が|切れました"
 en = "{tracker} disconnected"
 zh-Hans = "{tracker}已断开连接"
 zh-Hant = "{tracker}已中斷連線"
+ko = "{tracker}의 연결이 끊어졌습니다"

@@ -7,6 +7,7 @@ ja = "OpenUTはすでに起動しています"
 en = "OpenUT is already running"
 zh-Hans = "OpenUT 已在运行"
 zh-Hant = "OpenUT 已在執行"
+ko = "OpenUT가 이미 실행 중입니다"
 
 [names_recreated]
 place = "コンソール。トラッカーの名前の表の案内"
@@ -15,6 +16,7 @@ ja = "トラッカーの名前の表が壊れているか、対応していな�
 en = "The list of tracker names was damaged or isn't a supported version. The original list was set aside, and a new one is in use."
 zh-Hans = "追踪器名称表已损坏或版本不受支持。已将原来的表另行保存，并改用新的表。"
 zh-Hant = "追蹤器名稱表已損毀，或是不支援的版本。已將原本的表另行存放，並改用新的表。"
+ko = "트래커 이름 표가 손상되었거나 지원되지 않는 버전입니다. 기존 표를 따로 보관하고 새 표를 사용합니다."
 
 [names_corrupt_preserved]
 place = "コンソール。トラッカーの名前の表の案内"
@@ -23,6 +25,7 @@ ja = "壊れているか、対応していない版のトラッカーの名前�
 en = "Couldn't set aside the list of tracker names, which is damaged or isn't a supported version. The original list will be kept."
 zh-Hans = "无法另行保存已损坏或版本不受支持的追踪器名称表。将保留原来的表。"
 zh-Hant = "無法另行存放已損毀或版本不受支援的追蹤器名稱表。將保留原本的表。"
+ko = "손상되었거나 지원되지 않는 버전의 트래커 이름 표를 따로 보관하지 못했습니다. 기존 표를 그대로 둡니다."
 
 [names_unreadable]
 place = "コンソール。トラッカーの名前の表の案内"
@@ -31,6 +34,7 @@ ja = "トラッカーの名前の表を読み込めませんでした。"
 en = "Couldn't read the list of tracker names"
 zh-Hans = "无法读取追踪器名称表"
 zh-Hant = "無法讀取追蹤器名稱表"
+ko = "트래커 이름 표를 읽지 못했습니다"
 
 [removed_try]
 place = "起動のメッセージボックス。理由の行"
@@ -39,6 +43,7 @@ ja = "--tryはなくなりました。\n引数を付けずに起動してくだ�
 en = "--try is no longer available.\nStart OpenUT without arguments."
 zh-Hans = "--try 已不再提供。\n请不带参数启动。"
 zh-Hant = "--try 已不再提供。\n請不要加上引數，直接啟動。"
+ko = "--try는 더 이상 사용할 수 없습니다.\n인수 없이 시작하세요."
 
 [windows_run]
 place = "コンソール。コマンドの実行結果"
@@ -47,6 +52,7 @@ ja = "openut run は Windows で利用できます。"
 en = "openut run works only on Windows"
 zh-Hans = "openut run 只能在 Windows 上使用"
 zh-Hant = "openut run 只能在 Windows 上使用"
+ko = "openut run은 Windows에서만 사용할 수 있습니다"
 
 [windows_autostart]
 place = "コンソール。コマンドの実行結果"
@@ -55,6 +61,7 @@ ja = "Windowsの起動時に起動する機能はWindowsで利用できます。
 en = "Starting OpenUT when Windows starts works only on Windows"
 zh-Hans = "在 Windows 启动时启动的功能只能在 Windows 上使用"
 zh-Hant = "在 Windows 啟動時啟動的功能只能在 Windows 上使用"
+ko = "Windows 시작 시 자동으로 시작하는 기능은 Windows에서만 사용할 수 있습니다"
 
 [native_cleanup]
 place = "起動のメッセージボックス。理由の行"
@@ -64,6 +71,7 @@ ja = "ウィンドウの処理が途中で終了しました。"
 en = "Couldn't finish closing the window"
 zh-Hans = "无法完成窗口关闭过程"
 zh-Hant = "無法完成視窗關閉作業"
+ko = "창을 닫는 작업을 완료하지 못했습니다"
 
 [windows_font_folder]
 place = "起動のメッセージボックス。理由の行"
@@ -72,6 +80,7 @@ ja = "Windowsのフォントのフォルダーが見つかりません。"
 en = "Couldn't find the Windows font folder"
 zh-Hans = "找不到 Windows 字体文件夹"
 zh-Hant = "找不到 Windows 字型資料夾"
+ko = "Windows 글꼴 폴더를 찾을 수 없습니다"
 
 [windows_font_missing]
 place = "起動のメッセージボックス。理由の行"
@@ -80,6 +89,7 @@ ja = "表示に使うフォント（Yu Gothic UI、Meiryo UI、MS Gothic）が�
 en = "Couldn't find any of the fonts used to show text (Yu Gothic UI, Meiryo UI, MS Gothic)"
 zh-Hans = "找不到任何用于显示的字体（Yu Gothic UI、Meiryo UI、MS Gothic）"
 zh-Hant = "找不到任何用於顯示的字型（Yu Gothic UI、Meiryo UI、MS Gothic）"
+ko = "표시에 사용할 글꼴(Yu Gothic UI, Meiryo UI, MS Gothic)을 하나도 찾을 수 없습니다"
 
 [runtime_start]
 place = "起動のメッセージボックス。理由の行"
@@ -88,6 +98,7 @@ ja = "OpenUTの処理を開始できませんでした。"
 en = "OpenUT couldn't start processing"
 zh-Hans = "无法开始 OpenUT 的处理"
 zh-Hant = "無法開始 OpenUT 的處理"
+ko = "OpenUT의 처리를 시작하지 못했습니다"
 
 [runtime_finish]
 place = "起動のメッセージボックス。理由の行"
@@ -96,6 +107,7 @@ ja = "OpenUTの処理を終了できませんでした。"
 en = "OpenUT couldn't exit properly"
 zh-Hans = "OpenUT 无法正常退出"
 zh-Hant = "OpenUT 無法正常結束"
+ko = "OpenUT를 정상적으로 종료하지 못했습니다"
 
 [runtime_interrupted]
 place = "起動のメッセージボックス。理由の行"
@@ -104,6 +116,7 @@ ja = "OpenUTの処理が中断されました。"
 en = "OpenUT's processing was interrupted"
 zh-Hans = "OpenUT 的处理已中断"
 zh-Hant = "OpenUT 的處理已中斷"
+ko = "OpenUT의 처리가 중단되었습니다"
 
 [restart_time]
 place = "起動のメッセージボックス。理由の行"
@@ -112,6 +125,7 @@ ja = "再起動の時刻を取得できませんでした。"
 en = "Couldn't get the restart time"
 zh-Hans = "无法获取重启时间"
 zh-Hant = "無法取得重新啟動的時間"
+ko = "다시 시작한 시각을 가져오지 못했습니다"
 
 [dongle_close]
 place = "起動のメッセージボックス。理由の行"
@@ -120,6 +134,7 @@ ja = "ドングルとの接続を閉じられませんでした"
 en = "Couldn't close the connection to the dongle"
 zh-Hans = "无法断开与接收器的连接"
 zh-Hant = "無法中斷與接收器的連線"
+ko = "동글과의 연결을 끊지 못했습니다"
 
 [dongle_removed]
 place = "起動のメッセージボックス。理由の行"
@@ -128,6 +143,7 @@ ja = "ドングルとの接続が切れました。"
 en = "The connection to the dongle was lost"
 zh-Hans = "与接收器的连接已断开"
 zh-Hant = "與接收器的連線已中斷"
+ko = "동글과의 연결이 끊어졌습니다"
 
 [dongle_read_start]
 place = "起動のメッセージボックス。理由の行"
@@ -136,6 +152,7 @@ ja = "ドングルの読み取りを開始できませんでした。"
 en = "Couldn't start reading from the dongle"
 zh-Hans = "无法开始读取接收器"
 zh-Hant = "無法開始讀取接收器"
+ko = "동글 읽기를 시작하지 못했습니다"
 
 [dongle_read_interrupted]
 place = "起動のメッセージボックス。理由の行"
@@ -144,6 +161,7 @@ ja = "ドングルの読み取りが中断されました。"
 en = "Reading from the dongle was interrupted"
 zh-Hans = "接收器的读取已中断"
 zh-Hant = "接收器的讀取已中斷"
+ko = "동글 읽기가 중단되었습니다"
 
 [firmware_list]
 place = "起動のメッセージボックス。理由の行"
@@ -152,6 +170,7 @@ ja = "確かめたファームウェアの一覧を読み取れませんでし�
 en = "Couldn't read the list of checked firmware versions"
 zh-Hans = "无法读取已确认的固件列表"
 zh-Hant = "無法讀取已確認的韌體清單"
+ko = "확인된 펌웨어 목록을 읽지 못했습니다"
 
 [hub_process]
 place = "起動のメッセージボックス。理由の行"
@@ -160,6 +179,7 @@ ja = "VIVE Hub の動作を確認できませんでした。"
 en = "Couldn't check whether VIVE Hub is running"
 zh-Hans = "无法确认 VIVE Hub 是否正在运行"
 zh-Hant = "無法確認 VIVE Hub 是否正在執行"
+ko = "VIVE Hub가 실행 중인지 확인하지 못했습니다"
 
 [dongle_connect]
 place = "起動のメッセージボックス。理由の行"
@@ -168,6 +188,7 @@ ja = "ドングルに接続できませんでした。"
 en = "Couldn't connect to the dongle"
 zh-Hans = "无法连接到接收器"
 zh-Hant = "無法連線到接收器"
+ko = "동글에 연결하지 못했습니다"
 
 [hub_watch_start]
 place = "起動のメッセージボックス。理由の行"
@@ -176,6 +197,7 @@ ja = "VIVE Hub の確認を開始できませんでした。"
 en = "Couldn't start checking whether VIVE Hub is running"
 zh-Hans = "无法开始确认 VIVE Hub 是否正在运行"
 zh-Hant = "無法開始確認 VIVE Hub 是否正在執行"
+ko = "VIVE Hub가 실행 중인지 확인하는 작업을 시작하지 못했습니다"
 
 [hub_running]
 place = "起動のメッセージボックス。理由の行"
@@ -184,6 +206,7 @@ ja = "VIVE Hubが起動しています。VIVE Hubを終了してから、OpenUT�
 en = "VIVE Hub is running. Close VIVE Hub, then start OpenUT."
 zh-Hans = "VIVE Hub 正在运行。请退出 VIVE Hub，然后启动 OpenUT。"
 zh-Hant = "VIVE Hub 正在執行。請結束 VIVE Hub，然後啟動 OpenUT。"
+ko = "VIVE Hub가 실행 중입니다. VIVE Hub를 종료한 후 OpenUT를 시작하세요."
 
 [pairing_close]
 place = "起動のメッセージボックス。理由の行"
@@ -192,6 +215,7 @@ ja = "ペアリングの受け付けを終了できたか確認できません�
 en = "Couldn't confirm that pairing was closed"
 zh-Hans = "无法确认是否已退出配对状态"
 zh-Hant = "無法確認是否已結束配對"
+ko = "페어링이 종료되었는지 확인하지 못했습니다"
 
 [console_write]
 place = "起動のメッセージボックス。理由の行"
@@ -200,6 +224,7 @@ ja = "状態をコンソールに書き込めませんでした。"
 en = "Couldn't write the status to the console"
 zh-Hans = "无法将状态写入控制台"
 zh-Hant = "無法將狀態寫入主控台視窗"
+ko = "콘솔에 상태를 쓰지 못했습니다"
 
 [console_quit]
 place = "起動のメッセージボックス。理由の行"
@@ -208,6 +233,7 @@ ja = "コンソールから終了する準備ができませんでした。"
 en = "Couldn't get ready to exit from the console"
 zh-Hans = "无法准备从控制台退出"
 zh-Hant = "無法準備從主控台視窗結束"
+ko = "콘솔에서 종료할 준비를 하지 못했습니다"
 
 [console_restart]
 place = "起動のメッセージボックス。理由の行"
@@ -216,6 +242,7 @@ ja = "Ctrl+C で終了する準備ができませんでした。"
 en = "Couldn't get ready to exit with Ctrl+C"
 zh-Hans = "无法准备使用 Ctrl+C 退出"
 zh-Hant = "無法準備使用 Ctrl+C 結束"
+ko = "Ctrl+C로 종료할 준비를 하지 못했습니다"
 
 [watch_start]
 place = "起動のメッセージボックス。理由の行"
@@ -224,6 +251,7 @@ ja = "VIVE Hubのログを読み始められませんでした。"
 en = "Couldn't start reading the VIVE Hub logs"
 zh-Hans = "无法开始读取 VIVE Hub 日志"
 zh-Hant = "無法開始讀取 VIVE Hub 記錄檔"
+ko = "VIVE Hub 로그 읽기를 시작하지 못했습니다"
 
 [watch_missing_logs]
 place = "ログ監視の画面。ステータスパネルの下の赤い行"
@@ -232,6 +260,7 @@ ja = "このフォルダーにはVIVE Hubのログがありません。\n選び�
 en = "This folder contains no VIVE Hub logs.\nChoose another folder."
 zh-Hans = "此文件夹中没有 VIVE Hub 日志。\n请重新选择。"
 zh-Hant = "此資料夾中沒有 VIVE Hub 記錄檔。\n請重新選擇。"
+ko = "이 폴더에는 VIVE Hub 로그가 없습니다.\n다시 선택하세요."
 
 [config_location]
 place = "ログ監視の画面。ステータスパネルの下の赤い行"
@@ -240,6 +269,7 @@ ja = "設定の保存先を確認できませんでした"
 en = "Couldn't check where to save the settings"
 zh-Hans = "无法确认设置的保存位置"
 zh-Hant = "無法確認設定的儲存位置"
+ko = "설정을 저장할 위치를 확인하지 못했습니다"
 
 [config_save]
 place = "ログ監視の画面。ステータスパネルの下の赤い行"
@@ -248,6 +278,7 @@ ja = "設定を保存できませんでした。"
 en = "Couldn't save the settings"
 zh-Hans = "无法保存设置"
 zh-Hant = "無法儲存設定"
+ko = "설정을 저장하지 못했습니다"
 
 [watch_input_path]
 place = "ログ監視の画面。ステータスパネルの下の赤い行と、起動のメッセージボックスの理由の行"
@@ -256,6 +287,7 @@ ja = "VIVE Hubのログのフォルダーを確認できませんでした"
 en = "Couldn't check the VIVE Hub log folder"
 zh-Hans = "无法确认 VIVE Hub 日志文件夹"
 zh-Hant = "無法確認 VIVE Hub 記錄檔的資料夾"
+ko = "VIVE Hub 로그 폴더를 확인하지 못했습니다"
 
 [watch_output_path]
 place = "ログ監視の画面。ステータスパネルの下の赤い行と、起動のメッセージボックスの理由の行"
@@ -264,6 +296,7 @@ ja = "OpenUTの保存先を確認できませんでした"
 en = "Couldn't check where OpenUT saves its data"
 zh-Hans = "无法确认 OpenUT 的保存位置"
 zh-Hant = "無法確認 OpenUT 的儲存位置"
+ko = "OpenUT의 저장 위치를 확인하지 못했습니다"
 
 [watch_own_data]
 place = "ログ監視の画面。ステータスパネルの下の赤い行と、起動のメッセージボックスの理由の行"
@@ -272,6 +305,7 @@ ja = "このフォルダーにはOpenUTのデータのフォルダーが入っ�
 en = "This folder contains the OpenUT data folder.\nChoose another folder."
 zh-Hans = "此文件夹中包含 OpenUT 的数据文件夹。\n请重新选择。"
 zh-Hant = "此資料夾中含有 OpenUT 存放資料的資料夾。\n請重新選擇。"
+ko = "이 폴더에는 OpenUT 데이터 폴더가 들어 있습니다.\n다시 선택하세요."
 
 [watch_quit]
 place = "起動のメッセージボックス。理由の行"
@@ -280,6 +314,7 @@ ja = "ログ監視の終了操作を準備できませんでした。"
 en = "Couldn't get ready to exit log monitoring"
 zh-Hans = "无法准备退出日志监视"
 zh-Hant = "無法準備結束記錄檔監視"
+ko = "로그 감시를 종료할 준비를 하지 못했습니다"
 
 [dongle_missing]
 place = "起動のメッセージボックス。理由の行"
@@ -288,6 +323,7 @@ ja = "対象のドングルが見つかりません"
 en = "Couldn't find a supported dongle"
 zh-Hans = "找不到受支持的接收器"
 zh-Hant = "找不到支援的接收器"
+ko = "지원되는 동글을 찾을 수 없습니다"
 
 [dongle_ambiguous]
 place = "起動のメッセージボックス。理由の行"
@@ -296,6 +332,7 @@ ja = "対象のドングルを 1 件に特定できません"
 en = "Couldn't identify which dongle to use"
 zh-Hans = "无法确定要使用哪一个接收器"
 zh-Hant = "無法確定要使用哪一個接收器"
+ko = "사용할 동글을 1개로 특정할 수 없습니다"
 
 [dongle_backend_unknown]
 place = "起動のメッセージボックス。理由の行"
@@ -304,6 +341,7 @@ ja = "ドングルの一覧取得または接続に失敗しました"
 en = "Couldn't list the dongles or connect to one"
 zh-Hans = "无法获取接收器列表或连接到接收器"
 zh-Hant = "無法取得接收器清單或連線到接收器"
+ko = "동글 목록을 가져오거나 동글에 연결하지 못했습니다"
 
 [dongle_read]
 place = "起動のメッセージボックス。理由の行"
@@ -313,6 +351,7 @@ ja = "ドングルの読み取りに失敗しました（エラーコード {cod
 en = "Couldn't read from the dongle (error code\u00A0{code})"
 zh-Hans = "无法读取接收器（错误代码\u00A0{code}）"
 zh-Hant = "無法讀取接收器（錯誤代碼\u00A0{code}）"
+ko = "동글을 읽지 못했습니다(오류 코드\u00A0{code})"
 
 [dongle_backend]
 place = "起動のメッセージボックス。理由の行"
@@ -322,6 +361,7 @@ ja = "ドングルの一覧取得または接続に失敗しました（OS 番�
 en = "Couldn't list the dongles or connect to one (OS error\u00A0{code})"
 zh-Hans = "无法获取接收器列表或连接到接收器（操作系统错误\u00A0{code}）"
 zh-Hant = "無法取得接收器清單或連線到接收器（作業系統錯誤\u00A0{code}）"
+ko = "동글 목록을 가져오거나 동글에 연결하지 못했습니다(OS 오류\u00A0{code})"
 
 [window_display]
 place = "起動のメッセージボックス。理由の行"
@@ -331,6 +371,7 @@ ja = "ウィンドウを表示できませんでした。{reason}"
 en = "Couldn't show the window. {reason}"
 zh-Hans = "无法显示窗口。{reason}"
 zh-Hant = "無法顯示視窗。{reason}"
+ko = "창을 표시하지 못했습니다. {reason}"
 
 [bridge_prepare]
 place = "起動のメッセージボックス。理由の行"
@@ -340,6 +381,7 @@ ja = "SteamVR への送信を準備できません（{kind}）。"
 en = "Couldn't get ready to send data to SteamVR ({kind})"
 zh-Hans = "无法准备向 SteamVR 发送数据（{kind}）"
 zh-Hant = "無法準備將資料傳送到 SteamVR（{kind}）"
+ko = "SteamVR로 전송할 준비를 하지 못했습니다({kind})"
 
 [console_stop]
 place = "起動のメッセージボックス。理由の行"
@@ -349,6 +391,7 @@ ja = "Ctrl+C で終了する準備ができませんでした（{kind}）。"
 en = "Couldn't get ready to exit with Ctrl+C ({kind})"
 zh-Hans = "无法准备使用 Ctrl+C 退出（{kind}）"
 zh-Hant = "無法準備使用 Ctrl+C 結束（{kind}）"
+ko = "Ctrl+C로 종료할 준비를 하지 못했습니다({kind})"
 
 [arguments]
 place = "起動のメッセージボックス。1 行目と、その下"
@@ -358,6 +401,7 @@ ja = "起動の引数が正しくありません\n{reason}"
 en = "The startup arguments are invalid\n{reason}"
 zh-Hans = "启动参数不正确\n{reason}"
 zh-Hant = "啟動引數不正確\n{reason}"
+ko = "시작 인수가 올바르지 않습니다\n{reason}"
 
 [desktop_exit]
 place = "起動のメッセージボックス。1 行目と、その下"
@@ -367,6 +411,7 @@ ja = "エラーのため、OpenUTを終了します\n{reason}"
 en = "OpenUT will exit because of an error\n{reason}"
 zh-Hans = "由于错误，OpenUT 即将退出\n{reason}"
 zh-Hant = "由於錯誤，OpenUT 即將結束\n{reason}"
+ko = "오류로 인해 OpenUT를 종료합니다\n{reason}"
 
 [restart_early]
 place = "再起動のメッセージボックス。1 行目と、その下"
@@ -376,6 +421,7 @@ ja = "OpenUTを再起動できませんでした\n{reason}"
 en = "Couldn't restart OpenUT\n{reason}"
 zh-Hans = "无法重启 OpenUT\n{reason}"
 zh-Hant = "無法重新啟動 OpenUT\n{reason}"
+ko = "OpenUT를 다시 시작하지 못했습니다\n{reason}"
 
 [update_early]
 place = "更新のメッセージボックス。本文"
@@ -385,6 +431,7 @@ ja = "OpenUT {version}を起動できませんでした\n{reason}\n前のバー�
 en = "Couldn't start OpenUT\u00A0{version}\n{reason}\nTo go back to the previous version, install it from the GitHub Releases page"
 zh-Hans = "无法启动 OpenUT\u00A0{version}\n{reason}\n如需恢复到以前的版本，请从 GitHub Releases 页面安装以前的版本"
 zh-Hant = "無法啟動 OpenUT\u00A0{version}\n{reason}\n如要恢復到先前的版本，請從 GitHub Releases 頁面安裝先前的版本"
+ko = "OpenUT\u00A0{version} 버전을 시작하지 못했습니다\n{reason}\n이전 버전으로 되돌리려면 GitHub Releases 페이지에서 이전 버전을 설치하세요"
 
 [folder_picker]
 place = "ログのフォルダーを選ぶダイアログ。題"
@@ -393,6 +440,7 @@ ja = "VIVE Hubのログのフォルダーを選ぶ"
 en = "Choose the VIVE Hub log folder"
 zh-Hans = "选择 VIVE Hub 日志文件夹"
 zh-Hant = "選擇 VIVE Hub 記錄檔的資料夾"
+ko = "VIVE Hub 로그 폴더 선택"
 
 [restart_plain]
 place = "再起動・更新のメッセージボックス。本文"
@@ -401,6 +449,7 @@ ja = "OpenUTを再起動できませんでした\nOpenUTをもう一度起動し
 en = "Couldn't restart OpenUT\nStart OpenUT again"
 zh-Hans = "无法重启 OpenUT\n请再次启动 OpenUT"
 zh-Hant = "無法重新啟動 OpenUT\n請再次啟動 OpenUT"
+ko = "OpenUT를 다시 시작하지 못했습니다\nOpenUT를 다시 실행하세요"
 
 [restart_missing]
 place = "再起動・更新のメッセージボックス。本文"
@@ -409,6 +458,7 @@ ja = "OpenUTを再起動できませんでした\nOpenUTの実行ファイルが
 en = "Couldn't restart OpenUT\nCouldn't find the OpenUT executable file\nStart OpenUT again"
 zh-Hans = "无法重启 OpenUT\n找不到 OpenUT 可执行文件\n请再次启动 OpenUT"
 zh-Hant = "無法重新啟動 OpenUT\n找不到 OpenUT 執行檔\n請再次啟動 OpenUT"
+ko = "OpenUT를 다시 시작하지 못했습니다\nOpenUT 실행 파일을 찾을 수 없습니다\nOpenUT를 다시 실행하세요"
 
 [restart_denied]
 place = "再起動・更新のメッセージボックス。本文"
@@ -417,6 +467,7 @@ ja = "OpenUTを再起動できませんでした\nOpenUTの実行ファイルへ
 en = "Couldn't restart OpenUT\nAccess to the OpenUT executable file was denied\nStart OpenUT again"
 zh-Hans = "无法重启 OpenUT\n对 OpenUT 可执行文件的访问被拒绝\n请再次启动 OpenUT"
 zh-Hant = "無法重新啟動 OpenUT\n存取 OpenUT 執行檔遭到拒絕\n請再次啟動 OpenUT"
+ko = "OpenUT를 다시 시작하지 못했습니다\nOpenUT 실행 파일에 대한 액세스가 거부되었습니다\nOpenUT를 다시 실행하세요"
 
 [restart_code]
 place = "再起動・更新のメッセージボックス。本文"
@@ -426,6 +477,7 @@ ja = "OpenUTを再起動できませんでした\nエラーコード {code}\nOpe
 en = "Couldn't restart OpenUT\nError code\u00A0{code}\nStart OpenUT again"
 zh-Hans = "无法重启 OpenUT\n错误代码\u00A0{code}\n请再次启动 OpenUT"
 zh-Hant = "無法重新啟動 OpenUT\n錯誤代碼\u00A0{code}\n請再次啟動 OpenUT"
+ko = "OpenUT를 다시 시작하지 못했습니다\n오류 코드\u00A0{code}\nOpenUT를 다시 실행하세요"
 
 [update_start_plain]
 place = "再起動・更新のメッセージボックス。本文"
@@ -434,6 +486,7 @@ ja = "インストーラーを起動できませんでした\nいまのバージ
 en = "Couldn't start the installer\nOpenUT will restart with the current version"
 zh-Hans = "无法启动安装程序\n将以当前版本重启"
 zh-Hant = "無法啟動安裝程式\n將以目前的版本重新啟動"
+ko = "설치 프로그램을 시작하지 못했습니다\n현재 버전으로 다시 시작합니다"
 
 [update_start_missing]
 place = "再起動・更新のメッセージボックス。本文"
@@ -442,6 +495,7 @@ ja = "インストーラーを起動できませんでした\nインストーラ
 en = "Couldn't start the installer\nCouldn't find the installer\nOpenUT will restart with the current version"
 zh-Hans = "无法启动安装程序\n找不到安装程序\n将以当前版本重启"
 zh-Hant = "無法啟動安裝程式\n找不到安裝程式\n將以目前的版本重新啟動"
+ko = "설치 프로그램을 시작하지 못했습니다\n설치 프로그램을 찾을 수 없습니다\n현재 버전으로 다시 시작합니다"
 
 [update_start_denied]
 place = "再起動・更新のメッセージボックス。本文"
@@ -450,6 +504,7 @@ ja = "インストーラーを起動できませんでした\nインストーラ
 en = "Couldn't start the installer\nAccess to the installer was denied\nOpenUT will restart with the current version"
 zh-Hans = "无法启动安装程序\n对安装程序的访问被拒绝\n将以当前版本重启"
 zh-Hant = "無法啟動安裝程式\n存取安裝程式遭到拒絕\n將以目前的版本重新啟動"
+ko = "설치 프로그램을 시작하지 못했습니다\n설치 프로그램에 대한 액세스가 거부되었습니다\n현재 버전으로 다시 시작합니다"
 
 [update_start_code]
 place = "再起動・更新のメッセージボックス。本文"
@@ -459,3 +514,4 @@ ja = "インストーラーを起動できませんでした\nエラーコード
 en = "Couldn't start the installer\nError code\u00A0{code}\nOpenUT will restart with the current version"
 zh-Hans = "无法启动安装程序\n错误代码\u00A0{code}\n将以当前版本重启"
 zh-Hant = "無法啟動安裝程式\n錯誤代碼\u00A0{code}\n將以目前的版本重新啟動"
+ko = "설치 프로그램을 시작하지 못했습니다\n오류 코드\u00A0{code}\n현재 버전으로 다시 시작합니다"

@@ -10,6 +10,7 @@ ja = "[name] インストール時に実行する追加タスクを選択して�
 en = "Select the additional tasks you would like Setup to perform while installing [name], then click Install."
 zh-Hans = "选择您想要安装程序在安装 [name] 时执行的附加任务，然后点击“安装”。"
 zh-Hant = "請選擇安裝 [name] 時要執行的附加工作，然後按 「安裝」 繼續。"
+ko = "[name] 설치 중에 진행할 추가 작업을 선택한 후 설치를 클릭하세요."
 
 # [CustomMessages] PrepareOpenUtRunning
 [prepare_openut_running]
@@ -20,6 +21,7 @@ ja = "OpenUT を終了してから、やり直してください。"
 en = "Please close OpenUT, then try again."
 zh-Hans = "请退出 OpenUT，然后重试。"
 zh-Hant = "請關閉 OpenUT，然後再試一次。"
+ko = "OpenUT를 종료한 후 다시 시도하세요."
 
 # [CustomMessages] PrepareSteamVrRunning
 [prepare_steamvr_running]
@@ -30,6 +32,7 @@ ja = "SteamVR を終了してから、やり直してください。"
 en = "Please close SteamVR, then try again."
 zh-Hans = "请退出 SteamVR，然后重试。"
 zh-Hant = "請關閉 SteamVR，然後再試一次。"
+ko = "SteamVR을 종료한 후 다시 시도하세요."
 
 # [CustomMessages] UninstallOpenUtRunning
 [uninstall_openut_running]
@@ -40,6 +43,7 @@ ja = "OpenUT を終了してから、もう一度アンインストールして�
 en = "Please close OpenUT, then try uninstalling again."
 zh-Hans = "请退出 OpenUT，然后重新卸载。"
 zh-Hant = "請關閉 OpenUT，然後再次解除安裝。"
+ko = "OpenUT를 종료한 후 다시 제거하세요."
 
 # [CustomMessages] UninstallSteamVrRunning
 [uninstall_steamvr_running]
@@ -50,6 +54,7 @@ ja = "SteamVR を終了してから、もう一度アンインストールして
 en = "Please close SteamVR, then try uninstalling again."
 zh-Hans = "请退出 SteamVR，然后重新卸载。"
 zh-Hant = "請關閉 SteamVR，然後再次解除安裝。"
+ko = "SteamVR을 종료한 후 다시 제거하세요."
 
 # [CustomMessages] UninstallUnknown
 [uninstall_unknown]
@@ -60,6 +65,7 @@ ja = "OpenUT と SteamVR を終了してから、もう一度アンインスト�
 en = "Please close OpenUT and SteamVR, then try uninstalling again. If this message keeps appearing, see the page below."
 zh-Hans = "请退出 OpenUT 和 SteamVR，然后重新卸载。如果此消息反复出现，请查看以下页面。"
 zh-Hant = "請關閉 OpenUT 和 SteamVR，然後再次解除安裝。如果此訊息重複出現，請查看以下頁面。"
+ko = "OpenUT와 SteamVR을 종료한 후 다시 제거하세요. 이 메시지가 계속 표시되면 다음 페이지를 확인하세요."
 
 # [CustomMessages] UnregisterFailed
 [unregister_failed]
@@ -69,6 +75,7 @@ ja = "SteamVR に残った OpenUT の登録を、次のページの手順で外�
 en = "Please follow the steps on the page below to remove the OpenUT registration left in SteamVR."
 zh-Hans = "请按照以下页面中的步骤，移除残留在 SteamVR 中的 OpenUT 注册。"
 zh-Hant = "請依照以下頁面的步驟，移除殘留在 SteamVR 中的 OpenUT 註冊。"
+ko = "SteamVR에 남아 있는 OpenUT 등록을 다음 페이지의 방법에 따라 해제하세요."
 
 # [CustomMessages] RestoreHubFailed
 [restore_hub_failed]
@@ -78,6 +85,7 @@ ja = "VIVE Hub の SteamVR ドライバーを、次のページの手順で有�
 en = "Please follow the steps on the page below to turn the VIVE Hub driver for SteamVR back on."
 zh-Hans = "请按照以下页面中的步骤，重新启用 VIVE Hub 的 SteamVR 驱动程序。"
 zh-Hant = "請依照以下頁面的步驟，重新啟用 VIVE Hub 的 SteamVR 驅動程式。"
+ko = "다음 페이지의 방법에 따라 VIVE Hub의 SteamVR 드라이버를 다시 켜세요."
 
 # [CustomMessages] CleanupUnknown
 [cleanup_unknown]
@@ -87,6 +95,7 @@ ja = "SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバー�
 en = "Please follow the steps on the page below to check the OpenUT registration in SteamVR and the VIVE Hub driver for SteamVR."
 zh-Hans = "请按照以下页面中的步骤，检查 SteamVR 中的 OpenUT 注册和 VIVE Hub 的 SteamVR 驱动程序。"
 zh-Hant = "請依照以下頁面的步驟，檢查 SteamVR 中的 OpenUT 註冊和 VIVE Hub 的 SteamVR 驅動程式。"
+ko = "다음 페이지의 방법에 따라 SteamVR의 OpenUT 등록과 VIVE Hub의 SteamVR 드라이버를 확인하세요."
 
 # [CustomMessages] LaunchOpenUt
 [launch_openut]
@@ -96,3 +105,4 @@ ja = "OpenUT を起動する"
 en = "Launch OpenUT"
 zh-Hans = "启动 OpenUT"
 zh-Hant = "啟動 OpenUT"
+ko = "OpenUT 실행"

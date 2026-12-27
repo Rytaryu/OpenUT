@@ -1,7 +1,7 @@
 // The mockups in another language (docs/design/ui/languages.md; #1179). Load it after text.js, calib.js, wrap.js
 // and l10n-text.js, and before scenarios.js and the script of the page. ?lang=en, zh-Hans, zh-Hant or ko replaces the words,
 // the font and the line breaking; without ?lang nothing changes. The words are the texts of docs/design/ui/text/*.toml
-// (#1187, #1190), which l10n-text-build.js copies to l10n-text.js. The languages without texts there have drafts.
+// (#1187, #1190), which l10n-text-build.js copies to l10n-text.js.
 // \u00A0 (no-break space) sits between the parts that must stay on one line: a name and its number, a number and its unit.
 (function () {
   "use strict";
@@ -22,8 +22,8 @@
   document.documentElement.style.setProperty("--font", FONT[lang]);
 
   const N = "\u00A0";
-  // The languages with texts in the .toml files. t(id, values) is the text of "<file>.<item>" with its {names} filled in.
-  const texts = (window.OpenUTCatalog || {})[lang];
+  // t(id, values) is the text of "<file>.<item>" with its {names} filled in.
+  const texts = window.OpenUTCatalog[lang];
   const t = (id, values) => {
     if (!Object.hasOwn(texts, id)) throw new Error(`${id} (${lang}) is not in l10n-text.js: run l10n-text-build.js`);
     return texts[id].replace(/\{(\w+)\}/g, (all, name) => (values && Object.hasOwn(values, name) ? String(values[name]) : all));
@@ -32,14 +32,14 @@
   const merged = (id, values, more) => (more ? t(`${id}_${more === 1 ? "one" : "many"}`, { ...values, count: more }) : t(id, values));
   const lost = (tracker, more) => (more ? merged("notice.connection_lost", { tracker }, more) : t("common.connection_lost", { tracker }));
   // "The play area changed". Not in the .toml files: the app does not show this notice yet (notify.md 2.6).
-  const RECALIB = { en: "The play area changed", "zh-Hans": "游玩区已更改", "zh-Hant": "遊玩區已變更" };
+  const RECALIB = { en: "The play area changed", "zh-Hans": "游玩区已更改", "zh-Hant": "遊玩區已變更", ko: "플레이 영역이 변경되었습니다" };
   const catalog = () => ({
     label: (d) => (!d.tail ? t(d.host ? "common.tracker_host" : "common.tracker") : d.hub ? t("common.tracker_number_tail", { number: d.hub, tail: d.tail }) : t("common.tracker_tail", { tail: d.tail })),
     rowName: (number) => (number ? t("main_window.tracker_name", { number }) : t("main_window.tracker_name_only")),
     tracking: (tracking, total) => t("main_window.tracking_count", { tracking, total }),
     battery: (tracker, percent, more) => ({ headline: merged("notice.battery_low_percent", { tracker, percent }, more), action: t("notice.charge") }),
     standby: (tracker, more) => ({ headline: lost(tracker, more), action: t("common.press_power_button") }),
-    recalib: RECALIB[lang] && { headline: RECALIB[lang], action: t("calibration.retrying") },
+    recalib: { headline: RECALIB[lang], action: t("calibration.retrying") },
     cardWord: { "電源オフ": t("main_window.state_off"), "未接続": t("main_window.state_disconnected"), "異常": t("main_window.state_fault"), "準備中": t("main_window.state_preparing"), "位置を推定中": t("main_window.state_estimating"), "同期中": t("main_window.state_syncing"), "USB接続": t("main_window.state_usb"), "接続済み": t("main_window.state_connected") },
     notice: (rule, stage, tracker, host, o) => {
       const more = o && o.more, duration = t("common.duration_minutes", { minutes: Math.floor(((o && o.wait) || 60) / 60) });
@@ -198,45 +198,7 @@
       saveAgain: t("calibration.retry_save"),
     },
   });
-  // Drafts to check the layout with, until #1190 writes the real texts.
-  const draft = {
-    ko: {
-      label: (d) => (!d.tail ? (d.host ? "별표가 있는 트래커" : "트래커") : (d.hub ? `트래커${N}${d.hub}` : "트래커") + `(…${d.tail})`),
-      battery: (t, p, more) => ({ headline: `${t}의 배터리가 부족합니다(${p}%${N}남음)${more ? `(외${N}${more}개)` : ""}`, action: "충전하세요" }),
-      words: {
-        back: "뒤로", settings: "설정",
-        set: {
-          title: "설정", close: "닫기", nav: { general: "일반", steamvr: "SteamVR", report: "문제 신고", about: "정보" },
-          language: "언어", languageAuto: "자동(Windows 표시 언어)", languageFailed: "글꼴을 불러올 수 없어 언어를 변경하지 못했습니다",
-          autostart: "Windows 시작 시 OpenUT 시작", notifyVr: "VR에 알림 표시", notifyDesktop: "데스크톱에 알림 표시",
-          freq: "전원 주파수", freqs: ["50Hz", "60Hz"], estimate: "트래킹이 끊기면 트래커 위치 추정", on: "켬", off: "끔",
-          docs: { name: "도움말", button: "GitHub에서 열기" }, license: { name: "라이선스", button: "폴더 열기" },
-          freqPending: "트래커의 전원을 껐다가 켜면 적용됩니다", saveFailed: "설정을 저장하지 못했습니다",
-        },
-        exit: {
-          title: "트래커의 전원이 켜져 있습니다", cancel: "취소", restart: "OpenUT 다시 시작", off: "전원 끄고 종료", quitTitle: "OpenUT를 종료하시겠습니까?", quit: "종료",
-          offing: "트래커의 전원을 끄고 있습니다", failed: (n) => ({ title: `트래커 ${n}개의 전원을 끄지 못했습니다`, body: "트래커의 전원 버튼으로 끄세요", ok: "종료" }),
-        },
-        rel: { update: "업데이트 후 다시 시작", page: "다운로드 페이지 열기", newer: "새 버전", check: "새 버전 확인",
-          vr: { openut: "OpenUT 드라이버", registered: "등록됨", unregistered: "등록되지 않음", noVr: "SteamVR을 찾을 수 없음", checking: "확인 중", register: "등록", unregister: "등록 해제",
-                regFailed: "등록하지 못했습니다", hub: "VIVE Hub 드라이버", enabled: "켜짐", disabled: "꺼짐", none: "없음", disable: "끄기", restore: "켜기", howto: "안내 열기" },
-          beta: { stable: "안정 버전 페이지 열기" },
-          report: { file: "신고용 파일", make: "만들기", send: "신고", sendButton: "GitHub에서 열기" } },
-      },
-      calib: {
-        hold: "트래커 1개와 컨트롤러를 한 손에 겹쳐 잡으세요", steps: { hold: "한 손에 겹쳐 잡기", eight: "8자 그리기" },
-        start: "보정 시작", finish: "완료", again: "다시 보정", back: "뒤로", stop: "중지", left: (s) => `${s}초 남음`,
-        needed: "보정이 필요합니다", recal: "다시 보정해야 합니다", retry: "다시 보정합니다", calibrated: { headline: "보정되었습니다", action: "위치가 어긋나면 다시 보정하세요" },
-        collecting: { headline: "보정하고 있습니다", move: "천천히 8자를 그리세요", Apart: "트래커와 컨트롤러를 겹친 채로 움직이세요", Small: "8자를 더 크게 그리세요" }, saving: "잠시 기다리세요",
-        completed: { ready: "준비되었습니다", readyAction: "대시보드를 닫고 트래커의 위치를 확인하세요", headline: "보정이 완료되었습니다",
-          waitAction: "테두리가 있는 트래커를 카메라가 바깥쪽을 향하도록 가슴 앞에 드세요", faultAction: "테두리가 있는 트래커의 안내를 메인 창에서 확인하세요" },
-        failed: "보정하지 못했습니다", reason: { GripSlipped: "트래커와 컨트롤러가 어긋나지 않게 잡으세요", AxisConflict: "다시 시도하세요. 또 실패하면 문제를 신고하세요.", SpaceChanged: "플레이 영역을 바꾸지 말고 다시 시도하세요" },
-        otherReason: "다시 천천히 8자를 그리세요", saveFailed: "결과를 저장하지 못했습니다",
-        saveAction: (prev) => (prev ? "이전 결과를 사용하고 있습니다. " : "") + "여유 공간을 확인한 후 다시 저장하세요" + (prev ? "." : ""), saveAgain: "다시 저장",
-      },
-    },
-  };
-  const T = texts ? catalog() : draft[lang];
+  const T = catalog();
 
   window.OpenUTL10n = T; // for l10n-fit.js
 
@@ -253,9 +215,9 @@
     merge(X.words, T.words);
     X.label = T.label;
     X.battery = T.battery;
-    if (T.tracking) X.tracking = T.tracking;
-    if (T.cardWord) X.cardWord = (d) => T.cardWord[word(d)] || word(d);
-    for (const k of ["hubLine", "clientWifi", "rowHint", "notice", "standby", "recalib", "rowName"]) if (T[k]) X[k] = T[k];
+    X.tracking = T.tracking;
+    X.cardWord = (d) => T.cardWord[word(d)] || word(d);
+    for (const k of ["hubLine", "clientWifi", "rowHint", "notice", "standby", "recalib", "rowName"]) X[k] = T[k];
     for (const k of ["health", "advice"]) merge(X[k], T[k]);
   }
   if (C) merge(C.words, T.calib);
