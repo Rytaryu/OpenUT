@@ -61,9 +61,9 @@ place = "起動のメッセージボックス。理由の行"
 when = "ウィンドウの終了処理が失敗したか、終了の結果を受け取れなかったとき"
 glossary_skip = "ウィンドウの処理が途中で終わったことを表し、アプリを終了する操作ではないため。"
 ja = "ウィンドウの処理が途中で終了しました。"
-en = "The window closed unexpectedly"
-zh-Hans = "窗口意外关闭"
-zh-Hant = "視窗意外關閉"
+en = "Couldn't finish closing the window"
+zh-Hans = "无法完成窗口关闭过程"
+zh-Hant = "無法完成視窗關閉作業"
 
 [windows_font_folder]
 place = "起動のメッセージボックス。理由の行"
