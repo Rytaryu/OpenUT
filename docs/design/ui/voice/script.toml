@@ -1,5 +1,13 @@
 # セットアップの音声一覧（docs/design/setup-voice.md の 4 章と 5 章）。
 # 音声がそろった言語だけを ready に入れます。
+#
+# 読み上げる文（ja、en）の書き方。ほかの言語を足すときと、文を直すときにも使います。
+# - 画面には出ない文です。読み間違いを防ぐため、うえ、した、ひとつ、SteamVR（スチームブイアール、Steam V R）、
+#   OpenUT（オープンユーティー、Open U T）は、読むとおりに書きます。
+# - turn_* はしゃがんだままでも流れます。立ち上がる指示に聞こえないように、「立つ」と書きません。
+# - 日本語では、持っているトラッカーを identify と center だけで言い、続く文では省きます。
+#   crouch と stand_up などを短くして、max_s に収めるためです。
+# - max_s に対する長さの見積もりは、#1284 の PR にあります。
 [_voice]
 ready = []
 
@@ -8,135 +16,181 @@ when = "セットアップで使うトラッカーを選ぶとき"
 meaning = "ボタンを押すと既存のトラッカーマップが消えることを知らせ、緑に点滅しているトラッカーを 1 台持って電源ボタンを押すよう案内する"
 screen = ["setup.replace_existing_map", "setup.identify_tracker"]
 max_s = 10
+ja = "ボタンを押すと、いまのトラッカーマップは消えます。緑に点滅しているトラッカーをひとつ持って、電源ボタンを押してください。"
+en = "Pressing the button deletes the current tracking map. Pick up one tracker that's blinking green, then press its power button."
 
 [hold_still]
 when = "使うトラッカーを選んだ直後"
 meaning = "トラッカーをコンピューターに向けて静止する"
 screen = ["setup.hold_tracker_still"]
 max_s = 4
+ja = "コンピューターに向けて、動かさずに持ってください。"
+en = "Point the tracker at your computer and hold it still."
 
 [center]
 when = "部屋の中心を決める前"
 meaning = "部屋の中心で、胸の高さに持ったトラッカーをコンピューターに向け、電源ボタンを押す"
 screen = ["setup.select_room_center", "setup.hold_at_chest"]
 max_s = 8
+ja = "部屋の中心に立ち、胸の高さでトラッカーをコンピューターに向けて、電源ボタンを押してください。"
+en = "Stand in the center of the room. At chest height, point the tracker at your computer, then press the power button."
 
 [center_level]
 when = "中心を決めるとき、トラッカーが水平でない状態で電源ボタンを押した"
 meaning = "トラッカーを水平に持ち直し、電源ボタンをもう一度押す"
 screen = ["setup.hold_level"]
 max_s = 5
+ja = "まっすぐ持って、もう一度電源ボタンを押してください。"
+en = "Hold the tracker straight, then press the power button again."
 
 [crouch]
 when = "低い位置のスキャンを始める前"
 meaning = "しゃがんで、トラッカーをコンピューターに向ける"
 screen = ["setup.crouch"]
 max_s = 3.7
+ja = "しゃがんで、コンピューターに向けてください。"
+en = "Crouch down and point the tracker at your computer."
 
 [scan_first]
 when = "最初のスキャンを始めるとき"
 meaning = "トラッカーを上、下、左、右に 2 回ずつ振り、音が鳴るたびに戻す"
 screen = ["setup.swing_tracker"]
 max_s = 7
+ja = "うえ、した、左、右に2回ずつ振って、音が鳴るたびに戻してください。"
+en = "Swing the tracker up, down, left, and right, twice each, and bring it back at each sound."
 
 [scan_next]
 when = "次のエリアのスキャンを始めるとき"
 meaning = "トラッカーを上、下、左、右に振る"
 screen = ["setup.swing_tracker"]
 max_s = 2.5
+ja = "上下左右に振ってください。"
+en = "Swing it in all four directions."
 
 [swing_up]
 when = "スキャンが進まず、上向きが残っているとき"
 meaning = "音が鳴るまで、トラッカーをゆっくり上に振る"
 screen = ["setup.swing_tracker", "setup.move_slowly"]
 max_s = 3.5
+ja = "音が鳴るまでゆっくりうえに振ってください。"
+en = "Slowly swing the tracker up until you hear a sound."
 
 [swing_down]
 when = "スキャンが進まず、下向きが残っているとき"
 meaning = "音が鳴るまで、トラッカーをゆっくり下に振る"
 screen = ["setup.swing_tracker", "setup.move_slowly"]
 max_s = 3.5
+ja = "音が鳴るまでゆっくりしたに振ってください。"
+en = "Slowly swing the tracker down until you hear a sound."
 
 [swing_left]
 when = "スキャンが進まず、左向きが残っているとき"
 meaning = "音が鳴るまで、トラッカーをゆっくり左に振る"
 screen = ["setup.swing_tracker", "setup.move_slowly"]
 max_s = 3.5
+ja = "音が鳴るまでゆっくり左に振ってください。"
+en = "Slowly swing the tracker left until you hear a sound."
 
 [swing_right]
 when = "スキャンが進まず、右向きが残っているとき"
 meaning = "音が鳴るまで、トラッカーをゆっくり右に振る"
 screen = ["setup.swing_tracker", "setup.move_slowly"]
 max_s = 3.5
+ja = "音が鳴るまでゆっくり右に振ってください。"
+en = "Slowly swing the tracker right until you hear a sound."
 
 [resume]
 when = "スキャンの途中で追跡が戻ったとき"
 meaning = "追跡が戻ったことを知らせ、見失う前の向きでスキャンを続ける"
 screen = []
 max_s = 5
+ja = "位置が戻りました。元の向きに戻って、また振ってください。"
+en = "Position found. Turn back to where you were facing and swing again."
 
 [turn_right]
 when = "次のエリアへ右に回るとき"
 meaning = "右へ 90 度向きを変える"
 screen = ["setup.turn_right"]
 max_s = 3.4
+ja = "右へ90度向きを変えてください。"
+en = "Turn 90 degrees to the right."
 
 [turn_left]
 when = "次のエリアへ左に回るとき"
 meaning = "左へ 90 度向きを変える"
 screen = ["setup.turn_right"]
 max_s = 3.4
+ja = "左へ90度向きを変えてください。"
+en = "Turn 90 degrees to the left."
 
 [turn_computer_left]
 when = "向きを変える途中で、コンピューターが左に来る向きを案内し直すとき"
 meaning = "コンピューターが左に来るように立つ"
 screen = []
 max_s = 4
+ja = "コンピューターが左に来るように向きを変えてください。"
+en = "Turn so that your computer is on your left."
 
 [turn_computer_behind]
 when = "向きを変える途中で、コンピューターが後ろに来る向きを案内し直すとき"
 meaning = "コンピューターが後ろに来るように立つ"
 screen = []
 max_s = 4
+ja = "コンピューターが後ろに来るように向きを変えてください。"
+en = "Turn so that your computer is behind you."
 
 [turn_computer_right]
 when = "向きを変える途中で、コンピューターが右に来る向きを案内し直すとき"
 meaning = "コンピューターが右に来るように立つ"
 screen = []
 max_s = 4
+ja = "コンピューターが右に来るように向きを変えてください。"
+en = "Turn so that your computer is on your right."
 
 [stand_up]
 when = "低い位置のスキャンが終わったとき"
 meaning = "立ち上がり、トラッカーをコンピューターに向ける"
 screen = ["setup.stand_up"]
 max_s = 4
+ja = "立ち上がって、コンピューターに向けてください。"
+en = "Stand up and point the tracker at your computer."
 
 [scan_finished]
 when = "最後のエリアのスキャンが終わったとき"
 meaning = "スキャンの終了を知らせ、保存が終わるまで待つ"
 screen = ["setup.scan_finished", "setup.saving_map", "setup.wait"]
 max_s = 5
+ja = "スキャンが終わりました。保存が終わるまで待ってください。"
+en = "Scan complete. Wait until saving is finished."
 
 [tracking_lost]
 when = "セットアップ中にトラッカーの位置を見失ったとき"
 meaning = "位置を見失ったことを知らせ、胸の高さでトラッカーをコンピューターに向けて静止する"
 screen = ["setup.tracking_lost", "setup.hold_still_to_recover"]
 max_s = 6
+ja = "位置を見失いました。胸の高さでコンピューターに向けてじっとしてください。"
+en = "Position lost. At chest height, point the tracker at your computer and hold still."
 
 [saved]
 when = "トラッカーマップの保存を確認したとき"
 meaning = "保存が終わったことを知らせ、SteamVR のダッシュボードで OpenUT を開いてキャリブレーションするよう案内する"
 screen = ["setup.map_saved", "setup.calibrate_in_dashboard"]
 max_s = 8
+ja = "保存しました。スチームブイアールのダッシュボードでオープンユーティーを開いて、キャリブレーションしてください。"
+en = "Tracking map saved. In the Steam V R dashboard, go to Open U T and calibrate."
 
 [save_unknown]
 when = "トラッカーマップを保存できたか確認できなかったとき"
 meaning = "保存を確認できなかったことを知らせ、コンピューターの画面を見るよう案内する"
 screen = ["setup.save_could_not_be_confirmed"]
 max_s = 8
+ja = "保存できたかを確認できませんでした。コンピューターの画面を見てください。"
+en = "Couldn't confirm that the tracking map was saved. Look at your computer screen."
 
 [stopped]
 when = "セットアップを完了できずに停止したとき"
 meaning = "セットアップが完了しなかったことを知らせ、コンピューターの画面を見るよう案内する"
 screen = []
 max_s = 5
+ja = "セットアップが止まりました。コンピューターの画面を見てください。"
+en = "Setup stopped. Look at your computer screen."

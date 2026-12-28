@@ -132,6 +132,7 @@ window.OpenUTCatalog = {
   "settings.start_with_windows": "Start OpenUT when Windows starts",
   "settings.notify_in_vr": "Show notifications in VR",
   "settings.notify_on_desktop": "Show notifications on the desktop",
+  "settings.setup_voice_guide": "Play voice guidance during tracker setup",
   "settings.estimate_position": "Estimate tracker positions when tracking is lost",
   "settings.power_frequency": "Power frequency",
   "settings.power_frequency_50": "50\u00A0Hz",

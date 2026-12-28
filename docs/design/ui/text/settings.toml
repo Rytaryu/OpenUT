@@ -97,6 +97,12 @@ en = "Show notifications on the desktop"
 zh-Hans = "在桌面上显示通知"
 zh-Hant = "在桌面上顯示通知"
 
+[setup_voice_guide]
+place = "設定の全般のページ。スイッチの名前"
+when = "いまの表示言語の音声があるときだけ出る。オンにすると、トラッカーのセットアップで次にすることを音声で読み上げる。オフにしても効果音は鳴る"
+ja = "トラッカーのセットアップを音声で案内する"
+en = "Play voice guidance during tracker setup"
+
 [estimate_position]
 place = "設定の全般のページ。スイッチの名前"
 when = "オンにすると、トラッカーがカメラでの追跡を失っているあいだ（トラッキング喪失）、OpenUT が代わりに位置を推定する"

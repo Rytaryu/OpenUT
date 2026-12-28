@@ -21,7 +21,7 @@ function measureDesktop() {
     rows.push({ place, words: all[0][0], need: Math.ceil(all[0][1]), room });
   };
   add("設定のサイドバー（幅 200。左右 16）", 700, 14, Object.values(T.nav), 200, 32);
-  add("設定の行の名前とスイッチ（最小の大きさ 740）", 400, 14, [T.autostart, T.notifyVr, T.notifyDesktop, T.estimate], 740,
+  add("設定の行の名前とスイッチ（最小の大きさ 740）", 400, 14, [T.autostart, T.notifyVr, T.notifyDesktop, T.estimate, ...(T.setupVoice ? [T.setupVoice] : [])], 740,
     20 + 24 + Math.max(m(400, 14, T.on), m(400, 14, T.off)) + 12 + 40 + 16);
   add("言語の行（最小の大きさ 740。部品を含む）", 400, 14, [T.languageAuto], 740, 20 + m(400, 14, T.language) + 24 + 68 + 16);
   add("言語の行の下の 1 行（740）", 400, 14, [T.languageFailed], 740, 20 + 16 + 8 + 16);

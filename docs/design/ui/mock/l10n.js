@@ -89,7 +89,9 @@
         language: t("settings.language"), languageAuto: t("settings.language_auto"),
         languageFailed: t("settings.language_font_failed"),
         autostart: t("settings.start_with_windows"), notifyVr: t("settings.notify_in_vr"), notifyDesktop: t("settings.notify_on_desktop"),
-        freq: t("settings.power_frequency"), freqs: [t("settings.power_frequency_50"), t("settings.power_frequency_60")], estimate: t("settings.estimate_position"), on: t("settings.on"), off: t("settings.off"),
+        freq: t("settings.power_frequency"), freqs: [t("settings.power_frequency_50"), t("settings.power_frequency_60")], estimate: t("settings.estimate_position"),
+        // Chinese and Korean come with their voice lines (#1284); until then, no text.
+        setupVoice: Object.hasOwn(texts, "settings.setup_voice_guide") ? t("settings.setup_voice_guide") : undefined, on: t("settings.on"), off: t("settings.off"),
         docs: { name: t("settings.help"), button: t("settings.open_github") }, license: { name: t("settings.licenses"), button: t("settings.open_folder") },
         freqPending: t("settings.power_frequency_pending"), saveFailed: t("common.save_failed"),
         licenseMissing: t("settings.licenses_missing"), licenseCannotOpen: t("settings.licenses_not_opened"),

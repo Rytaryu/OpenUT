@@ -201,6 +201,9 @@
       // stopped (R-5, as before). No sound and no notice either way (D-342): the row says 位置を推定中 (cardWord).
       // The switch label is owner-specified (D-361); its behavior and placement stay unchanged.
       estimate: "トラッキング喪失時にトラッカー位置を推定する",
+      // The switch of the voice guide of the tracker setup (setup-voice.md 6; #1284). The name starts with the words of
+      // the operation in the main window (トラッカーのセットアップ). Off: the effect sounds stay.
+      setupVoice: "トラッカーのセットアップを音声で案内する",
       on: "オン",
       off: "オフ",
       app: "OpenUT",

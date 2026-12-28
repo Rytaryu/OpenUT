@@ -12,7 +12,7 @@
 <script src="l10n.js"></script>
 <script src="frame.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, ea .. ee (#1034), la .. le (#1179; &lang=en, zh-Hans, zh-Hant or ko for another language: l10n.js), va .. ve, ra .. rf, ua .. un, ba .. bf (#1112). The settings page replaces the content of the
+  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, ea .. ee (#1034), ga .. gd (#1284), la .. le (#1179; &lang=en, zh-Hans, zh-Hant or ko for another language: l10n.js), va .. ve, ra .. rf, ua .. un, ba .. bf (#1112). The settings page replaces the content of the
      main window (the same window, the same strip at the top); the back button at the left of the title, or Esc, goes
      back to the main view (#521: no × here, so it is not taken for the × of the strip, which ends OpenUT). */
   body { padding: 24px; }
@@ -192,6 +192,15 @@
           notes: { language: ["fault", T.languageFailed], estimate: ["fault", T.saveFailed], freq: ["wait", T.freqPending] } },
     le: { page: "general", size: [1000, 600], v: { language: window.OpenUTLang || "ja", autostart: false, vr: true, desktop: true, estimate: true, freq: 1 }, open: "auto" },
 
+    // #1284 (setup-voice.md 6): the switch of the voice guide of the tracker setup, third in the group of the notices.
+    // ga: as it comes (on). gb: turned off, with the keyboard focus on it. gc: the smallest window: turning it off could
+    // not be saved, so it is back on, with the other lines that can be there at once. gd: the smallest window, no lines.
+    ga: { page: "general", size: [1120, 640], v: { language: "auto", autostart: false, vr: true, desktop: true, setupVoice: true, estimate: true, freq: 1 } },
+    gb: { page: "general", size: [1120, 640], v: { language: "auto", autostart: false, vr: true, desktop: true, setupVoice: false, estimate: true, freq: 1 }, focus: "setupVoice" },
+    gc: { page: "general", size: [1000, 600], v: { language: "auto", autostart: false, vr: true, desktop: true, setupVoice: true, estimate: true, freq: 0 },
+          notes: { language: ["fault", T.languageFailed], setupVoice: ["fault", T.saveFailed], freq: ["wait", T.freqPending] } },
+    gd: { page: "general", size: [1000, 600], v: { language: "auto", autostart: false, vr: true, desktop: true, setupVoice: true, estimate: true, freq: 1 } },
+
     // SteamVR (design 2.6).
     va: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "on" } },
     // VIVE Hub's driver is off; 「VIVE Hubに戻す」 was pressed while SteamVR runs (design 2.6, 2.3).
@@ -295,7 +304,8 @@
       const freq = sc.logwatch ? [] : [row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`, "freq")];
       const language = "language" in v ? group(row(T.language, pick(v.language), "language")) : "";
       return language + group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
-        group(row(T.notifyVr, sw(v.vr, "vr"), "vr"), row(T.notifyDesktop, sw(v.desktop, "desktop"), "desktop")) +
+        group(row(T.notifyVr, sw(v.vr, "vr"), "vr"), row(T.notifyDesktop, sw(v.desktop, "desktop"), "desktop"),
+          ...("setupVoice" in v && T.setupVoice ? [row(T.setupVoice, sw(v.setupVoice, "setupVoice"), "setupVoice")] : [])) +
         (est.length + freq.length ? group(...est, ...freq) : "");
     },
     // SteamVR (release.md 3.3; design 2.6): OpenUT's driver, VIVE Hub's driver.
