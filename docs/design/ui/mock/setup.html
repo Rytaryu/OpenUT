@@ -194,7 +194,8 @@
   // o.armed: the next mark can be counted (design 7.2). o.paused: a hint holds (grey model, marks do not move).
   // o.ended: the area has ended (area_done; nothing counts). o.done: the glow of the closed ring, its opacity (just after
   // the 8th mark). o.turn: the area has ended, waiting for the turn to the next one (the arrow instead of the model;
-  // not after areas 3 and 7). o.pop: {d, n} of the arc that just turned green.
+  // not after areas 3 and 7): "left" for a user who turns left (#1297), else to the right.
+  // o.pop: {d, n} of the arc that just turned green.
   const FIELD = { R: 170, ring: 184, deg: 120 };
   const RING = { arc: [0, 36, 80], w: 10, pop: 14, dot: 5, track: 4 };
   const DIRS = ["up", "right", "down", "left"];
@@ -317,7 +318,7 @@
     // The arrow, from area_done to next_area_started, whatever armed is (#597; design 7.3 3). Lost: the model, never
     // the arrow (the lost look shows what to do instead: hold the tracker towards the computer; 2.5).
     if (o.turn && !o.lost)
-      s += `<path d="M178 132L246 200L178 268" stroke="var(--ink)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
+      s += `<path d="${o.turn === "left" ? "M222 132L154 200L222 268" : "M178 132L246 200L178 268"}" stroke="var(--ink)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
     else s += aim ? modelAt(aim, o) : modelAt({ x: 0, y: 0 }, Object.assign({}, o, { q: null, roll: 0 }));
     return s;
   }
@@ -325,6 +326,7 @@
   // 4.3 The room as a box (owner's reply on #175): an open box seen from above one corner, in parallel projection.
   // The four walls are cut in two (low below, high above): 8 faces, the 8 areas. Wall 0 faces the computer (design 7.2),
   // the next ones follow a right turn: 0 back left, 1 back right, 2 front right, 3 front left (clockwise seen from above).
+  // For a user who turns left (turn of the view is left; #1297) they follow the left turn: 0, 3, 2, 1 (areaOf).
   // The back walls show their inner side, the front walls their outer side.
   // cells: 8 entries (areas 0..7): {k: todo|now|next|done|timeout|good|fair|poor|unknown, f, op}
   // (f: share of marks done, for "now"; op: opacity of the dashes, for "next"). height: of the drawing; width follows (ROOM.aspect).
@@ -348,7 +350,8 @@
     return "";
   }
   const strip = (svg) => svg.replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "");
-  function room(cells, height, big) {
+  const areaOf = (w, turn) => (turn === "left" ? (4 - w) % 4 : w);
+  function room(cells, height, big, turn) {
     const sc = height / ROOM.boxH, width = 400 * sc;
     const T = (p) => ROOM.to(p).map((v) => v * sc);
     const pts = (q) => q.map((p) => T(p).map(f2).join(",")).join(" ");
@@ -364,7 +367,7 @@
     const wall = (w) => {
       let t = "", lines = "";
       for (const row of [0, 1]) {
-        const a = w + row * 4, c = cells[a] || { k: "todo" }, z0 = row ? h / 2 : 0, z1 = row ? h : h / 2, q = faceQuad(w, z0, z1);
+        const a = areaOf(w, turn) + row * 4, c = cells[a] || { k: "todo" }, z0 = row ? h / 2 : 0, z1 = row ? h : h / 2, q = faceQuad(w, z0, z1);
         const back = w < 2, col = back && shade[c.k] ? shade[c.k] : fill[c.k];
         t += `<polygon points="${pts(q)}" fill="${col}" stroke="var(--panel)" stroke-width="${seam}" stroke-linejoin="round"/>`;
         if (c.k === "now" && c.f > 0) t += `<polygon points="${pts(faceQuad(w, z0, z0 + (z1 - z0) * c.f))}" fill="var(--wait-fill)"/>`;
@@ -456,7 +459,7 @@
     // the intros (stages 4 and 6): the box stays, at LOST.dim.
     const roomH = Math.min(240, ih - 3 * 42 - 24 - 50 - 16);
     if (lost && v.pic === "aim") L += lostPicLeft(postureOf(v), roomH);
-    else if (v.areas) L += lost ? `<div style="opacity:${LOST.dim}">${room(roomCells(Object.assign({}, v, { blink: 1 })), roomH, false)}</div>` : room(roomCells(v), roomH, false);
+    else if (v.areas) L += lost ? `<div style="opacity:${LOST.dim}">${room(roomCells(Object.assign({}, v, { blink: 1 })), roomH, false, v.turn)}</div>` : room(roomCells(v), roomH, false, v.turn);
 
     // Right square (chapter 4).
     let P = "";
@@ -470,7 +473,7 @@
     else if (v.pic === "aim") P = box(aimField(v.marks, v.aim, Object.assign({ armed: v.armed !== false, roll: v.roll, q: v.q }, v.aimOpts || {}, lost ? { lost: true } : {})));
     else if (v.pic === "result") {
       // The box fits in the square under the result row (30 + 18) and above the legend (16 + 22).
-      const ov = v.overall, rm = room(v.result, Math.min(side - 92, side / ROOM.aspect), true);
+      const ov = v.overall, rm = room(v.result, Math.min(side - 92, side / ROOM.aspect), true, v.turn);
       const om = ov === "good" ? I.state("ok", 22, "var(--ok)") : ov === "fair" ? I.state("fair", 22, "var(--fair)")
         : ov === "poor" ? I.state("fault", 22, "var(--fault)") : "";
       P = `<div style="width:${side}px;height:${side}px;display:flex;flex-direction:column;gap:18px">` +
@@ -536,12 +539,25 @@
     // stronger cue after a while (setup.md 2.1).
     s4t: { title: "手順 4 右へ回るのを待つ（最短の長さがたっても、回るまで同じ）", step: 4, phase: "turn", area: 1, areas: ends(2), host: HOST, now: U.turn, pic: "aim", marks: full,
            armed: false, aim: { x: 0, y: 0 }, aimOpts: { turn: true }, buttons: [B.cancel] },
+    // A user who turned left into the second area (turn of the view is left; #1297, D-396): the line and the arrow to
+    // the left, and the room box follows the left turn (the second area on the front left wall, the third on the front
+    // right one). The computer is on the right in the second area. s4left: its scan; s4leftT: it has ended (the 8th mark on a
+    // swing to the left); s4left0: before the first turn, turn has no value, so the screen says right to everyone.
+    s4left0: { title: "手順 4 1 つ目のエリアが済んだ（回る向きが決まる前。だれにも右へ）", step: 4, phase: "turn", area: 0, areas: ends(1), host: HOST, now: U.turn, pic: "aim", marks: full,
+                armed: false, aim: { x: 0, y: 0 }, aimOpts: { turn: true }, buttons: [B.cancel] },
+    s4left: { title: "手順 4 左へ回って、2 つ目のエリアをスキャンしている", turn: "left", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
+              marks: { up: 2, left: 1 }, armed: true, aim: { x: 60, y: 5 }, buttons: [B.cancel] },
+    s4leftT: { title: "手順 4 左へ回るのを待つ", turn: "left", step: 4, phase: "turn", area: 1, areas: ends(2), host: HOST, now: U.turnLeft, pic: "aim", marks: full,
+               armed: false, aim: { x: 0, y: 0 }, aimOpts: { turn: "left" }, buttons: [B.cancel] },
+    s4leftTm: { title: "手順 4 左へ回るのを待つ。最小の大きさ", size: [1000, 600], turn: "left", step: 4, phase: "turn", area: 2, areas: ends(3), host: LONG, now: U.turnLeft, pic: "aim", marks: full,
+                armed: false, aim: { x: 0, y: 0 }, aimOpts: { turn: "left" }, buttons: [B.cancel] },
     // Stage 6: stand up and face the computer. Area 4 starts only once the tracker faces it (after 4.9 s at the least;
     // #593), so this screen is also the wait for it (there is no "towards the computer" inside the scan any more).
     s5i: { title: "手順 5 立つ（コンピューターに向くまで、この画面のまま）", step: 5, phase: "intro", area: 4, areas: ends(4), host: HOST, now: U.highIntro, pic: "high", buttons: [B.cancel] },
     s5: { title: "手順 5 高い位置のスキャン（2 つ目が時間切れ。開き直しても同じ）", step: 5, phase: "scan", area: 6, areas: ends(6, { 5: "TimedOut" }), host: HOST, now: U.scan, pic: "aim",
           marks: { up: 2, down: 1, left: 2 }, armed: true, aim: { x: 12, y: -22 }, buttons: [B.cancel] },
     s6a: { title: "手順 6 結果（段 9）", step: 6, host: HOST, now: U.scanned, pic: "result", result: mixed, overall: "fair", buttons: [B.cancel] },
+    s6left: { title: "手順 6 結果。左へ回った（3 つ目のエリアが普通、6 つ目が悪い）", turn: "left", step: 6, host: HOST, now: U.scanned, pic: "result", result: withPoor, overall: "poor", buttons: [B.cancel] },
     s6s: { title: "手順 6 保存中（段 10）", step: 6, host: HOST, mark: "busy", now: U.saving, pic: "result", result: allGood, overall: "good", buttons: [] },
     s6d: { title: "手順 6 保存した（段 11）", step: 6, allDone: true, host: HOST, mark: "ok", now: U.saved, next: U.savedNext, pic: "result", result: allGood, overall: "good", buttons: [B.close] },
     s6p: { title: "手順 6 保存した。悪いエリアがある", step: 6, allDone: true, host: HOST, mark: "ok", now: U.saved, next: U.savedNext, pic: "result", result: withPoor, overall: "poor", buttons: [B.close] },

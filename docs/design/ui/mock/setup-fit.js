@@ -49,7 +49,7 @@ const path = require("path");
     add("左の列の高さ（いますること 3 行 ＋ ヒント ＋ 16 ＋ 部屋の箱）", 3 * 42 + 24 + 50 + 16 + roomH(MIN), MIN.ih);
     // The hints of the scan (too fast, not tracking) show only under the lines of the scan (setup.md 2.1; setup/model.rs).
     // A hint of 2 lines must still leave the room box its place.
-    const scanLines = Math.max(...[U.scan, U.turn].map((s) => wrap(s, F(700, 30), MIN.left).length));
+    const scanLines = Math.max(...[U.scan, U.turn, U.turnLeft].map((s) => wrap(s, F(700, 30), MIN.left).length));
     const scanHint = Math.max(hintLines(U.hint.slow, MIN).length, hintLines(U.hint.room, MIN).length);
     add(`左の列の高さ（スキャン。いますること ${scanLines} 行 ＋ ヒント ${scanHint} 行 ＋ 16 ＋ 部屋の箱）`,
       scanLines * 42 + 24 + 20 + 30 * scanHint + 16 + roomH(MIN), MIN.ih);
@@ -98,6 +98,7 @@ const path = require("path");
     say30("立つ", U.highIntro);
     say30("スキャン", U.scan);
     say30("右へ", U.turn);
+    say30("左へ", U.turnLeft);
     // The hints, in the pill (22 Bold, the left column less 62).
     for (const [k, n] of [["slow", "速すぎる"], ["room", "位置を出せていない"], ["level", "水平でない"]])
       lines.push({ name: `ヒント（${n}）`, size: "22 Bold", min: hintLines(U.hint[k], MIN), first: hintLines(U.hint[k], FIRST) });

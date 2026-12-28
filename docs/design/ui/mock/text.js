@@ -344,6 +344,8 @@
       // From area_done to next_area_started, whatever armed is (design 7.3 3); also after the minimum length, until the
       // user has turned (D-226).
       turn: "右へ|90度|向きを|変えてください",
+      // The same for a user who turned left into the second area (turn of the view is left; #1297, D-396).
+      turnLeft: "左へ|90度|向きを|変えてください",
       // hint of the view (design 7.2): too fast, not tracking, not level. room may take 2 lines at the minimum size
       // (setup.md 8); it breaks only between the camera and what to do with it.
       hint: { slow: "ゆっくり|動かしてください", room: "トラッカーのカメラを|部屋に向けてください", level: "まっすぐ|持ってください" },

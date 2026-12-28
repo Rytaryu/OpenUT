@@ -119,7 +119,7 @@
         starting: t("setup.hold_tracker_still"),
         center: t("setup.select_room_center"), centerNote: t("setup.hold_at_chest"),
         lowIntro: t("setup.crouch"), highIntro: t("setup.stand_up"),
-        scan: t("setup.swing_tracker"), turn: t("setup.turn_right"),
+        scan: t("setup.swing_tracker"), turn: t("setup.turn_right"), turnLeft: t("setup.turn_left"),
         hint: { slow: t("setup.move_slowly"), room: t("setup.point_camera_into_room"), level: t("setup.hold_level") },
         lost: t("setup.tracking_lost"), lostNext: t("setup.hold_still_to_recover"),
         dist: t("setup.distance_about_150_cm"), height: t("setup.height_minimum_120_cm"),

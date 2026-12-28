@@ -118,7 +118,7 @@ en = "Turn 90 degrees to the right."
 [turn_left]
 when = "次のエリアへ左に回るとき"
 meaning = "左へ 90 度向きを変える"
-screen = ["setup.turn_right"]
+screen = ["setup.turn_left"]
 max_s = 3.4
 ja = "左へ90度向きを変えてください。"
 en = "Turn 90 degrees to the left."
