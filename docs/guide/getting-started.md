@@ -1,3 +1,5 @@
+日本語 | [English](en/getting-started.md)
+
 # はじめに
 
 OpenUT は、VIVE Hub の代わりに VIVE Ultimate Tracker を Windows の SteamVR で使うための非公式ソフトウェアです。HTC、VIVE、Valve とは関係がありません。
