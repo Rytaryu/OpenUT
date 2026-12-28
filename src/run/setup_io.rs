@@ -29,7 +29,7 @@ mod readiness;
 mod ui;
 
 #[cfg(windows)]
-use super::setup_cue::{SetupCue, SetupCues};
+use super::setup_cue::{SetupAudioCue, SetupCues};
 #[cfg(windows)]
 pub(super) use readiness::probe_source;
 #[cfg(windows)]
@@ -66,7 +66,7 @@ pub(super) struct SetupRuntime {
     effects: Vec<SetupOutput>,
     next_display_ms: u64,
     #[cfg(windows)]
-    cue_sender: Option<mpsc::SyncSender<SetupCue>>,
+    cue_sender: Option<mpsc::SyncSender<SetupAudioCue>>,
     #[cfg(windows)]
     cues: SetupCues,
 }
@@ -146,7 +146,7 @@ impl SetupRuntime {
         #[cfg(windows)]
         if let Some((sender, previous)) = self.cue_sender.as_ref().zip(previous) {
             self.cues.emit(at_ms, previous, self.flow.view(), |cue| {
-                let _ = sender.try_send(cue);
+                let _ = sender.try_send(SetupAudioCue::Effect(cue));
             });
         }
     }

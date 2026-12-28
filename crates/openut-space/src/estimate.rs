@@ -6,6 +6,7 @@
 mod engine;
 mod fit;
 mod learning;
+mod leg;
 mod mix;
 mod model;
 mod params;

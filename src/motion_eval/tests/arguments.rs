@@ -349,3 +349,83 @@ fn explicit_zero_and_a_variant_disabling_the_global_torso_are_recorded() {
         Some("0")
     );
 }
+
+#[test]
+fn leg_requires_mix_two_and_fit_watch_after_resolving_all_overrides() {
+    let off = parse(&["night"]).unwrap();
+    assert_eq!(off.params.leg, 0.0);
+    for values in [
+        vec![
+            "night",
+            "--set",
+            "leg=1",
+            "--set",
+            "fit_watch=1",
+            "--set",
+            "ood_mix=2",
+        ],
+        vec![
+            "night",
+            "--variant",
+            "feet=ridge,leg=1,fit_watch=1,ood_mix=2",
+        ],
+        vec![
+            "night",
+            "--set",
+            "ood_mix=2",
+            "--set",
+            "fit_watch=1",
+            "--variant",
+            "feet=ridge,leg=1",
+        ],
+    ] {
+        let opts = parse(&values).unwrap();
+        let params = opts.variants.first().map_or(&opts.params, |v| &v.params);
+        assert_eq!(
+            (params.leg, params.ood_mix, params.fit_watch),
+            (1.0, 2.0, 1.0)
+        );
+    }
+    for values in [
+        vec!["night", "--set", "leg=1", "--set", "ood_mix=2"],
+        vec!["night", "--set", "leg=1", "--set", "fit_watch=1"],
+        vec![
+            "night",
+            "--variant",
+            "feet=ridge,leg=1,fit_watch=1,ood_mix=1",
+        ],
+        vec!["night", "--variant", "feet=ridge,leg=1,ood_mix=2"],
+        vec![
+            "night",
+            "--set",
+            "ood_mix=2",
+            "--set",
+            "fit_watch=1",
+            "--set",
+            "leg=1",
+            "--variant",
+            "feet=ridge,fit_watch=0",
+        ],
+        vec![
+            "night",
+            "--variant",
+            "feet=ridge,leg=2,fit_watch=1,ood_mix=2",
+        ],
+    ] {
+        assert!(parse(&values).is_err(), "{values:?}");
+    }
+    assert!(
+        parse(&[
+            "night",
+            "--set",
+            "ood_mix=2",
+            "--set",
+            "fit_watch=1",
+            "--set",
+            "leg=1",
+            "--variant",
+            "off=ridge,leg=0,fit_watch=0,ood_mix=0",
+        ])
+        .is_ok()
+    );
+}

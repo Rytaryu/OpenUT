@@ -119,7 +119,7 @@ fn problem(result: Result<Vec<Asset>, Problems>, name: &str, field: Option<&str>
 }
 
 #[test]
-fn shipped_manifest_matches_the_design_and_contains_no_voice() {
+fn shipped_manifest_matches_the_design_and_enables_no_audio() {
     let catalog = catalog();
     let manifest = Manifest::parse(SCRIPT_TOML, &catalog).unwrap();
     let mut design_lines = Vec::new();
@@ -145,7 +145,6 @@ fn shipped_manifest_matches_the_design_and_contains_no_voice() {
     assert_eq!(design_lines, LINE_IDS);
     assert_eq!(manifest.lines.len(), 23);
     assert!(manifest.ready.is_empty());
-    assert!(manifest.lines.values().all(|line| line.texts.is_empty()));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(check(&root.join(VOICE_DIR), &catalog).unwrap().is_empty());
 }

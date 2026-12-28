@@ -43,6 +43,7 @@ pub(super) struct Measured {
     pub estimate: Shares,
     pub hold: Shares,
     pub mix: Option<MixSummary>,
+    pub leg: Option<LegSummary>,
 }
 
 /// Only poses which actually used a mixture contribute to this mean. Missing
@@ -73,12 +74,45 @@ impl MixSummary {
     }
 }
 
+/// Usage covers every measured tenth, even before the geometry is available.
+/// The fit residual is averaged only over poses which used it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct LegSummary {
+    pub cells: u64,
+    pub used_cells: u64,
+    sigma_sum: f64,
+    samples: u64,
+}
+
+impl LegSummary {
+    fn observe(&mut self, new_cell: bool, sigma: Option<f64>) {
+        self.cells += u64::from(new_cell);
+        if let Some(sigma) = sigma.filter(|v| v.is_finite() && *v > 0.0) {
+            self.used_cells += u64::from(new_cell);
+            self.sigma_sum += sigma;
+            self.samples += 1;
+        }
+    }
+
+    pub fn add(&mut self, other: Self) {
+        self.cells += other.cells;
+        self.used_cells += other.used_cells;
+        self.sigma_sum += other.sigma_sum;
+        self.samples += other.samples;
+    }
+
+    pub fn sigma_mean(self) -> Option<f64> {
+        (self.samples != 0).then(|| self.sigma_sum / self.samples as f64)
+    }
+}
+
 struct Measuring {
     loss: Loss,
     cell: Option<u64>,
     estimate: Shares,
     hold: Shares,
     mix: Option<MixSummary>,
+    leg: Option<LegSummary>,
 }
 
 impl Measuring {
@@ -90,13 +124,21 @@ impl Measuring {
         estimator: &Estimator,
     ) {
         self.loss.add(output, value, estimator);
+        let diagnostic = self
+            .mix
+            .as_ref()
+            .and_then(|_| estimator.mix_diagnostics(value.sample.dev));
         if let Some(summary) = &mut self.mix
-            && let Some(diagnostic) = estimator.mix_diagnostics(value.sample.dev)
+            && let Some(diagnostic) = diagnostic
         {
             summary.add(diagnostic.leverage, diagnostic.hold_weight);
         }
         let cell = elapsed / CELL;
-        if self.cell.replace(cell) != Some(cell) {
+        let new_cell = self.cell.replace(cell) != Some(cell);
+        if let Some(summary) = &mut self.leg {
+            summary.observe(new_cell, diagnostic.and_then(|value| value.leg_sigma_m));
+        }
+        if new_cell {
             self.estimate.count((output.position - value.truth).norm());
             self.hold.count((value.hold - value.truth).norm());
         }
@@ -108,6 +150,7 @@ impl Measuring {
             estimate: self.estimate,
             hold: self.hold,
             mix: self.mix,
+            leg: self.leg,
         }
     }
 }
@@ -243,6 +286,10 @@ pub(super) fn replay_detailed(
                                         && variant.gate == Gate::Turn
                                         && variant.params.ood_mix != 0.0)
                                         .then(MixSummary::default),
+                                    leg: (variant.method == Method::Ridge
+                                        && variant.gate == Gate::Turn
+                                        && variant.params.leg == 1.0)
+                                        .then(LegSummary::default),
                                 })
                                 .collect(),
                             measured: Vec::new(),
@@ -325,6 +372,27 @@ pub(super) fn replay_detailed(
         measured: results.into_iter().map(|(_, measured)| measured).collect(),
         fit: fit.map(|fit| fit.finish(&estimator)),
     })
+}
+
+#[cfg(test)]
+mod leg_tests {
+    use super::LegSummary;
+
+    #[test]
+    fn usage_counts_every_measured_tenth_and_residuals_count_only_hybrid_poses() {
+        let mut early = LegSummary::default();
+        early.observe(true, None);
+        early.observe(false, Some(0.02));
+        early.observe(true, Some(0.03));
+        let mut late = LegSummary::default();
+        late.observe(true, Some(0.07));
+        late.observe(true, None);
+        late.observe(false, Some(f64::NAN));
+
+        early.add(late);
+        assert_eq!((early.used_cells, early.cells), (2, 4));
+        assert!((early.sigma_mean().unwrap() - 0.04).abs() < 1e-15);
+    }
 }
 
 #[cfg(test)]

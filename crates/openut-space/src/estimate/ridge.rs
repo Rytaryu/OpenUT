@@ -1863,6 +1863,9 @@ impl Ridge {
             self.solve_subset(index, at_us, params);
         }
     }
+    pub(super) fn has_solve_budget(&self) -> bool {
+        self.last_solves < 2
+    }
     pub(super) fn lowest_height(&self) -> Option<f64> {
         self.height.lowest()
     }
@@ -2232,7 +2235,7 @@ fn factor(matrix: &[f64], d: usize) -> Option<Vec<f64>> {
 }
 
 /// Solves a packed symmetric system with `N` right-hand sides.
-fn solve<const N: usize>(matrix: &[f64], rhs: &[[f64; N]]) -> Option<Vec<[f64; N]>> {
+pub(super) fn solve<const N: usize>(matrix: &[f64], rhs: &[[f64; N]]) -> Option<Vec<[f64; N]>> {
     solve_factored(matrix, rhs).map(|(solution, _)| solution)
 }
 fn solve_factored<const N: usize>(

@@ -8,6 +8,7 @@ ja = "トラッキングが始まりません"
 en = "Tracking hasn't started"
 zh-Hans = "追踪没有开始"
 zh-Hant = "追蹤沒有開始"
+ko = "트래킹이 시작되지 않습니다"
 
 [tracking_not_started_one]
 place = "トースト通知。太字の見出し"
@@ -17,6 +18,7 @@ ja = "トラッキングが始まりません|（ほか{count}件）"
 en = "Tracking hasn't started (+{count}\u00A0more)"
 zh-Hans = "追踪没有开始（另有\u00A0{count}\u00A0条）"
 zh-Hant = "追蹤沒有開始（另有\u00A0{count}\u00A0則）"
+ko = "트래킹이 시작되지 않습니다(외\u00A0{count}건)"
 
 [tracking_not_started_many]
 place = "トースト通知。太字の見出し"
@@ -26,6 +28,7 @@ ja = "トラッキングが始まりません|（ほか{count}件）"
 en = "Tracking hasn't started (+{count}\u00A0more)"
 zh-Hans = "追踪没有开始（另有\u00A0{count}\u00A0条）"
 zh-Hant = "追蹤沒有開始（另有\u00A0{count}\u00A0則）"
+ko = "트래킹이 시작되지 않습니다(외\u00A0{count}건)"
 
 [tracking_still_not_started]
 place = "メインウィンドウの案内とトースト通知。太字の見出し"
@@ -34,6 +37,7 @@ ja = "まだトラッキングが始まりません"
 en = "Tracking still hasn't started"
 zh-Hans = "追踪仍然没有开始"
 zh-Hant = "追蹤仍然沒有開始"
+ko = "아직 트래킹이 시작되지 않습니다"
 
 [tracking_still_not_started_one]
 place = "トースト通知。太字の見出し"
@@ -43,6 +47,7 @@ ja = "まだトラッキングが始まりません|（ほか{count}件）"
 en = "Tracking still hasn't started (+{count}\u00A0more)"
 zh-Hans = "追踪仍然没有开始（另有\u00A0{count}\u00A0条）"
 zh-Hant = "追蹤仍然沒有開始（另有\u00A0{count}\u00A0則）"
+ko = "아직 트래킹이 시작되지 않습니다(외\u00A0{count}건)"
 
 [tracking_still_not_started_many]
 place = "トースト通知。太字の見出し"
@@ -52,6 +57,7 @@ ja = "まだトラッキングが始まりません|（ほか{count}件）"
 en = "Tracking still hasn't started (+{count}\u00A0more)"
 zh-Hans = "追踪仍然没有开始（另有\u00A0{count}\u00A0条）"
 zh-Hant = "追蹤仍然沒有開始（另有\u00A0{count}\u00A0則）"
+ko = "아직 트래킹이 시작되지 않습니다(외\u00A0{count}건)"
 
 [tracking_started]
 place = "トースト通知。太字の見出し"
@@ -60,6 +66,7 @@ ja = "トラッキングが始まりました"
 en = "Tracking started"
 zh-Hans = "追踪已开始"
 zh-Hant = "追蹤已開始"
+ko = "트래킹이 시작되었습니다"
 
 [tracking_started_one]
 place = "トースト通知。太字の見出し"
@@ -69,6 +76,7 @@ ja = "トラッキングが始まりました|（ほか{count}件）"
 en = "Tracking started (+{count}\u00A0more)"
 zh-Hans = "追踪已开始（另有\u00A0{count}\u00A0条）"
 zh-Hant = "追蹤已開始（另有\u00A0{count}\u00A0則）"
+ko = "트래킹이 시작되었습니다(외\u00A0{count}건)"
 
 [tracking_started_many]
 place = "トースト通知。太字の見出し"
@@ -78,6 +86,7 @@ ja = "トラッキングが始まりました|（ほか{count}件）"
 en = "Tracking started (+{count}\u00A0more)"
 zh-Hans = "追踪已开始（另有\u00A0{count}\u00A0条）"
 zh-Hant = "追蹤已開始（另有\u00A0{count}\u00A0則）"
+ko = "트래킹이 시작되었습니다(외\u00A0{count}건)"
 
 [preparing_slowly]
 place = "メインウィンドウの案内とトースト通知。太字の見出し"
@@ -87,6 +96,7 @@ ja = "{tracker}の準備に時間がかかっています"
 en = "{tracker} is taking a while to get ready"
 zh-Hans = "{tracker}的准备时间较长"
 zh-Hant = "{tracker}的準備時間較長"
+ko = "{tracker}의 준비에 시간이 걸리고 있습니다"
 
 [preparing_slowly_one]
 place = "トースト通知。太字の見出し"
@@ -96,6 +106,7 @@ ja = "{tracker}の準備に時間がかかっています|（ほか{count}件）
 en = "{tracker} is taking a while to get ready (+{count}\u00A0more)"
 zh-Hans = "{tracker}的准备时间较长（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}的準備時間較長（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 준비에 시간이 걸리고 있습니다(외\u00A0{count}건)"
 
 [preparing_slowly_many]
 place = "トースト通知。太字の見出し"
@@ -105,6 +116,7 @@ ja = "{tracker}の準備に時間がかかっています|（ほか{count}件）
 en = "{tracker} is taking a while to get ready (+{count}\u00A0more)"
 zh-Hans = "{tracker}的准备时间较长（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}的準備時間較長（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 준비에 시간이 걸리고 있습니다(외\u00A0{count}건)"
 
 [tracker_not_started]
 place = "メインウィンドウの案内とトースト通知。太字の見出し"
@@ -114,6 +126,7 @@ ja = "{tracker}のトラッキングが始まりません"
 en = "{tracker} hasn't started tracking"
 zh-Hans = "{tracker}没有开始追踪"
 zh-Hant = "{tracker}沒有開始追蹤"
+ko = "{tracker}의 트래킹이 시작되지 않습니다"
 
 [tracker_not_started_one]
 place = "トースト通知。太字の見出し"
@@ -123,6 +136,7 @@ ja = "{tracker}のトラッキングが始まりません|（ほか{count}件）
 en = "{tracker} hasn't started tracking (+{count}\u00A0more)"
 zh-Hans = "{tracker}没有开始追踪（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}沒有開始追蹤（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 트래킹이 시작되지 않습니다(외\u00A0{count}건)"
 
 [tracker_not_started_many]
 place = "トースト通知。太字の見出し"
@@ -132,6 +146,7 @@ ja = "{tracker}のトラッキングが始まりません|（ほか{count}件）
 en = "{tracker} hasn't started tracking (+{count}\u00A0more)"
 zh-Hans = "{tracker}没有开始追踪（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}沒有開始追蹤（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 트래킹이 시작되지 않습니다(외\u00A0{count}건)"
 
 [connection_lost_one]
 place = "トースト通知と SteamVR の通知。太字の見出し"
@@ -141,6 +156,7 @@ ja = "{tracker}|の接続が|切れました|（ほか{count}件）"
 en = "{tracker} disconnected (+{count}\u00A0more)"
 zh-Hans = "{tracker}已断开连接（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}已中斷連線（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 연결이 끊어졌습니다(외\u00A0{count}건)"
 
 [connection_lost_many]
 place = "トースト通知と SteamVR の通知。太字の見出し"
@@ -150,6 +166,7 @@ ja = "{tracker}|の接続が|切れました|（ほか{count}件）"
 en = "{tracker} disconnected (+{count}\u00A0more)"
 zh-Hans = "{tracker}已断开连接（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}已中斷連線（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 연결이 끊어졌습니다(외\u00A0{count}건)"
 
 [connected]
 place = "メインウィンドウの案内とトースト通知。太字の見出し"
@@ -159,6 +176,7 @@ ja = "{tracker}がつながりました"
 en = "{tracker} connected"
 zh-Hans = "{tracker}已连接"
 zh-Hant = "{tracker}已連線"
+ko = "{tracker}에 연결되었습니다"
 
 [connected_one]
 place = "トースト通知。太字の見出し"
@@ -168,6 +186,7 @@ ja = "{tracker}がつながりました|（ほか{count}件）"
 en = "{tracker} connected (+{count}\u00A0more)"
 zh-Hans = "{tracker}已连接（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}已連線（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}에 연결되었습니다(외\u00A0{count}건)"
 
 [connected_many]
 place = "トースト通知。太字の見出し"
@@ -177,6 +196,7 @@ ja = "{tracker}がつながりました|（ほか{count}件）"
 en = "{tracker} connected (+{count}\u00A0more)"
 zh-Hans = "{tracker}已连接（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}已連線（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}에 연결되었습니다(외\u00A0{count}건)"
 
 [tracking_stopped]
 place = "メインウィンドウの案内とトースト通知。太字の見出し"
@@ -186,6 +206,7 @@ ja = "{tracker}のトラッキングが{duration}以上止まっています"
 en = "{tracker} hasn't tracked for at least {duration}"
 zh-Hans = "{tracker}已停止追踪 {duration}以上"
 zh-Hant = "{tracker}已停止追蹤 {duration}以上"
+ko = "{tracker}의 트래킹이 {duration} 이상 멈춰 있습니다"
 
 [tracking_stopped_one]
 place = "トースト通知。太字の見出し"
@@ -195,6 +216,7 @@ ja = "{tracker}のトラッキングが{duration}以上止まっています|（
 en = "{tracker} hasn't tracked for at least {duration} (+{count}\u00A0more)"
 zh-Hans = "{tracker}已停止追踪 {duration}以上（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}已停止追蹤 {duration}以上（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 트래킹이 {duration} 이상 멈춰 있습니다(외\u00A0{count}건)"
 
 [tracking_stopped_many]
 place = "トースト通知。太字の見出し"
@@ -204,6 +226,7 @@ ja = "{tracker}のトラッキングが{duration}以上止まっています|（
 en = "{tracker} hasn't tracked for at least {duration} (+{count}\u00A0more)"
 zh-Hans = "{tracker}已停止追踪 {duration}以上（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}已停止追蹤 {duration}以上（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 트래킹이 {duration} 이상 멈춰 있습니다(외\u00A0{count}건)"
 
 [battery_low]
 place = "トースト通知と SteamVR の通知。太字の見出し"
@@ -213,6 +236,7 @@ ja = "{tracker}|の電池が|少なくなっています"
 en = "{tracker} has a low battery"
 zh-Hans = "{tracker}电量不足"
 zh-Hant = "{tracker}電量偏低"
+ko = "{tracker}의 배터리가 부족합니다"
 
 [battery_low_one]
 place = "トースト通知と SteamVR の通知。太字の見出し"
@@ -222,6 +246,7 @@ ja = "{tracker}|の電池が|少なくなっています|（ほか{count}件）"
 en = "{tracker} has a low battery (+{count}\u00A0more)"
 zh-Hans = "{tracker}电量不足（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}電量偏低（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 배터리가 부족합니다(외\u00A0{count}건)"
 
 [battery_low_many]
 place = "トースト通知と SteamVR の通知。太字の見出し"
@@ -231,6 +256,7 @@ ja = "{tracker}|の電池が|少なくなっています|（ほか{count}件）"
 en = "{tracker} has a low battery (+{count}\u00A0more)"
 zh-Hans = "{tracker}电量不足（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}電量偏低（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 배터리가 부족합니다(외\u00A0{count}건)"
 
 [battery_low_percent]
 place = "トースト通知と SteamVR の通知。太字の見出し"
@@ -240,6 +266,7 @@ ja = "{tracker}|の電池が|少なくなっています|（残り{percent}%）"
 en = "{tracker} has a low battery, {percent}%\u00A0left"
 zh-Hans = "{tracker}电量不足（剩余\u00A0{percent}%）"
 zh-Hant = "{tracker}電量偏低（剩餘\u00A0{percent}%）"
+ko = "{tracker}의 배터리가 부족합니다({percent}%\u00A0남음)"
 
 [battery_low_percent_one]
 place = "トースト通知と SteamVR の通知。太字の見出し"
@@ -249,6 +276,7 @@ ja = "{tracker}|の電池が|少なくなっています|（残り{percent}%）|
 en = "{tracker} has a low battery, {percent}%\u00A0left (+{count}\u00A0more)"
 zh-Hans = "{tracker}电量不足（剩余\u00A0{percent}%）（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}電量偏低（剩餘\u00A0{percent}%）（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 배터리가 부족합니다({percent}%\u00A0남음)(외\u00A0{count}건)"
 
 [battery_low_percent_many]
 place = "トースト通知と SteamVR の通知。太字の見出し"
@@ -258,6 +286,7 @@ ja = "{tracker}|の電池が|少なくなっています|（残り{percent}%）|
 en = "{tracker} has a low battery, {percent}%\u00A0left (+{count}\u00A0more)"
 zh-Hans = "{tracker}电量不足（剩余\u00A0{percent}%）（另有\u00A0{count}\u00A0条）"
 zh-Hant = "{tracker}電量偏低（剩餘\u00A0{percent}%）（另有\u00A0{count}\u00A0則）"
+ko = "{tracker}의 배터리가 부족합니다({percent}%\u00A0남음)(외\u00A0{count}건)"
 
 [restart_tracker]
 place = "メインウィンドウの案内と通知。見出しの下"
@@ -267,6 +296,7 @@ ja = "{tracker}の電源だけを入れ直してください"
 en = "Turn only this tracker off and on again: {tracker}"
 zh-Hans = "请只关闭{tracker}的电源，然后重新打开"
 zh-Hant = "請只關閉{tracker}的電源，再重新開啟"
+ko = "{tracker}의 전원만 껐다가 켜세요"
 
 [restart_tracker_toast]
 place = "トースト通知。見出しの下"
@@ -276,6 +306,7 @@ ja = "{tracker}の電源だけを入れ直してください。"
 en = "Turn only this tracker off and on again: {tracker}."
 zh-Hans = "请只关闭{tracker}的电源，然后重新打开。"
 zh-Hant = "請只關閉{tracker}的電源，再重新開啟。"
+ko = "{tracker}의 전원만 껐다가 켜세요."
 
 [wait_near_host]
 place = "メインウィンドウの案内と通知。見出しの下"
@@ -285,6 +316,7 @@ ja = "{host}の近くに置いて、待ってください"
 en = "Place it near this tracker and wait: {host}"
 zh-Hans = "请放在{host}附近等待"
 zh-Hant = "請放在{host}附近等待"
+ko = "{host} 근처에 놓고 기다리세요"
 
 [wait_near_host_toast]
 place = "トースト通知。見出しの下"
@@ -294,6 +326,7 @@ ja = "{host}の近くに置いて、待ってください。"
 en = "Place it near this tracker and wait: {host}."
 zh-Hans = "请放在{host}附近等待。"
 zh-Hant = "請放在{host}附近等待。"
+ko = "{host} 근처에 놓고 기다리세요."
 
 [show_cameras]
 place = "メインウィンドウの案内と通知。見出しの下"
@@ -302,6 +335,7 @@ ja = "カメラを外向きにして、胸の前に持ってください"
 en = "Hold it in front of your chest with the cameras facing out"
 zh-Hans = "请将追踪器拿到胸前，让摄像头朝外"
 zh-Hant = "請將追蹤器拿到胸前，並讓相機朝外"
+ko = "카메라가 바깥쪽을 향하도록 가슴 앞에 드세요"
 
 [show_cameras_toast]
 place = "トースト通知。見出しの下"
@@ -310,6 +344,7 @@ ja = "カメラを外向きにして、胸の前に持ってください。"
 en = "Hold it in front of your chest with the cameras facing out."
 zh-Hans = "请将追踪器拿到胸前，让摄像头朝外。"
 zh-Hant = "請將追蹤器拿到胸前，並讓相機朝外。"
+ko = "카메라가 바깥쪽을 향하도록 가슴 앞에 드세요."
 
 [check_power]
 place = "メインウィンドウの案内と通知。見出しの下"
@@ -318,6 +353,7 @@ ja = "電源が入っているか確かめてください"
 en = "Make sure it's turned on"
 zh-Hans = "请确认电源是否已打开"
 zh-Hant = "請確認電源是否已開啟"
+ko = "전원이 켜져 있는지 확인하세요"
 
 [check_power_toast]
 place = "トースト通知。見出しの下"
@@ -326,6 +362,7 @@ ja = "電源が入っているか確かめてください。"
 en = "Make sure it's turned on."
 zh-Hans = "请确认电源是否已打开。"
 zh-Hant = "請確認電源是否已開啟。"
+ko = "전원이 켜져 있는지 확인하세요."
 
 [charge]
 place = "メインウィンドウの案内と通知。見出しの下"
@@ -334,6 +371,7 @@ ja = "充電してください"
 en = "Charge the tracker"
 zh-Hans = "请充电"
 zh-Hant = "請充電"
+ko = "충전하세요"
 
 [charge_toast]
 place = "トースト通知。見出しの下"
@@ -342,6 +380,7 @@ ja = "充電してください。"
 en = "Charge the tracker."
 zh-Hans = "请充电。"
 zh-Hant = "請充電。"
+ko = "충전하세요."
 
 [check_camera_toast]
 place = "トースト通知。見出しの下"
@@ -350,6 +389,7 @@ ja = "カメラが隠れていないか、周りが暗くないかを確認し�
 en = "Make sure the cameras aren't covered and the room isn't too dark."
 zh-Hans = "请检查摄像头是否被遮挡，以及周围是否太暗。"
 zh-Hant = "請確認沒有東西遮住相機，周圍也不會太暗。"
+ko = "카메라가 가려져 있지 않은지, 주변이 어둡지 않은지 확인하세요."
 
 [press_power_button_toast]
 place = "トースト通知。見出しの下"
@@ -358,4 +398,5 @@ ja = "電源ボタンを押して、電源を入れてください。"
 en = "Press the power button to turn on the tracker."
 zh-Hans = "请按电源按钮打开电源。"
 zh-Hant = "請按電源按鈕開啟電源。"
+ko = "전원 버튼을 눌러 전원을 켜세요."
 

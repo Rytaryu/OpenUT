@@ -7,6 +7,7 @@ ja = "キャリブレーションを始める"
 en = "Start calibration"
 zh-Hans = "开始校准"
 zh-Hant = "開始校正"
+ko = "보정 시작"
 
 [move_figure_eight]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -15,6 +16,7 @@ ja = "ゆっくり八の字を描いてください"
 en = "Slowly draw a figure eight"
 zh-Hans = "请慢慢画 8\u00A0字"
 zh-Hant = "請慢慢畫 8\u00A0字形"
+ko = "천천히 8자를 그리세요"
 
 [keep_together]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -23,6 +25,7 @@ ja = "トラッカーとコントローラーを重ねたまま動かしてく�
 en = "Keep the tracker and controller together while you move them"
 zh-Hans = "移动时，请让追踪器和控制器始终叠在一起"
 zh-Hant = "移動時，請讓追蹤器和控制器保持疊在一起"
+ko = "트래커와 컨트롤러를 겹친 채로 움직이세요"
 
 [move_larger]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -31,6 +34,7 @@ ja = "もっと大きく八の字を描いてください"
 en = "Draw a bigger figure eight"
 zh-Hans = "请把 8\u00A0字画得更大"
 zh-Hant = "請將 8\u00A0字形畫大一點"
+ko = "8자를 더 크게 그리세요"
 
 [retry_slowly]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -39,6 +43,7 @@ ja = "もう一度、ゆっくり八の字を描いてください"
 en = "Slowly draw a figure eight again"
 zh-Hans = "请再次慢慢画 8\u00A0字"
 zh-Hant = "請再次慢慢畫 8\u00A0字形"
+ko = "다시 천천히 8자를 그리세요"
 
 [check_position]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -47,6 +52,7 @@ ja = "ダッシュボードを閉じて、トラッカーの位置を確かめ�
 en = "Close the dashboard and check the tracker positions"
 zh-Hans = "请关闭主面板，检查追踪器的位置"
 zh-Hant = "請關閉主控台，確認追蹤器的位置"
+ko = "대시보드를 닫고 트래커의 위치를 확인하세요"
 
 [hold_step]
 place = "SteamVR のキャリブレーションのダッシュボード。中央の手順。左の図の下"
@@ -55,6 +61,7 @@ ja = "片手で重ねて持つ"
 en = "Hold both in one hand"
 zh-Hans = "用一只手叠在一起握住"
 zh-Hant = "用單手疊在一起握住"
+ko = "한 손에 겹쳐 들기"
 
 [figure_step]
 place = "SteamVR のキャリブレーションのダッシュボード。中央の手順。右の図の下"
@@ -63,6 +70,7 @@ ja = "八の字を描く"
 en = "Draw a figure eight"
 zh-Hans = "画 8\u00A0字"
 zh-Hant = "畫 8\u00A0字形"
+ko = "8자 그리기"
 
 [running]
 place = "SteamVR のキャリブレーションのダッシュボード。見出し"
@@ -71,6 +79,7 @@ ja = "キャリブレーション中です"
 en = "Calibrating"
 zh-Hans = "正在校准"
 zh-Hant = "正在校正"
+ko = "보정하고 있습니다"
 
 [needed]
 place = "SteamVR のキャリブレーションのダッシュボード。見出し"
@@ -79,6 +88,7 @@ ja = "キャリブレーションが必要です"
 en = "Calibration needed"
 zh-Hans = "需要校准"
 zh-Hant = "需要校正"
+ko = "보정이 필요합니다"
 
 [recalibration_needed]
 place = "SteamVR のキャリブレーションのダッシュボード。見出し"
@@ -87,6 +97,7 @@ ja = "キャリブレーションのやり直しが必要です"
 en = "Recalibration needed"
 zh-Hans = "需要重新校准"
 zh-Hant = "需要重新校正"
+ko = "보정을 다시 해야 합니다"
 
 [hold_together]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -95,6 +106,7 @@ ja = "トラッカー1台とコントローラーを、片手で重ねて持っ�
 en = "Hold one tracker and a controller together in one hand"
 zh-Hans = "请用一只手将 1\u00A0个追踪器和控制器叠在一起握住"
 zh-Hant = "請用單手將 1\u00A0個追蹤器和控制器疊在一起握住"
+ko = "트래커 1개와 컨트롤러를 한 손에 겹쳐 드세요"
 
 [wait]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -103,6 +115,7 @@ ja = "そのまま待ってください"
 en = "Wait a moment"
 zh-Hans = "请稍候"
 zh-Hant = "請稍候"
+ko = "그대로 기다리세요"
 
 [completed]
 place = "SteamVR のキャリブレーションのダッシュボード。見出し"
@@ -111,6 +124,7 @@ ja = "キャリブレーションが完了しました"
 en = "Calibration complete"
 zh-Hans = "校准已完成"
 zh-Hant = "校正已完成"
+ko = "보정이 완료되었습니다"
 
 [ready]
 place = "SteamVR のキャリブレーションのダッシュボード。見出し"
@@ -119,6 +133,7 @@ ja = "準備ができました"
 en = "Ready to go"
 zh-Hans = "准备就绪"
 zh-Hant = "準備就緒"
+ko = "준비되었습니다"
 
 [show_outlined_cameras]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -127,6 +142,7 @@ ja = "線で囲んだトラッカーを、カメラを外向きにして、胸�
 en = "Hold the outlined trackers in front of your chest with the cameras facing out"
 zh-Hans = "请将框出的追踪器拿到胸前，让摄像头朝外"
 zh-Hant = "請將框起來的追蹤器拿到胸前，並讓相機朝外"
+ko = "테두리가 표시된 트래커를 카메라가 바깥쪽을 향하도록 가슴 앞에 드세요"
 
 [check_outlined_tracker]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -135,6 +151,7 @@ ja = "線で囲んだトラッカーの案内を、メインウィンドウで�
 en = "In the main window, check what to do for the outlined trackers"
 zh-Hans = "请在主窗口中查看框出的追踪器的提示"
 zh-Hant = "請在主視窗中查看框起來的追蹤器的提示"
+ko = "메인 창에서 테두리가 표시된 트래커의 안내를 확인하세요"
 
 [calibrated]
 place = "SteamVR のキャリブレーションのダッシュボード。見出し"
@@ -143,6 +160,7 @@ ja = "キャリブレーション済みです"
 en = "Calibrated"
 zh-Hans = "已校准"
 zh-Hant = "已校正"
+ko = "보정되었습니다"
 
 [retry_if_offset]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -151,6 +169,7 @@ ja = "位置がずれたら、やり直してください"
 en = "If the positions are off, calibrate again"
 zh-Hans = "如果位置有偏差，请重新校准"
 zh-Hant = "如果位置偏移，請重新校正"
+ko = "위치가 어긋나면 다시 보정하세요"
 
 [retrying]
 place = "SteamVR のキャリブレーションのダッシュボード。見出し"
@@ -159,6 +178,7 @@ ja = "キャリブレーションをやり直します"
 en = "Calibrate again"
 zh-Hans = "重新校准"
 zh-Hant = "重新校正"
+ko = "다시 보정합니다"
 
 [failed]
 place = "SteamVR のキャリブレーションのダッシュボード。見出し"
@@ -167,6 +187,7 @@ ja = "キャリブレーションできませんでした"
 en = "Couldn't calibrate"
 zh-Hans = "无法校准"
 zh-Hant = "無法校正"
+ko = "보정하지 못했습니다"
 
 [grip_slipped]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -175,6 +196,7 @@ ja = "トラッカーとコントローラーがずれないように持って�
 en = "Hold the tracker and controller so they don't shift"
 zh-Hans = "请握稳追踪器和控制器，避免错位"
 zh-Hant = "請握穩追蹤器和控制器，避免錯位"
+ko = "트래커와 컨트롤러가 어긋나지 않게 드세요"
 
 [retry_again]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -183,6 +205,7 @@ ja = "もう一度やり直してください"
 en = "Try again"
 zh-Hans = "请重试"
 zh-Hant = "請再試一次"
+ko = "다시 시도하세요"
 
 [retry_and_report]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -191,6 +214,7 @@ ja = "もう一度やり直して、また失敗したら、問題を報告し�
 en = "Try again. If it fails again, report the problem."
 zh-Hans = "请重试。如果再次失败，请报告问题。"
 zh-Hant = "請再試一次。如果再次失敗，請回報問題。"
+ko = "다시 시도하세요. 또 실패하면 문제를 신고하세요."
 
 [keep_play_area]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -199,6 +223,7 @@ ja = "プレイエリアを変えずに、もう一度やり直してくださ�
 en = "Try again without changing the play area"
 zh-Hans = "请不要更改游玩区，然后重试"
 zh-Hant = "請不要變更遊玩區，然後再試一次"
+ko = "플레이 영역을 바꾸지 말고 다시 시도하세요"
 
 [restart_steamvr]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -207,6 +232,7 @@ ja = "SteamVRを再起動してください"
 en = "Restart SteamVR"
 zh-Hans = "请重启 SteamVR"
 zh-Hant = "請重新啟動 SteamVR"
+ko = "SteamVR을 다시 시작하세요"
 
 [save_failed]
 place = "SteamVR のキャリブレーションのダッシュボード。見出し"
@@ -215,6 +241,7 @@ ja = "結果を保存できませんでした"
 en = "Couldn't save the result"
 zh-Hans = "无法保存结果"
 zh-Hant = "無法儲存結果"
+ko = "결과를 저장하지 못했습니다"
 
 [save_again_using_previous]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -223,6 +250,7 @@ ja = "前の結果を使っています。空き容量を確かめて、もう�
 en = "The previous result is in use. Check your free disk space, then save again."
 zh-Hans = "正在使用之前的结果。请检查磁盘可用空间，然后再次保存。"
 zh-Hant = "正在使用先前的結果。請確認磁碟可用空間，然後再儲存一次。"
+ko = "이전 결과를 사용하고 있습니다. 디스크의 여유 공간을 확인한 후 다시 저장하세요."
 
 [save_again]
 place = "SteamVR のキャリブレーションのダッシュボード。案内の 2 行目"
@@ -231,6 +259,7 @@ ja = "空き容量を確かめて、もう一度保存してください"
 en = "Check your free disk space, then save again"
 zh-Hans = "请检查磁盘可用空间，然后再次保存"
 zh-Hant = "請確認磁碟可用空間，然後再儲存一次"
+ko = "디스크의 여유 공간을 확인한 후 다시 저장하세요"
 
 [retry_save]
 place = "SteamVR のキャリブレーションのダッシュボード。ボタン。保存に失敗した画面"
@@ -239,6 +268,7 @@ ja = "もう一度保存する"
 en = "Save again"
 zh-Hans = "再次保存"
 zh-Hant = "再儲存一次"
+ko = "다시 저장"
 
 [progress]
 place = "SteamVR のキャリブレーションのダッシュボード。中央の進捗バーの上"
@@ -248,6 +278,7 @@ ja = "{percent}%"
 en = "{percent}%"
 zh-Hans = "{percent}%"
 zh-Hant = "{percent}%"
+ko = "{percent}%"
 
 [remaining]
 place = "SteamVR のキャリブレーションのダッシュボード。中央の進捗バーの上"
@@ -257,4 +288,5 @@ ja = "残り{seconds}秒"
 en = "{seconds}\u00A0s left"
 zh-Hans = "剩余\u00A0{seconds}\u00A0秒"
 zh-Hant = "剩餘\u00A0{seconds}\u00A0秒"
+ko = "{seconds}초 남음"
 

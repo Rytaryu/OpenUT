@@ -358,6 +358,9 @@ impl FitWatch {
                 .collect::<Option<_>>()?,
         })
     }
+    pub(super) fn baseline(&self, part: Part) -> Option<&FitBaseline> {
+        self.parts.get(&part)?.baseline.as_ref()
+    }
     pub(super) fn fit_set(&self) -> Option<[FitBaseline; 3]> {
         Some([
             self.parts.get(&Part::Torso)?.baseline.clone()?,

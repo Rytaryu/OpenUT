@@ -4,6 +4,7 @@ use std::sync::Arc;
 use super::learning::{
     LearningRuleStatistics, ModelCheck, ResumeWatch, TorsoDistance, WrongResume,
 };
+use super::leg;
 use super::mix::{self, Anchor};
 use super::model::{self, Observation, Pair};
 use super::parts::Parts;
@@ -30,6 +31,9 @@ mod learn_guard_tests;
 #[cfg(test)]
 #[path = "learning_tests.rs"]
 mod learning_tests;
+#[cfg(test)]
+#[path = "leg_engine_tests.rs"]
+mod leg_tests;
 #[cfg(test)]
 #[path = "mix_engine_tests.rs"]
 mod mix_tests;
@@ -201,6 +205,7 @@ struct Tracker {
     ridge: Option<Ridge>,
     ridge_active: Option<FrozenRidge>,
     mix: mix::State,
+    leg: Option<Box<leg::State>>,
     estimated_torso: Option<ridge::EstimatedTorso>,
     ridge_ever_used: bool,
     ridge_available_mask: Option<u8>,
@@ -238,6 +243,7 @@ impl Default for Tracker {
             ridge: None,
             ridge_active: None,
             mix: mix::State::default(),
+            leg: None,
             estimated_torso: None,
             ridge_ever_used: false,
             ridge_available_mask: None,
@@ -535,6 +541,13 @@ impl Estimator {
             ] {
                 if old != new || event.kind == PartEventKind::Reset {
                     self.fit.reset(part);
+                    if self.params.leg == 1.0 {
+                        for (&dev, tracker) in &mut self.trackers {
+                            if part == Part::Torso || old == Some(dev) || new == Some(dev) {
+                                tracker.leg = None;
+                            }
+                        }
+                    }
                     self.prior.parts.retain(|prior| prior.part != part);
                     for prior in &mut self.prior.parts {
                         prior.subsets.retain(|s| !s.references.contains(&part));
@@ -674,6 +687,7 @@ impl Estimator {
                 let refit = kind == super::FitEventKind::Refit;
                 if refit {
                     refitted = true;
+                    self.leg_refitted(part, sample.at_us);
                     self.prior.parts.retain(|prior| prior.part != part);
                     for prior in &mut self.prior.parts {
                         prior.subsets.retain(|s| !s.references.contains(&part));
@@ -807,6 +821,48 @@ impl Estimator {
             ModelCheck::NoModel
         }
     }
+    fn leg_refitted(&mut self, part: Part, at_us: u64) {
+        if self.params.leg != 1.0 {
+            return;
+        }
+        let status = self.parts.status();
+        for dev in match part {
+            Part::Torso => [status.left, status.right],
+            Part::Left => [status.left, None],
+            Part::Right => [status.right, None],
+        }
+        .into_iter()
+        .flatten()
+        {
+            if let Some(tracker) = self.trackers.get_mut(&dev) {
+                tracker.leg.get_or_insert_with(Box::default).refit(at_us);
+            }
+        }
+    }
+
+    fn leg_baselines(&self, dev: u32) -> Option<(u32, leg::Baselines)> {
+        if self.params.leg != 1.0 || self.method != Method::Ridge || self.gate != Gate::Turn {
+            return None;
+        }
+        let torso = self.known_torso()?;
+        let status = self.parts.status();
+        let part = if status.left == Some(dev) {
+            Part::Left
+        } else if status.right == Some(dev) {
+            Part::Right
+        } else {
+            return None;
+        };
+        Some((
+            torso,
+            leg::Baselines::new(
+                part,
+                self.fit.baseline(part)?,
+                self.fit.baseline(Part::Torso)?,
+            )?,
+        ))
+    }
+
     /// The torso, once all three parts are known.
     fn known_torso(&self) -> Option<u32> {
         let status = self.parts.status();
@@ -1206,7 +1262,22 @@ impl Estimator {
                 .checked_sub(torso.at_us)
                 .is_some_and(|age| age <= 100_000)
         });
+        let leg_input = (base_status(sample.status) == 4)
+            .then(|| {
+                let (torso, baselines) = self.leg_baselines(sample.dev)?;
+                let torso = ridge_refs
+                    .get(&ReferenceId::Tracker(torso))
+                    .map(leg::Torso::from)
+                    .or_else(|| estimated_torso.map(leg::Torso::from))?;
+                Some((torso, baselines))
+            })
+            .flatten();
         let t = self.trackers.entry(sample.dev).or_default();
+        if base_status(sample.status) != 4
+            && let Some(leg) = &mut t.leg
+        {
+            leg.pause();
+        }
         if self.params.torso_est == 1.0 {
             t.estimated_torso = None;
         }
@@ -1220,6 +1291,9 @@ impl Estimator {
         t.ridge_available_mask = None;
         if t.last_at.is_some_and(|last| sample.at_us < last) {
             self.statistics.backwards = self.statistics.backwards.saturating_add(1);
+            if let Some(leg) = &mut t.leg {
+                leg.interrupt();
+            }
             interrupt_runaway(t);
             for pair in t.pairs.values_mut() {
                 pair.interrupt();
@@ -1234,6 +1308,9 @@ impl Estimator {
             || sample.rotation.normalized().is_none()
         {
             self.statistics.nonfinite = self.statistics.nonfinite.saturating_add(1);
+            if let Some(leg) = &mut t.leg {
+                leg.interrupt();
+            }
             interrupt_runaway(t);
             for pair in t.pairs.values_mut() {
                 pair.interrupt();
@@ -1711,11 +1788,42 @@ impl Estimator {
                     stop.back = Some(back_to(last, last, sample.at_us));
                 }
             }
-            if let (Some(a), Some(frame)) = (&t.ridge_active, &frame) {
+            if let (Some(a), Some(frame)) = (&mut t.ridge_active, &frame) {
                 let prediction = if let Some(active) = &t.mix.active {
-                    t.mix
-                        .predict(active, &a.model, frame, &sample, &refs, &self.params)
-                        .map(|p| (p.position, Some(p.diagnostics), Some(p.variance)))
+                    let mixed =
+                        t.mix
+                            .predict(active, &a.model, frame, &sample, &refs, &self.params);
+                    mixed.map(|mut prediction| {
+                        if let Some(leg) = &mut t.leg {
+                            let blend = leg_input.and_then(|(torso, baselines)| {
+                                leg.blend(
+                                    &sample,
+                                    torso,
+                                    baselines,
+                                    prediction.position,
+                                    prediction.variance,
+                                )
+                            });
+                            let reconnect = if let Some(blend) = blend {
+                                prediction.blend_leg(blend) || a.at_us == sample.at_us
+                            } else {
+                                leg.pause()
+                            };
+                            if reconnect && let Some(previous) = previous {
+                                a.offset = Offset::new(
+                                    previous - prediction.position,
+                                    prediction.variance.sqrt(),
+                                    &self.params,
+                                );
+                                a.at_us = sample.at_us;
+                            }
+                        }
+                        (
+                            prediction.position,
+                            Some(prediction.diagnostics),
+                            Some(prediction.variance),
+                        )
+                    })
                 } else {
                     a.model.predict(frame).map(|p| (p, None, None))
                 };
@@ -1860,6 +1968,11 @@ impl Estimator {
         if self.runaway && self.params.runaway_back_s > 0.0 && state < 2 {
             remember_sent(t, sample.at_us, position, &self.params);
         }
+        if t.mix.diagnostics.is_none()
+            && let Some(leg) = &mut t.leg
+        {
+            leg.pause();
+        }
         if mix_enabled && state < 2 {
             t.mix.remember(
                 &sample,
@@ -1985,6 +2098,7 @@ impl Estimator {
             self.watch_torso_distance(&sample, &refs);
         }
         let torso = self.known_torso();
+        let leg_training = self.leg_baselines(sample.dev);
         let guarded_sample = self.learning_guarded(sample.dev, sample.at_us);
         let left_out = guarded_sample
             || self.torso_distance.excludes(sample.at_us)
@@ -2099,6 +2213,17 @@ impl Estimator {
                     && let Some(hmd) = refs.get(&ReferenceId::Hmd)
                 {
                     t.mix.learn(&normalized, hmd.position, &self.params);
+                    if let Some((torso, baselines)) = leg_training
+                        && let Some(torso) = ridge_refs.get(&ReferenceId::Tracker(torso))
+                    {
+                        t.leg.get_or_insert_with(Box::default).observe(
+                            &normalized,
+                            torso,
+                            hmd.position.y,
+                            baselines,
+                            ridge.has_solve_budget(),
+                        );
+                    }
                 }
                 if self.params.torso_far == 1.0
                     && torso == Some(sample.dev)
@@ -2365,6 +2490,7 @@ fn reset(t: &mut Tracker, dev: u32, reason: Reason, at_us: u64) -> Event {
     t.ridge_ever_used = false;
     t.ridge_available_mask = None;
     t.mix = mix::State::default();
+    t.leg = None;
     t.loss_rotation = None;
     t.loss_turn_deg = None;
     t.turned = false;

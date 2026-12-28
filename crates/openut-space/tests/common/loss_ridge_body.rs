@@ -166,3 +166,42 @@ pub fn body_kind(at_us: u64, kind: BodyKind) -> Body {
         references,
     }
 }
+
+/// Training replay for the leg geometry experiment. Keep the common fixture
+/// unchanged; add independent sideways leg rotations about each hip to
+/// populate more shin-direction bins and start with a standing baseline.
+#[allow(dead_code)]
+pub fn leg_geometry_body(at_us: u64) -> Body {
+    let mut scene = body(at_us);
+    let t = at_us as f64 / 1e6;
+    if t < 30.0 {
+        scene = body(0);
+    } else {
+        let torso = scene.samples[0];
+        let amplitude = ((t - 30.0) / 4.0).clamp(0.0, 1.0);
+        for (index, side) in [(1, -1.0), (2, 1.0)] {
+            let ankle = &mut scene.samples[index];
+            let hip = torso.position + torso.rotation.rotate(Vec3::new(side * 0.10, 0.0, 0.0));
+            let yaw = Quat::yaw(0.48 * (t * 1.39).cos() * amplitude);
+            let angle = (0.27 + 0.24 * (t * 0.65 + side).sin()) * side * amplitude;
+            let (sin, cos) = (angle * 0.5).sin_cos();
+            // One common world rotation preserves both segments and the hinge.
+            let rotate = yaw * Quat::new(cos, 0.0, 0.0, sin);
+            ankle.position = hip + rotate.rotate(ankle.position - hip);
+            ankle.rotation = rotate * ankle.rotation;
+        }
+    }
+    for sample in &mut scene.samples {
+        sample.at_us = at_us;
+    }
+    for reference in &mut scene.references {
+        reference.at_us = at_us;
+        if let ReferenceId::Tracker(dev) = reference.id
+            && let Some(sample) = scene.samples.iter().find(|sample| sample.dev == dev)
+        {
+            reference.position = sample.position;
+            reference.rotation = sample.rotation;
+        }
+    }
+    scene
+}

@@ -10,6 +10,7 @@ ja = "トラッカーの電源が入っています"
 en = "Some trackers are still on"
 zh-Hans = "追踪器的电源仍处于打开状态"
 zh-Hant = "追蹤器的電源仍為開啟狀態"
+ko = "트래커의 전원이 켜져 있습니다"
 
 [quit_question]
 place = "終了のダイアログ。題"
@@ -18,6 +19,7 @@ ja = "OpenUTを終了しますか？"
 en = "Exit OpenUT?"
 zh-Hans = "要退出 OpenUT 吗？"
 zh-Hant = "要結束 OpenUT 嗎？"
+ko = "OpenUT를 종료하시겠습니까?"
 
 [cancel]
 place = "終了のダイアログのボタン。左"
@@ -26,6 +28,7 @@ ja = "キャンセル"
 en = "Cancel"
 zh-Hans = "取消"
 zh-Hant = "取消"
+ko = "취소"
 
 [restart]
 place = "終了のダイアログのボタン。中央"
@@ -34,6 +37,7 @@ ja = "OpenUTを再起動"
 en = "Restart OpenUT"
 zh-Hans = "重启 OpenUT"
 zh-Hant = "重新啟動 OpenUT"
+ko = "OpenUT 다시 시작"
 
 [power_off_and_quit]
 place = "終了のダイアログのボタン。右"
@@ -42,6 +46,7 @@ ja = "電源を切って終了"
 en = "Turn off and exit"
 zh-Hans = "关闭电源并退出"
 zh-Hant = "關閉電源並結束"
+ko = "전원 끄고 종료"
 
 [power_off_failed_one]
 place = "終了のダイアログ。題"
@@ -51,6 +56,7 @@ ja = "{count}台のトラッカーの電源を切れませんでした"
 en = "Couldn't turn off {count}\u00A0tracker"
 zh-Hans = "无法关闭 {count}\u00A0个追踪器的电源"
 zh-Hant = "無法關閉 {count}\u00A0個追蹤器的電源"
+ko = "트래커 {count}개의 전원을 끄지 못했습니다"
 
 [power_off_failed_many]
 place = "終了のダイアログ。題"
@@ -60,6 +66,7 @@ ja = "{count}台のトラッカーの電源を切れませんでした"
 en = "Couldn't turn off {count}\u00A0trackers"
 zh-Hans = "无法关闭 {count}\u00A0个追踪器的电源"
 zh-Hant = "無法關閉 {count}\u00A0個追蹤器的電源"
+ko = "트래커 {count}개의 전원을 끄지 못했습니다"
 
 # VIVE Hub のドライバーのダイアログ
 
@@ -70,6 +77,7 @@ ja = "VIVE HubのSteamVRドライバーが有効です"
 en = "The VIVE Hub driver for SteamVR is on"
 zh-Hans = "VIVE Hub 的 SteamVR 驱动程序已启用"
 zh-Hant = "VIVE Hub 的 SteamVR 驅動程式已啟用"
+ko = "VIVE Hub의 SteamVR 드라이버가 켜져 있습니다"
 
 [hub_driver_explained]
 place = "VIVE Hub のドライバーのダイアログ。題の下"
@@ -78,6 +86,7 @@ ja = "無効にすると、VIVE Hubを起動しても、SteamVRにトラッカ�
 en = "If you turn it off, trackers won't appear twice in SteamVR even when VIVE Hub is running.\nYou can turn it back on anytime under \"SteamVR\" in Settings."
 zh-Hans = "禁用后，即使启动 VIVE Hub，SteamVR 中也不会重复显示追踪器。\n可以随时在设置的“SteamVR”中恢复。"
 zh-Hant = "停用後，即使啟動 VIVE Hub，SteamVR 中也不會重複顯示追蹤器。\n隨時都可以在設定的「SteamVR」中復原。"
+ko = "끄면 VIVE Hub를 시작해도 SteamVR에 트래커가 중복으로 표시되지 않습니다.\n설정의 \"SteamVR\"에서 언제든지 되돌릴 수 있습니다."
 
 [not_now]
 place = "VIVE Hub のドライバーのダイアログのボタン。中央"
@@ -86,6 +95,7 @@ ja = "今はしない"
 en = "Not now"
 zh-Hans = "暂不禁用"
 zh-Hant = "暫不停用"
+ko = "지금은 안 함"
 
 [never_ask]
 place = "VIVE Hub のドライバーのダイアログのボタン。左"
@@ -94,6 +104,7 @@ ja = "今後は聞かない"
 en = "Don't ask again"
 zh-Hans = "不再询问"
 zh-Hant = "不要再詢問"
+ko = "다시 묻지 않음"
 
 # ペアリングを始められなかったときのダイアログ
 
@@ -104,6 +115,7 @@ ja = "ペアリングを始められませんでした"
 en = "Couldn't start pairing"
 zh-Hans = "无法开始配对"
 zh-Hant = "無法開始配對"
+ko = "페어링을 시작하지 못했습니다"
 
 [replug_dongle]
 place = "ペアリングを始められなかったときのダイアログ。2 行目"
@@ -112,6 +124,7 @@ ja = "ドングルを差し直すか、OpenUTを再起動してください"
 en = "Unplug the dongle and plug it back in, or restart OpenUT"
 zh-Hans = "请重新插拔接收器，或重启 OpenUT"
 zh-Hant = "請將接收器拔除後重新插入，或重新啟動 OpenUT"
+ko = "동글을 뺐다가 다시 꽂거나 OpenUT를 다시 시작하세요"
 
 # ペアリングの画面
 
@@ -122,6 +135,7 @@ ja = "電源ボタンを2秒長押ししてください"
 en = "Press and hold the power button for 2\u00A0seconds"
 zh-Hans = "请按住电源按钮 2\u00A0秒"
 zh-Hant = "請按住電源按鈕 2\u00A0秒"
+ko = "전원 버튼을 2초간 길게 누르세요"
 
 [pairing_ended]
 place = "ペアリングの画面。太字の 1 行目"
@@ -130,6 +144,7 @@ ja = "ペアリングの受付が終わりました"
 en = "Pairing has timed out"
 zh-Hans = "配对已超时"
 zh-Hant = "配對已逾時"
+ko = "페어링 대기 시간이 끝났습니다"
 
 [pair_again]
 place = "ペアリングの画面。2 行目"
@@ -138,6 +153,7 @@ ja = "もう一度ペアリングするには、閉じてから開き直して�
 en = "To pair again, close this screen, then open it again"
 zh-Hans = "如需再次配对，请关闭此界面，然后重新打开"
 zh-Hant = "如要再次配對，請關閉此畫面，然後重新開啟"
+ko = "다시 페어링하려면 이 화면을 닫았다가 다시 여세요"
 
 [pairing_full]
 place = "ペアリングの画面。太字の 1 行目"
@@ -146,6 +162,7 @@ ja = "ペアリングできるのは5台までです"
 en = "You can pair up to 5\u00A0trackers"
 zh-Hans = "最多可以配对 5\u00A0个追踪器"
 zh-Hant = "最多可以配對 5\u00A0個追蹤器"
+ko = "트래커는 5개까지 페어링할 수 있습니다"
 
 [unpair_unused]
 place = "ペアリングの画面。2 行目"
@@ -154,6 +171,7 @@ ja = "使わないトラッカーのペアリングを解除してください"
 en = "Unpair a tracker you don't use"
 zh-Hans = "请将不使用的追踪器取消配对"
 zh-Hant = "請將不使用的追蹤器解除配對"
+ko = "사용하지 않는 트래커의 페어링을 해제하세요"
 
 [pairing_done]
 place = "ペアリングの画面の右下のボタン"
@@ -162,3 +180,4 @@ ja = "これで完了です"
 en = "Done"
 zh-Hans = "完成"
 zh-Hant = "完成"
+ko = "완료"

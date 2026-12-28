@@ -11,7 +11,7 @@ use openut_runtime::setup::{Failure, SetupView};
 use super::SetupStartError;
 use crate::run::ActionRejected;
 use crate::run::frequency::FrequencySettings;
-use crate::run::setup_cue::SetupCue;
+use crate::run::setup_cue::SetupAudioCue;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupAction {
@@ -43,7 +43,7 @@ pub(in crate::run) fn channel(
     frequency: FrequencySettings,
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
-    cues: SyncSender<SetupCue>,
+    cues: SyncSender<SetupAudioCue>,
 ) -> (SetupUiControl, SetupUiRuntime) {
     let (actions, incoming) = mpsc::sync_channel(4);
     let latest = Arc::new(Mutex::new(Latest::default()));
@@ -78,7 +78,7 @@ pub(in crate::run) struct SetupUiRuntime {
     latest: Arc<Mutex<Latest>>,
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
-    cues: SyncSender<SetupCue>,
+    cues: SyncSender<SetupAudioCue>,
 }
 
 impl SetupUiRuntime {
@@ -94,7 +94,7 @@ impl SetupUiRuntime {
         self.quit.load(Ordering::Relaxed)
     }
 
-    pub(in crate::run) fn cue_sender(&self) -> SyncSender<SetupCue> {
+    pub(in crate::run) fn cue_sender(&self) -> SyncSender<SetupAudioCue> {
         self.cues.clone()
     }
 

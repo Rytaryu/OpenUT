@@ -22,7 +22,7 @@ use super::frequency::FrequencySettings;
 use super::pairing_io::{self, PairingSnapshot, PairingUiControl};
 use super::power_io::{self, PowerSnapshot, PowerUiControl};
 #[cfg(windows)]
-use super::setup_cue::SetupCue;
+use super::setup_cue::SetupAudioCue;
 use super::setup_io::{self, SetupAction, SetupSnapshot, SetupStartError, SetupUiControl};
 
 /// The client state is unknown until its first successful connection. Retain
@@ -69,7 +69,7 @@ pub struct TrialUiSession {
 
 impl TrialUiSession {
     #[cfg(windows)]
-    pub fn spawn(options: RunOptions, cues: SyncSender<SetupCue>) -> Result<Self, AppFailure> {
+    pub fn spawn(options: RunOptions, cues: SyncSender<SetupAudioCue>) -> Result<Self, AppFailure> {
         let frequency = FrequencySettings::open(options.config_path.as_deref());
         let estimate = EstimateControl::open(options.config_path.as_deref());
         let runtime_estimate = estimate.clone();

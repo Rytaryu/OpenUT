@@ -16,7 +16,7 @@ use super::super::long::{BodyPart, HiddenSet, Posture};
 use super::super::replay::exceeds;
 use super::super::report::{Distribution, ReadCounts};
 use super::super::select::Rejected;
-use super::masked::{Measured, MixSummary, Shares};
+use super::masked::{LegSummary, Measured, MixSummary, Shares};
 use super::plan::{NightPlan, RunPlan, Window, block};
 use super::{DenseSettings, Novel, SECOND};
 
@@ -161,6 +161,8 @@ struct Group {
     over_30: Percent,
     /// Intervals whose end is at least 10 cm worse than the fixed position.
     worse_end_by_10cm: Percent,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    leg: Option<LegFields>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -218,6 +220,8 @@ struct WithShares<T> {
     within_10: Percent,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     mix: Option<MixFields>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    leg: Option<LegFields>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -226,8 +230,23 @@ struct MixFields {
     mix_l: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+struct LegFields {
+    s_k_m: Option<f64>,
+    leg_used: Percent,
+}
+
+impl From<LegSummary> for LegFields {
+    fn from(summary: LegSummary) -> Self {
+        Self {
+            s_k_m: summary.sigma_mean(),
+            leg_used: Percent::of(summary.used_cells, summary.cells),
+        }
+    }
+}
+
 impl<T> WithShares<T> {
-    fn new(errors: T, shares: Shares, mix: Option<MixSummary>) -> Self {
+    fn new(errors: T, shares: Shares, mix: Option<MixSummary>, leg: Option<LegSummary>) -> Self {
         Self {
             errors,
             over_30: Percent::of(shares.over_30, shares.cells),
@@ -236,6 +255,7 @@ impl<T> WithShares<T> {
                 lev_max: summary.leverage_max,
                 mix_l: summary.hold_weight_mean(),
             }),
+            leg: leg.map(LegFields::from),
         }
     }
 }
@@ -328,11 +348,17 @@ fn group(
     let mut shares = Shares::default();
     let mut ends = Vec::new();
     let mut worse = 0;
+    let mut leg: Option<LegSummary> = None;
     for item in items {
         let (end, time) = output.result(item);
         shares.add(time);
         ends.push(end);
         worse += u64::from(ends_worse(end, Output::Hold.result(item).0));
+        if let Output::Variant(index) = output
+            && let Some(summary) = item.results[index].leg
+        {
+            leg.get_or_insert_with(LegSummary::default).add(summary);
+        }
     }
     let blocks: BTreeSet<_> = items.iter().map(|item| (item.night, item.block)).collect();
     let end = Distribution::from_values(ends);
@@ -363,6 +389,7 @@ fn group(
         over_30: Percent::of(shares.over_30, shares.cells),
         // Nothing can be worse than itself.
         worse_end_by_10cm: Percent::of(worse, if hold { 0 } else { intervals }),
+        leg: leg.map(LegFields::from),
     }
 }
 
@@ -491,7 +518,7 @@ fn interval(report: &DenseReport, item: &Item) -> IntervalRow {
         segment: report.segment(item.window.segment),
         posture: item.window.posture.name(),
         block: item.block,
-        hold: WithShares::new((&first.sample.hold).into(), first.hold, None),
+        hold: WithShares::new((&first.sample.hold).into(), first.hold, None, None),
         variants: report
             .variant_order
             .iter()
@@ -500,7 +527,7 @@ fn interval(report: &DenseReport, item: &Item) -> IntervalRow {
                 let errors = (&result.sample.estimate).into();
                 (
                     name.clone(),
-                    WithShares::new(errors, result.estimate, result.mix),
+                    WithShares::new(errors, result.estimate, result.mix, result.leg),
                 )
             })
             .collect(),
@@ -606,12 +633,14 @@ pub(in crate::motion_eval) fn write_text(
             writeln!(out, "{} {} {}", row.night, row.length_s, row.without_torso)?;
         }
     }
+    let leg_columns = report.groups.iter().any(|group| group.leg.is_some());
     writeln!(
         out,
-        "誤差: 夜 組 秒 部位 segment novel 姿勢 動き 方式 区間数 5分の枠の数 end中央値 p95 10cm以下% 30cm超% endが固定より10cm以上悪い区間%"
+        "誤差: 夜 組 秒 部位 segment novel 姿勢 動き 方式 区間数 5分の枠の数 end中央値 p95 10cm以下% 30cm超% endが固定より10cm以上悪い区間%{}",
+        if leg_columns { " s_k_m leg_used%" } else { "" }
     )?;
     for group in &report.groups {
-        writeln!(
+        write!(
             out,
             "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
             group
@@ -634,6 +663,17 @@ pub(in crate::motion_eval) fn write_text(
             percent(group.over_30),
             percent(group.worse_end_by_10cm)
         )?;
+        if leg_columns {
+            if let Some(leg) = group.leg {
+                let sigma = leg
+                    .s_k_m
+                    .map_or_else(|| "-".to_owned(), |value| format!("{value:.4}"));
+                write!(out, " {sigma} {}", percent(leg.leg_used))?;
+            } else {
+                write!(out, " - -")?;
+            }
+        }
+        writeln!(out)?;
     }
     if let Some(fit) = &report.fit {
         super::super::refit::write_text(fit, out)?;
@@ -652,6 +692,7 @@ mod mix_tests {
                 serde_json::json!({"used": "hold"}),
                 Shares::default(),
                 mix,
+                None,
             ))
             .unwrap()
         };

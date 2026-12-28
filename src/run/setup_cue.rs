@@ -1,4 +1,6 @@
-//! Convert every state-machine update into setup success and tracking cues.
+//! Convert setup updates into effects and carry playback commands to the mixer.
+
+use std::time::Duration;
 
 #[cfg(test)]
 mod replay_tests;
@@ -13,6 +15,15 @@ pub enum SetupCue {
     AreaStarted,
     TrackingLost,
     TrackingRestored,
+}
+
+/// A command on the setup audio channel. Speech points into an embedded clip;
+/// the caller decides which language and line to send.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupAudioCue {
+    Effect(SetupCue),
+    Say { wav: &'static [u8], wait: Duration },
+    Hush,
 }
 
 #[cfg(any(windows, test))]

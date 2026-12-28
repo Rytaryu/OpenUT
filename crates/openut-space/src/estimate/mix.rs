@@ -11,6 +11,9 @@ use crate::{Quat, Vec3};
 pub struct MixDiagnostics {
     pub leverage: f64,
     pub hold_weight: f64,
+    /// The fitted leg RMS, floored at 1 cm, only when used.
+    pub leg_sigma_m: Option<f64>,
+    pub leg_weight: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -233,6 +236,8 @@ impl State {
                 diagnostics: MixDiagnostics {
                     leverage,
                     hold_weight: if hold { lambda } else { 0.0 },
+                    leg_sigma_m: None,
+                    leg_weight: None,
                 },
             });
         }
@@ -263,6 +268,17 @@ pub(super) struct Prediction {
     pub(super) position: Vec3,
     pub(super) variance: f64,
     pub(super) diagnostics: MixDiagnostics,
+}
+
+impl Prediction {
+    pub(super) fn blend_leg(&mut self, blend: super::leg::Blend) -> bool {
+        self.position = blend.position;
+        self.variance = blend.variance;
+        self.diagnostics.hold_weight *= 1.0 - blend.weight;
+        self.diagnostics.leg_sigma_m = Some(blend.sigma);
+        self.diagnostics.leg_weight = Some(blend.weight);
+        blend.reconnect
+    }
 }
 
 fn range_weight(excess: f64, range: f64) -> f64 {
@@ -332,6 +348,8 @@ fn precision(
             diagnostics: MixDiagnostics {
                 leverage,
                 hold_weight: 0.0,
+                leg_sigma_m: None,
+                leg_weight: None,
             },
         });
     }
@@ -377,6 +395,8 @@ fn precision(
         diagnostics: MixDiagnostics {
             leverage,
             hold_weight,
+            leg_sigma_m: None,
+            leg_weight: None,
         },
     })
 }

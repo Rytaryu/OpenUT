@@ -1,3 +1,5 @@
+日本語 | [English](docs/guide/en/README.md)
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/design/ui/brand/openut-logo-on-dark.svg">

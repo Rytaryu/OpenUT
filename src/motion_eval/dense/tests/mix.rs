@@ -260,3 +260,60 @@ fn score_gate_ignores_all_mixture_values_in_serialized_interval_fields() {
 fn joint_method_omits_mixture_fields_even_with_the_turn_gate() {
     inactive_mixture_intervals_remain_byte_identical("joint", "turn");
 }
+
+#[test]
+fn leg_diagnostics_are_opt_in_in_text_aggregates_and_intervals() {
+    // One tracker cannot establish the torso/ankle fit, so the enabled
+    // variant has no measured geometry even when it sends a mixed prediction.
+    let recording = record(36.0, 100, |t, frame| {
+        frame.keep(1);
+        sway(t, frame);
+        frame.tracker(1).q = yawed(60.0 * (t * 0.31).sin());
+    });
+    let mut args = vec![
+        "--dense",
+        "10",
+        "--lengths",
+        "3",
+        "--set",
+        "ood_mix=2",
+        "--set",
+        "fit_watch=1",
+        "--variant",
+        "base=ridge,gate=turn",
+    ];
+    let baseline = evaluated(&[&recording], &args);
+    assert!(!baseline.text.contains(" s_k_m leg_used%"));
+    args.extend(["--variant", "try_leg=ridge,gate=turn,leg=1"]);
+    let enabled = evaluated(&[&recording], &args);
+    assert!(enabled.text.contains(" s_k_m leg_used%"));
+    assert!(enabled.text.lines().any(|line| line.ends_with(" - 0.0")));
+    let is_enabled = |row: &Value| row["variant"] == "try_leg";
+    let groups = enabled.json["groups"].as_array().unwrap();
+    assert!(groups.iter().any(is_enabled));
+    for row in groups {
+        if is_enabled(row) {
+            assert_eq!(row.get("s_k_m"), Some(&Value::Null));
+            assert_eq!(row["leg_used"].as_f64(), Some(0.0));
+        } else {
+            assert!(row.get("s_k_m").is_none());
+            assert!(row.get("leg_used").is_none());
+        }
+    }
+
+    let mut rows = 0;
+    for row in enabled
+        .lines
+        .iter()
+        .filter(|row| row.get("variants").is_some())
+    {
+        rows += 1;
+        assert_eq!(row["variants"]["try_leg"].get("s_k_m"), Some(&Value::Null));
+        assert_eq!(row["variants"]["try_leg"]["leg_used"].as_f64(), Some(0.0));
+        assert!(row["variants"]["base"].get("s_k_m").is_none());
+        assert!(row["variants"]["base"].get("leg_used").is_none());
+        assert!(row["hold"].get("s_k_m").is_none());
+        assert!(row["hold"].get("leg_used").is_none());
+    }
+    assert!(rows > 0);
+}

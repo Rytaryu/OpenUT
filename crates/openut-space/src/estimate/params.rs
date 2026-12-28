@@ -61,6 +61,8 @@ pub struct Params {
     pub mix_joint: f64,
     /// Use the last sent torso only as an uncertain prediction input.
     pub torso_est: f64,
+    /// Fit and blend the session-local leg model (0 or 1).
+    pub leg: f64,
     pub resume_fix: f64,
     pub ref_guard_hmd_m: f64,
     pub ref_guard_jump_m: f64,
@@ -173,6 +175,7 @@ impl Default for Params {
             mix_offset_tau_s: 1.0,
             mix_joint: 0.0,
             torso_est: 0.0,
+            leg: 0.0,
             resume_fix: 0.0,
             ref_guard_hmd_m: 2.5,
             ref_guard_jump_m: 0.2,
@@ -317,6 +320,7 @@ impl Params {
             || [
                 self.mix_joint,
                 self.torso_est,
+                self.leg,
                 self.turn_select,
                 self.resume_fix,
                 self.learn_guard,
@@ -338,6 +342,7 @@ impl Params {
             || ![0.0, 1.0, 2.0].contains(&self.ood_mix)
             || self.mix_gain > 100.0
             || ((self.mix_joint == 1.0 || self.torso_est == 1.0) && self.ood_mix != 2.0)
+            || (self.leg == 1.0 && (self.ood_mix != 2.0 || self.fit_watch != 1.0))
             || ![0.0, 1.0, 2.0].contains(&self.turn_ood)
             || ![1.0, 2.0, 3.0].contains(&self.runaway_rule)
             || self.fit_votes == 0
@@ -488,6 +493,7 @@ impl Params {
                 "mix_offset_tau_s" => next.mix_offset_tau_s = v,
                 "mix_joint" => next.mix_joint = v,
                 "torso_est" => next.torso_est = v,
+                "leg" => next.leg = v,
                 "resume_fix" => next.resume_fix = v,
                 "ref_guard_hmd_m" => next.ref_guard_hmd_m = v,
                 "ref_guard_jump_m" => next.ref_guard_jump_m = v,
@@ -523,11 +529,12 @@ impl Params {
         let mut scalar_check = next.clone();
         scalar_check.mix_joint = 0.0;
         scalar_check.torso_est = 0.0;
+        scalar_check.leg = 0.0;
         if scalar_check.prior_form == 2 {
             scalar_check.fit_watch = 1.0;
         }
         scalar_check.validate()?;
-        if [next.mix_joint, next.torso_est]
+        if [next.mix_joint, next.torso_est, next.leg]
             .into_iter()
             .any(|value| value != 0.0 && value != 1.0)
         {

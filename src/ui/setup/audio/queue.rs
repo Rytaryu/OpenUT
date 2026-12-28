@@ -26,8 +26,9 @@ pub(super) fn feed<B, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::setup::audio::SAMPLE_RATE;
+    use crate::ui::setup::audio::{SAMPLE_RATE, render_packet, speech, test_voice_wav};
     use std::cell::RefCell;
+    use std::time::Duration;
 
     const POLL_FRAMES: usize = SAMPLE_RATE as usize * 16 / 1_000;
     const RETURN_DELAY_FRAMES: usize = SAMPLE_RATE as usize * 30 / 1_000;
@@ -117,6 +118,37 @@ mod tests {
         }
         // The same driver and worker model reproduce the previous two-packet underrun.
         assert!(play_continuously(2).gaps() > 0);
+    }
+
+    #[test]
+    fn delayed_completions_keep_actual_voice_packets_continuous() {
+        let wav = test_voice_wav(24_000, 8000);
+        let mut speech = speech::Speech::default();
+        speech.say(&wav, Duration::from_millis(150));
+        let mut voices = Vec::new();
+        let mut buffers: [Packet; BUFFER_COUNT] = std::array::from_fn(|_| Packet::default());
+        let driver = RefCell::new(Driver::default());
+        for now in (0..SAMPLE_RATE as usize * 2).step_by(POLL_FRAMES) {
+            refill(&mut buffers, &driver, now, || {
+                render_packet(&mut voices, &mut speech)
+            });
+        }
+        let driver = driver.into_inner();
+        assert_eq!(driver.gaps(), 0, "the delayed driver must not break speech");
+        let pcm: Vec<_> = driver
+            .timeline
+            .into_iter()
+            .flat_map(|p| p.samples)
+            .collect();
+        let start = SAMPLE_RATE as usize * 150 / 1000;
+        let end = start + 2 * 24_000;
+        assert!(pcm[..start].iter().all(|sample| *sample == [0, 0]));
+        assert!(
+            pcm[start..end]
+                .iter()
+                .all(|sample| sample[0] > 0 && sample[0] == sample[1])
+        );
+        assert!(pcm[end..].iter().all(|sample| *sample == [0, 0]));
     }
 
     #[test]

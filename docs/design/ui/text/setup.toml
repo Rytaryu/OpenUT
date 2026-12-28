@@ -5,6 +5,7 @@ ja = "トラッカーを選ぶ"
 en = "Pick a tracker"
 zh-Hans = "选择追踪器"
 zh-Hant = "選擇追蹤器"
+ko = "트래커 선택"
 
 [step_still]
 place = "セットアップ画面の上部。手順の名前と進み具合"
@@ -13,6 +14,7 @@ ja = "静止させる"
 en = "Hold still"
 zh-Hans = "保持静止"
 zh-Hant = "保持靜止"
+ko = "움직이지 않기"
 
 [step_center]
 place = "セットアップ画面の上部。手順の名前と進み具合"
@@ -21,6 +23,7 @@ ja = "中心を決める"
 en = "Set the center"
 zh-Hans = "确定中心"
 zh-Hant = "決定中心"
+ko = "중심 정하기"
 
 [step_low]
 place = "セットアップ画面の上部。手順の名前と進み具合"
@@ -29,6 +32,7 @@ ja = "低い位置"
 en = "Low position"
 zh-Hans = "低位置"
 zh-Hant = "低位置"
+ko = "낮은 위치"
 
 [step_high]
 place = "セットアップ画面の上部。手順の名前と進み具合"
@@ -37,6 +41,7 @@ ja = "高い位置"
 en = "High position"
 zh-Hans = "高位置"
 zh-Hant = "高位置"
+ko = "높은 위치"
 
 [step_result]
 place = "セットアップ画面の上部。手順の名前と進み具合"
@@ -45,6 +50,7 @@ ja = "結果と保存"
 en = "Result and saving"
 zh-Hans = "结果和保存"
 zh-Hant = "結果和儲存"
+ko = "결과와 저장"
 
 [wait]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -53,6 +59,7 @@ ja = "このまま|待ってください"
 en = "Wait a moment"
 zh-Hans = "请稍候"
 zh-Hant = "請稍候"
+ko = "그대로 기다리세요"
 
 [retry_setup]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -61,6 +68,7 @@ ja = "もう一度|セットアップしてください"
 en = "Run setup again"
 zh-Hans = "请重新进行追踪器设置"
 zh-Hant = "請重新進行追蹤器設定"
+ko = "트래커 설정을 다시 하세요"
 
 [retry_after_tracker_power]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -69,6 +77,7 @@ ja = "トラッカーの電源を入れてから、やり直してください"
 en = "Turn on a tracker, then try again"
 zh-Hans = "请打开追踪器电源，然后重试"
 zh-Hant = "請開啟追蹤器電源，然後再試一次"
+ko = "트래커의 전원을 켠 후 다시 시도하세요"
 
 [cancel]
 place = "セットアップ画面の右上のボタン"
@@ -77,6 +86,7 @@ ja = "取り消す"
 en = "Cancel"
 zh-Hans = "取消"
 zh-Hant = "取消"
+ko = "취소"
 
 [identify_tracker]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -85,6 +95,7 @@ ja = "緑に|点滅している|トラッカーを|1つ|持って、|電源ボ�
 en = "Pick up one tracker that's blinking green, then press its power button"
 zh-Hans = "请拿起 1\u00A0个闪烁绿灯的追踪器，然后按电源按钮"
 zh-Hant = "請拿起 1\u00A0個閃爍綠燈的追蹤器，然後按電源按鈕"
+ko = "녹색으로 깜박이는 트래커 1개를 들고 전원 버튼을 누르세요"
 
 [replace_existing_map]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -93,6 +104,7 @@ ja = "ボタンを|押すと、|いまの|トラッカーマップは|消えま�
 en = "Pressing the button deletes the current tracking map"
 zh-Hans = "按下按钮后，当前的追踪地图将被删除"
 zh-Hant = "按下按鈕後，將刪除目前的追蹤地圖"
+ko = "버튼을 누르면 현재 트래킹 맵이 지워집니다"
 
 [hold_tracker_still]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -101,6 +113,7 @@ ja = "トラッカーを|コンピューターに|向けて、|動かさずに|�
 en = "Point the tracker at your computer and hold it still"
 zh-Hans = "请将追踪器朝向电脑，拿稳不要移动"
 zh-Hant = "請將追蹤器朝向電腦，並拿穩不要移動"
+ko = "트래커를 컴퓨터 쪽으로 향하게 들고 움직이지 마세요"
 
 [select_room_center]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -109,6 +122,7 @@ ja = "部屋の中心で、|電源ボタンを押してください"
 en = "Stand in the center of the room, then press the power button"
 zh-Hans = "请站在房间中心，按电源按钮"
 zh-Hant = "請站在房間中央，按電源按鈕"
+ko = "방 중앙에서 전원 버튼을 누르세요"
 
 [hold_at_chest]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -117,6 +131,7 @@ ja = "胸の高さで、|トラッカーを|コンピューターに|向けて�
 en = "Hold the tracker at chest height and point it at your computer"
 zh-Hans = "请将追踪器举到胸口高度，朝向电脑"
 zh-Hant = "請將追蹤器拿到胸口高度，朝向電腦"
+ko = "가슴 높이에서 트래커를 컴퓨터 쪽으로 향하게 하세요"
 
 [crouch]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -125,6 +140,7 @@ ja = "しゃがんで、|トラッカーを|コンピューターに|向けて�
 en = "Crouch down and point the tracker at your computer"
 zh-Hans = "请蹲下，将追踪器朝向电脑"
 zh-Hant = "請蹲下，將追蹤器朝向電腦"
+ko = "쪼그려 앉아 트래커를 컴퓨터 쪽으로 향하게 하세요"
 
 [stand_up]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -133,6 +149,7 @@ ja = "立ち上がって、|トラッカーを|コンピューターに|向け�
 en = "Stand up and point the tracker at your computer"
 zh-Hans = "请站起来，将追踪器朝向电脑"
 zh-Hant = "請站起來，將追蹤器朝向電腦"
+ko = "일어서서 트래커를 컴퓨터 쪽으로 향하게 하세요"
 
 [scan_finished]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -141,6 +158,7 @@ ja = "スキャンが|終わりました"
 en = "Scan complete"
 zh-Hans = "扫描已完成"
 zh-Hant = "掃描已完成"
+ko = "스캔이 끝났습니다"
 
 [saving_map]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -149,6 +167,7 @@ ja = "トラッカーマップを|保存しています"
 en = "Saving the tracking map"
 zh-Hans = "正在保存追踪地图"
 zh-Hant = "正在儲存追蹤地圖"
+ko = "트래킹 맵을 저장하고 있습니다"
 
 [map_saved]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -157,6 +176,7 @@ ja = "トラッカーマップを|保存しました"
 en = "Tracking map saved"
 zh-Hans = "已保存追踪地图"
 zh-Hant = "已儲存追蹤地圖"
+ko = "트래킹 맵을 저장했습니다"
 
 [calibrate_in_dashboard]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -165,6 +185,7 @@ ja = "SteamVRの|ダッシュボードで、|OpenUTを|開いて、|キャリブ
 en = "In the SteamVR dashboard, open OpenUT and calibrate"
 zh-Hans = "请在 SteamVR 主面板中打开 OpenUT，进行校准"
 zh-Hant = "請在 SteamVR 主控台中開啟 OpenUT，進行校正"
+ko = "SteamVR 대시보드에서 OpenUT를 열고 보정하세요"
 
 [save_could_not_be_confirmed]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -173,6 +194,7 @@ ja = "保存できたかを|確かめられませんでした"
 en = "Couldn't confirm that the tracking map was saved"
 zh-Hans = "无法确认追踪地图是否已保存"
 zh-Hant = "無法確認追蹤地圖是否已儲存"
+ko = "트래킹 맵이 저장되었는지 확인하지 못했습니다"
 
 [retry_if_tracking_does_not_start]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -181,6 +203,7 @@ ja = "トラッキングが|始まらなければ、|もう一度|セットア�
 en = "If tracking doesn't start, run setup again"
 zh-Hans = "如果追踪没有开始，请重新进行追踪器设置"
 zh-Hant = "如果追蹤沒有開始，請重新進行追蹤器設定"
+ko = "트래킹이 시작되지 않으면 트래커 설정을 다시 하세요"
 
 [confirming_save]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -189,6 +212,7 @@ ja = "保存できたかを|確かめています"
 en = "Checking whether the tracking map was saved"
 zh-Hans = "正在确认追踪地图是否已保存"
 zh-Hant = "正在確認追蹤地圖是否已儲存"
+ko = "트래킹 맵이 저장되었는지 확인하고 있습니다"
 
 [hold_level]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -197,6 +221,7 @@ ja = "まっすぐ|持ってください"
 en = "Hold the tracker straight"
 zh-Hans = "请将追踪器拿正"
 zh-Hant = "請將追蹤器拿正"
+ko = "트래커를 똑바로 드세요"
 
 [point_camera_into_room]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -205,6 +230,7 @@ ja = "トラッカーのカメラを|部屋に向けてください"
 en = "Point the tracker's cameras into the room"
 zh-Hans = "请将追踪器的摄像头朝向房间"
 zh-Hant = "請將追蹤器的相機朝向房間"
+ko = "트래커의 카메라를 방 안쪽으로 향하게 하세요"
 
 [move_slowly]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -213,6 +239,7 @@ ja = "ゆっくり|動かしてください"
 en = "Move the tracker more slowly"
 zh-Hans = "请慢慢移动"
 zh-Hant = "請慢慢移動"
+ko = "천천히 움직이세요"
 
 [tracking_lost]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -221,6 +248,7 @@ ja = "トラッカーが|位置を|見失いました"
 en = "The tracker lost track of its position"
 zh-Hans = "追踪器丢失了自己的位置"
 zh-Hant = "追蹤器失去了自己的位置"
+ko = "트래커가 자신의 위치를 놓쳤습니다"
 
 [hold_still_to_recover]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -229,6 +257,7 @@ ja = "胸の高さで、|トラッカーを|コンピューターに|向けて�
 en = "Hold the tracker at chest height, point it at your computer, and keep it still"
 zh-Hans = "请将追踪器举到胸口高度，朝向电脑，拿稳不要移动"
 zh-Hant = "請將追蹤器拿到胸口高度，朝向電腦，並拿穩不要移動"
+ko = "가슴 높이에서 트래커를 컴퓨터 쪽으로 향하게 들고 움직이지 마세요"
 
 [turn_right]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -237,6 +266,7 @@ ja = "右へ|90度|向きを|変えてください"
 en = "Turn 90\u00A0degrees to the right"
 zh-Hans = "请向右转 90\u00A0度"
 zh-Hant = "請向右轉 90\u00A0度"
+ko = "오른쪽으로 90도 도세요"
 
 [swing_tracker]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -245,6 +275,7 @@ ja = "トラッカーを|上、|下、|左、|右に|振ってください"
 en = "Swing the tracker up, down, left, and right"
 zh-Hans = "请上、下、左、右挥动追踪器"
 zh-Hant = "請將追蹤器往上、下、左、右揮動"
+ko = "트래커를 위, 아래, 왼쪽, 오른쪽으로 흔드세요"
 
 [map_absent]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -253,6 +284,7 @@ ja = "トラッカーマップが|ありません"
 en = "There's no tracking map"
 zh-Hans = "没有追踪地图"
 zh-Hant = "沒有追蹤地圖"
+ko = "트래킹 맵이 없습니다"
 
 [checking_previous_map]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -261,6 +293,7 @@ ja = "トラッカーマップが|残っているかを|確かめています"
 en = "Checking whether the tracking map is still there"
 zh-Hans = "正在确认追踪地图是否仍然存在"
 zh-Hant = "正在確認追蹤地圖是否還在"
+ko = "트래킹 맵이 남아 있는지 확인하고 있습니다"
 
 [map_unchanged]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -269,6 +302,7 @@ ja = "トラッカーマップは、|始める前のままです"
 en = "The tracking map is the same as before setup"
 zh-Hans = "追踪地图与开始前相同"
 zh-Hant = "追蹤地圖與開始前相同"
+ko = "트래킹 맵은 시작하기 전과 같습니다"
 
 [tracker_disconnected]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -277,6 +311,7 @@ ja = "トラッカーの|接続が|切れました"
 en = "The tracker disconnected"
 zh-Hans = "追踪器已断开连接"
 zh-Hant = "追蹤器已中斷連線"
+ko = "트래커의 연결이 끊어졌습니다"
 
 [hub_stopped_setup]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -285,6 +320,7 @@ ja = "VIVE Hubが|起動したので、|セットアップを|止めました"
 en = "Setup stopped because VIVE Hub started"
 zh-Hans = "VIVE Hub 已启动，因此追踪器设置已停止"
 zh-Hant = "VIVE Hub 已啟動，因此追蹤器設定已停止"
+ko = "VIVE Hub가 시작되어 트래커 설정을 중지했습니다"
 
 [dongle_fault_stopped_setup]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -293,6 +329,7 @@ ja = "ドングルとの|通信に|問題が起きたので、|セットアッ�
 en = "Setup stopped because of a problem communicating with the dongle"
 zh-Hans = "与接收器的通信出现问题，因此追踪器设置已停止"
 zh-Hant = "與接收器的通訊發生問題，因此追蹤器設定已停止"
+ko = "동글과의 통신에 문제가 생겨 트래커 설정을 중지했습니다"
 
 [dongle_removed_stopped_setup]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -301,6 +338,7 @@ ja = "ドングルが|外れたので、|セットアップを|止めました"
 en = "Setup stopped because the dongle was disconnected"
 zh-Hans = "接收器已断开连接，因此追踪器设置已停止"
 zh-Hant = "接收器已拔除，因此追蹤器設定已停止"
+ko = "동글이 분리되어 트래커 설정을 중지했습니다"
 
 [tracker_did_not_track]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -309,6 +347,7 @@ ja = "トラッカーが|位置を|出せませんでした"
 en = "The tracker couldn't find its position"
 zh-Hans = "追踪器无法确定自己的位置"
 zh-Hant = "追蹤器無法判斷自己的位置"
+ko = "트래커가 자신의 위치를 찾지 못했습니다"
 
 [point_camera_and_retry]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -317,6 +356,7 @@ ja = "トラッカーの|カメラを|部屋に|向けて、|もう一度やり�
 en = "Point the tracker's cameras into the room, then try again"
 zh-Hans = "请将追踪器的摄像头朝向房间，然后重试"
 zh-Hant = "請將追蹤器的相機朝向房間，然後再試一次"
+ko = "트래커의 카메라를 방 안쪽으로 향하게 한 후 다시 시도하세요"
 
 [tracking_did_not_recover]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -325,6 +365,7 @@ ja = "トラッカーが|位置を|取り戻せませんでした"
 en = "The tracker couldn't recover its position"
 zh-Hans = "追踪器无法重新找回自己的位置"
 zh-Hant = "追蹤器無法重新找回自己的位置"
+ko = "트래커가 자신의 위치를 되찾지 못했습니다"
 
 [setup_timed_out]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -333,6 +374,7 @@ ja = "セットアップが|時間内に|終わりませんでした"
 en = "Setup didn't finish in time"
 zh-Hans = "追踪器设置未在规定时间内完成"
 zh-Hant = "追蹤器設定未在時限內完成"
+ko = "트래커 설정이 제한 시간 안에 끝나지 않았습니다"
 
 [map_save_failed]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -341,6 +383,7 @@ ja = "トラッカーマップを|保存できませんでした"
 en = "Couldn't save the tracking map"
 zh-Hans = "无法保存追踪地图"
 zh-Hant = "無法儲存追蹤地圖"
+ko = "트래킹 맵을 저장하지 못했습니다"
 
 [not_enough_scan]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -349,6 +392,7 @@ ja = "スキャンが|足りないので、|トラッカーマップを|保存�
 en = "The tracking map wasn't saved because there wasn't enough scan data"
 zh-Hans = "扫描不足，因此未保存追踪地图"
 zh-Hant = "掃描不足，因此未儲存追蹤地圖"
+ko = "스캔이 부족하여 트래킹 맵을 저장하지 않았습니다"
 
 [quality_not_confirmed]
 place = "セットアップの結果。各面と全体の品質"
@@ -357,6 +401,7 @@ ja = "トラッカーマップの|品質を|確認できなかったので、|�
 en = "The tracking map wasn't saved because its quality couldn't be confirmed"
 zh-Hans = "无法确认追踪地图的质量，因此未保存"
 zh-Hant = "無法確認追蹤地圖品質，因此未儲存"
+ko = "트래킹 맵의 품질을 확인할 수 없어 저장하지 않았습니다"
 
 [setup_not_completed]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -365,6 +410,7 @@ ja = "セットアップを|完了できませんでした"
 en = "Couldn't complete setup"
 zh-Hans = "无法完成追踪器设置"
 zh-Hant = "無法完成追蹤器設定"
+ko = "트래커 설정을 완료하지 못했습니다"
 
 [restart_tracker_and_retry]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -373,6 +419,7 @@ ja = "トラッカーの電源を入れ直してから、やり直してくだ�
 en = "Turn the trackers off and on again, then try again"
 zh-Hans = "请关闭追踪器电源并重新打开，然后重试"
 zh-Hant = "請關閉追蹤器電源再重新開啟，然後再試一次"
+ko = "트래커의 전원을 껐다가 켜고 다시 시도하세요"
 
 [no_tracker_connected]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -381,6 +428,7 @@ ja = "トラッカーが接続されていません"
 en = "No trackers connected"
 zh-Hans = "没有已连接的追踪器"
 zh-Hant = "沒有已連線的追蹤器"
+ko = "연결된 트래커가 없습니다"
 
 [setup_could_not_start]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -389,6 +437,7 @@ ja = "セットアップを開始できませんでした"
 en = "Couldn't start setup"
 zh-Hans = "无法开始追踪器设置"
 zh-Hant = "無法開始追蹤器設定"
+ko = "트래커 설정을 시작하지 못했습니다"
 
 [quality_good]
 place = "セットアップの結果。各面と全体の品質"
@@ -397,6 +446,7 @@ ja = "良好"
 en = "Good"
 zh-Hans = "良好"
 zh-Hant = "良好"
+ko = "좋음"
 
 [quality_fair]
 place = "セットアップの結果。各面と全体の品質"
@@ -405,6 +455,7 @@ ja = "普通"
 en = "Fair"
 zh-Hans = "一般"
 zh-Hant = "普通"
+ko = "보통"
 
 [quality_poor]
 place = "セットアップの結果。各面と全体の品質"
@@ -413,6 +464,7 @@ ja = "悪い"
 en = "Poor"
 zh-Hans = "较差"
 zh-Hant = "不佳"
+ko = "나쁨"
 
 [quality_unknown]
 place = "セットアップの結果。各面と全体の品質"
@@ -421,6 +473,7 @@ ja = "分からない"
 en = "Unknown"
 zh-Hans = "未知"
 zh-Hant = "未知"
+ko = "알 수 없음"
 
 [step_upcoming]
 place = "セットアップ画面の上部。手順の名前と進み具合"
@@ -429,6 +482,7 @@ ja = "これから"
 en = "Not started"
 zh-Hans = "未开始"
 zh-Hant = "尚未開始"
+ko = "시작 전"
 
 [step_current]
 place = "セットアップ画面の上部。手順の名前と進み具合"
@@ -437,6 +491,7 @@ ja = "進行中"
 en = "In progress"
 zh-Hans = "进行中"
 zh-Hant = "進行中"
+ko = "진행 중"
 
 [step_stopped]
 place = "セットアップ画面の上部。手順の名前と進み具合"
@@ -445,6 +500,7 @@ ja = "中断"
 en = "Stopped"
 zh-Hans = "已中断"
 zh-Hant = "已中斷"
+ko = "중단됨"
 
 [step_accessible]
 place = "セットアップ画面。手順に沿った説明と案内"
@@ -454,6 +510,7 @@ ja = "{number} {step} {state}"
 en = "Step {number}: {step}, {state}"
 zh-Hans = "第\u00A0{number}\u00A0步：{step}，{state}"
 zh-Hant = "第\u00A0{number}\u00A0步：{step}，{state}"
+ko = "{number}단계: {step}, {state}"
 
 [scan_summary]
 place = "セットアップの結果。図の上"
@@ -463,6 +520,7 @@ ja = "スキャンの結果：{quality}"
 en = "Scan result: {quality}"
 zh-Hans = "扫描结果：{quality}"
 zh-Hant = "掃描結果：{quality}"
+ko = "스캔 결과: {quality}"
 
 [distance_about_150_cm]
 place = "セットアップの説明図。人物とコンピューターの下"
@@ -471,6 +529,7 @@ ja = "約150cm"
 en = "About 150\u00A0cm (5\u00A0ft)"
 zh-Hans = "约\u00A0150\u00A0厘米"
 zh-Hant = "約\u00A0150\u00A0公分"
+ko = "약\u00A0150cm"
 
 [height_minimum_120_cm]
 place = "セットアップの説明図。人物の横"
@@ -479,3 +538,4 @@ ja = "120cm以上"
 en = "120\u00A0cm+"
 zh-Hans = "120\u00A0厘米+"
 zh-Hant = "120\u00A0公分+"
+ko = "120cm+"
