@@ -12,13 +12,17 @@ methods differ only in the prior of the acceleration-term estimate (calib-staged
 - hist:         the #1130 revision (adaptive.py): a Huber centre weighted by the standard
                 errors, the width from the night-to-night sd and the error of the centre,
                 and a map change cue that clears the history (the "map" scenarios)
+- hist-carry:   #1326 (3.9): as hist, but the clear at the cue keeps the centre of the
+                cleared history as one wide value (sd between maps 3%)
+- carry-fixed:  #1326 (3.9), not adopted: as hist, but the clear keeps the centre with a
+                fixed width of 3% until the new map has 3 entries
 - oracle:       the true scale of the night (a lower bound)
 
 The history never uses the post-completion interval (D-325).  The post-completion interval
 of every attempt is used for scoring only (walkthrough.md 4.3.9, synth.overlap_rms).
 
 The rule values below were fixed in calib-history.md before this script was run; they
-were not chosen from its output.  The same holds for the values of adaptive.py (#1130).
+were not chosen from its output.  The same holds for the values of adaptive.py (#1130, #1326).
 
 Usage: python3 -I history_synth.py [--sequences N] [--workers W] [--json FILE] [--scenarios I,J]
 Random numbers come from numpy.random.RandomState seeded by (scenario, sequence, attempt).
@@ -68,8 +72,15 @@ SCENARIOS = [
     ("1.07 -> 1.00 scale n0.5", 1.07, 1.00, 0.0025, 0.005, False),
     ("1.00 -> 1.07 map n0.5", 1.00, 1.07, 0.0025, 0.005, True),
     ("1.00 -> 1.07 scale n0.5", 1.00, 1.07, 0.0025, 0.005, False),
+    # #1326 (5.5): the map is rebuilt; the scale after it is the scale before times
+    # (1 + sd * normal), drawn per sequence ("random", sd)
+    ("1.045 -> random 2% map n0.5", 1.045, ("random", 0.02), 0.0025, 0.005, True),
+    ("1.045 -> random 4% map n0.5", 1.045, ("random", 0.04), 0.0025, 0.005, True),
+    ("1.00 -> random 2% map n0.5", 1.00, ("random", 0.02), 0.0025, 0.005, True),
 ]
-METHODS = ["accel-5", "hist-2", "hist-3", "hist-5", "hist-3-plain", "hist", "oracle"]
+METHODS = ["accel-5", "hist-2", "hist-3", "hist-5", "hist-3-plain", "hist", "hist-carry",
+           "carry-fixed", "oracle"]
+CARRY_FIXED_SD = 0.03       # 3.9: the width of the form that was not adopted
 
 
 def eligible(s_hat, se_used):
@@ -122,8 +133,14 @@ def sequence(args):
     si, q = args
     name, s_before, s_after, coef, night_sd, cue = SCENARIOS[si]
     rng_night = np.random.RandomState(20261215 + 100000 * si + 1000 * q)
+    if isinstance(s_after, tuple):
+        # a stream of its own, so that the earlier scenarios keep their numbers
+        rng_map = np.random.RandomState(20261229 + 100000 * si + 1000 * q)
+        s_after = s_before * (1.0 + s_after[1] * rng_map.normal())
     hist = {"rules": History(True), "plain": History(False)}
     adaptive = ad.AdaptiveHistory()
+    carrying = ad.AdaptiveHistory()
+    fixed = None                # carry-fixed: the centre kept at the clear
     rows = []
     for night in range(NIGHTS):
         base = s_after if night >= CHANGE_NIGHT else s_before
@@ -151,6 +168,17 @@ def sequence(args):
             p_adaptive = None if map_changed else adaptive.prior()
             scales["hist"] = (shrink_to(p_adaptive[0], s_hat, se_used, p_adaptive[1]) if p_adaptive is not None
                               else shrink_to(1.0, s_hat, se_used, TAU_DEFAULT))
+            if map_changed:
+                # 3.9: the first attempt on the new map already uses the carried centre
+                raw = adaptive.raw_prior()
+                fixed = raw[0] if raw is not None else None
+                carrying.clear(carry=True)
+            p_carry = carrying.prior()
+            scales["hist-carry"] = (shrink_to(p_carry[0], s_hat, se_used, p_carry[1]) if p_carry is not None
+                                    else shrink_to(1.0, s_hat, se_used, TAU_DEFAULT))
+            scales["carry-fixed"] = (shrink_to(fixed, s_hat, se_used, CARRY_FIXED_SD)
+                                     if fixed is not None and (map_changed or len(adaptive.entries) < 3)
+                                     else scales["hist"])
             res = {}
             for m in METHODS:
                 T = cr.final_transform(att, st1, scales[m])
@@ -164,6 +192,7 @@ def sequence(args):
                 for h in hist.values():
                     h.add(s_hat, se_used)
                 adaptive.add(s_hat, se_used)
+                carrying.add(s_hat, se_used)
             rows.append({"night": night, "k": k, "s_true": s_true, "s_hat": s_hat, "se_used": se_used,
                          "centre": c_rules, "centre_plain": c_plain, "eligible": ok, "methods": res,
                          "adaptive_prior": p_adaptive})
@@ -181,6 +210,13 @@ def stability(seqs, m):
         sds.append(v.std(ddof=1))
         diffs.append(np.abs(np.diff(v)).mean())
     return f"{np.mean(sds) * 100:4.2f}% {np.mean(diffs) * 100:4.2f}%"
+
+
+def step_after_map(seqs, m):
+    """Mean |difference| of the used scale between the first two attempts on the new map."""
+    pick = [[r["methods"][m]["scale_err"] * r["s_true"] + r["s_true"] for r in s["rows"]
+             if r["night"] == CHANGE_NIGHT] for s in seqs]
+    return f"{np.mean([abs(b - a) for a, b in pick]) * 100:4.2f}%"
 
 
 def table(results, scenarios):
@@ -218,6 +254,8 @@ def table(results, scenarios):
                        ("change: 2nd attempt", lambda r: r["night"] == CHANGE_NIGHT and r["k"] == 1),
                        ("night 5", lambda r: r["night"] == CHANGE_NIGHT + 1),
                        ("nights 6-7", lambda r: r["night"] >= CHANGE_NIGHT + 2)]
+            out.append("used scale, mean |difference| of the first two attempts after the change: "
+                       + ", ".join(f"{m} {step_after_map(seqs, m)}" for m in METHODS if m != "oracle"))
         out.append("| group | " + " | ".join(METHODS) + " |")
         out.append("|---|" + "---|" * len(METHODS))
         for label, pred in groups:
