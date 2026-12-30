@@ -11,7 +11,8 @@ Reads the motion record of one session (motion-record.md 4) and prints one row p
 - the same after undoing the jump as one rotation about the vertical plus a shift.
 
 "now" is resume_guard as implemented (unlearned-posture.md 3.6), "new" the condition of
-wrong-return.md 3.2.  "stayed" / "came_back" is read from the offsets only, never from the
+wrong-return.md 3.2.  Both judge each return against the last pose before its own loss; the
+place that a suspicion keeps over further losses is not replayed.  "stayed" / "came_back" is read from the offsets only, never from the
 two rules, so that the rules can be counted against it.
 
 The output holds times, distances and angles only, never a position.  The limits below were
@@ -35,7 +36,7 @@ import tempfile
 import time
 
 S = 1_000_000
-GAP_US = S                  # poses further apart are a gap, as in learning.rs
+GAP_US = S                  # poses this far apart are a gap, as in learning.rs
 LONGEST_US = 60 * S         # longer losses are not judged
 SETTLE_US = S               # tracking has to last this long before the position is read
 JUMP_M = 0.20               # resume_jump_m
@@ -126,6 +127,7 @@ class Tracker:
         self.track = []             # (t, position, rotation)
         self.returns = []
         self.short = []             # when a loss of at most 1.5 s began
+        self.anew = []              # when it was in status 3
         self.last = None            # time of the last pose
         self.since = None           # start of the present run of tracked poses
         self.before = None          # the last settled pose
@@ -134,20 +136,19 @@ class Tracker:
         self.turn = None            # largest turn of the loss away from `before`
         self.first_turn = None
         self.kind = None
-        self.wrecked = None         # why this return cannot be judged
 
     def lose(self, t, kind):
         if self.lost_at is None:
             self.lost_at, self.kind = t, kind
         self.since = None
 
-    def forget(self, t):
+    def forget(self):
         """The transform changed or the tracker started anew: nothing to compare with."""
         self.before, self.lost_at, self.since = None, None, None
         self.lost_q, self.turn, self.first_turn, self.kind = None, None, None, None
 
     def pose(self, t, status, p, q):
-        if self.last is not None and t - self.last > GAP_US:
+        if self.last is not None and t - self.last >= GAP_US:
             self.lose(self.last, "gap")
         self.last = t
         if status == 4:
@@ -157,9 +158,12 @@ class Tracker:
                 if self.before:
                     self.turn = max(self.turn or 0.0, angle_deg(self.before[2], q))
             return
-        if status != 2:             # it starts anew, and its rotation is not of this map
-            self.lose(t, "restart")
-            self.kind = "restart"
+        if status == 3:             # it starts anew: the product drops the comparison as well
+            self.forget()
+            self.anew.append(t)
+            return
+        if status != 2:             # no pose, but what came before stays, as in learning.rs
+            self.lose(t, "other")
             return
         if p is None or q is None:
             return
@@ -211,7 +215,7 @@ def load(source):
             if transform is not None and now != transform:      # each segment repeats it
                 limits.append(t)
                 for tracker in trackers.values():
-                    tracker.forget(t)
+                    tracker.forget()
             transform = now
         elif kind == "est" and row.get("event") in ("runaway", "recover", "tracked"):
             stops.append((t, row.get("dev"), row["event"]))
@@ -286,7 +290,7 @@ def analyse(source):
         halts = stopped(stops, dev)
         halted = lambda t: any(a <= t <= b for a, b in halts)
         track = [s for s in tracker.track if not halted(s[0])]
-        around = [t for t in limits]
+        around = sorted(limits + tracker.anew)
         for i, r in enumerate(tracker.returns):
             b, a = r["before"], r["after"]
             if halted(b[0]) or halted(a[0]):
@@ -302,7 +306,6 @@ def analyse(source):
             moves = ([hmd] if hmd is not None else []) + others
             still = bool(moves) and max(moves) < STILL_M
             turn = angle_deg(b[2], a[2])
-            measured = r["turn_loss"] if r["kind"] == "loss" else None
             row = {
                 "dev": dev, "at_s": r["lost"] / S, "wall_ms": wall and wall + r["lost"] // 1000,
                 "kind": r["kind"], "length_s": (r["back"] - r["lost"]) / S,
@@ -311,8 +314,8 @@ def analyse(source):
                 "others_m": max(others) if others else None, "still": still,
                 "now": (math.hypot(*jump) > JUMP_M and still and turn < TURN_DEG
                         and (r["turn_loss"] or 0.0) < TURN_DEG),
-                "new": (math.hypot(*jump) > JUMP_M and still and r["kind"] != "restart"
-                        and (turn if measured is None else measured) < TURN_DEG),
+                "new": (math.hypot(*jump) > JUMP_M and still
+                        and (turn if r["turn_loss"] is None else r["turn_loss"]) < TURN_DEG),
                 "cycle": next((k for k in range(1, 5) for t in tracker.short
                                if abs((r["lost"] - t) / S - k * CYCLE_S) <= k * CYCLE_TOLERANCE_S
                                and r["back"] - r["lost"] <= SHORT_US), None),
@@ -369,7 +372,7 @@ def listing(report, everything):
 
 def summary(report):
     cm = lambda v: f"{v * 100:.1f}"
-    still = sorted(r["jump_m"] for r in report if r["still"] and r["kind"] != "restart")
+    still = sorted(r["jump_m"] for r in report if r["still"])
     print(f"returns {len(report)}, with everything else still {len(still)}")
     if still:
         at = lambda q: cm(still[min(len(still) - 1, int(q * len(still)))])
@@ -432,8 +435,9 @@ def session(wrong=None, wrong_from=None, wrong_to=None, losses=(), hold=None, tu
             tq = mul(yaw(turn_in_loss * (t - lost[0]) / lost[1]), q)
             torso = held
         held = torso
-        if not (lost and len(lost) > 2):        # a gap has no poses at all
-            out.append({"type": "pose", "t": us + 3, "dev": 0, "st": 4 if lost else 2,
+        status = (lost[2] if len(lost) > 2 else 4) if lost else 2
+        if status != "gap":                     # a gap has no poses at all
+            out.append({"type": "pose", "t": us + 3, "dev": 0, "st": status,
                         "out": {"s": 0, "p": torso, "q": tq}})
         out.append({"type": "pose", "t": us + 5, "dev": 1, "st": 2, "out": {"s": 0, "p": foot, "q": q}})
     return out
@@ -468,6 +472,23 @@ def self_test():
     gap = one(losses=[(400, 3, "gap")], hold=quiet, wrong=up, wrong_from=400)
     assert gap["kind"] == "gap" and gap["now"] and gap["new"], gap
     assert not analyse(session(losses=[(400, 70)], hold=(395, 480)))
+    # poses exactly 1 s apart are a gap
+    for apart, expected in ((S - 1, 0), (S, 1), (S + 1, 1)):
+        tracker, still = Tracker(), (1.0, 0.0, 0.0, 0.0)
+        for i in range(20):
+            tracker.pose(i * S // 10, 2, (0.0, 1.0, 0.0), still)
+        for i in range(20):
+            tracker.pose(19 * S // 10 + apart + i * S // 10, 2, (0.0, 1.27, 0.0), still)
+        assert len(tracker.returns) == expected, (apart, tracker.returns)
+    # status 3 drops the comparison, also in the middle of a loss; other statuses do not
+    for losses in ([(400, 0.5, 3)], [(400, 0.5), (400.5, 0.5, 3)], [(400, 0.5, 3), (400.5, 0.5)]):
+        found = analyse(session(losses=losses, hold=quiet, wrong=up, wrong_from=400))
+        assert not [r for r in found if r["now"] or r["new"] or r["at_s"] >= 399], found
+    other = one(losses=[(400, 0.5, -1)], hold=quiet, wrong=up, wrong_from=400)
+    assert other["kind"] == "other" and other["now"] and other["new"], other
+    # and it ends the comparison with the usual place
+    again = analyse(session(losses=[(400, 0.5), (430, 0.5, 3)], hold=quiet, wrong=up, wrong_from=400))
+    assert [round(r["watched_s"], 1) for r in again if r["new"]] == [28.5], again
     # another calibration ends what can be compared
     cut = one(losses=[(400, 0.5)], hold=quiet, wrong=up, wrong_from=400, calibrated_at=430)
     assert cut["watched_s"] < 30 and cut["label"] == "stayed", cut
@@ -485,7 +506,7 @@ def self_test():
             fh.writelines(json.dumps(r) + "\n" for r in
                           session(losses=[(400, 0.5)], hold=quiet, wrong=up, wrong_from=400))
         assert [r["label"] for r in analyse(rows(folder)) if r["new"]] == ["stayed"]
-    print("self-test passed: 11 sessions, 1 file")
+    print("self-test passed: 16 sessions, 1 file")
 
 
 def main():
