@@ -19,8 +19,10 @@ python3 -I docs/design/space-change/space_step.py --self-test
 python3 -I docs/design/space-change/space_step.py <セッションのフォルダー>
 python3 -I docs/design/space-change/headset_check.py --self-test
 python3 -I docs/design/space-change/headset_check.py --synthetic
-python3 -I docs/design/space-change/headset_check.py <夜 1 のフォルダー> <夜 2 のフォルダー> ...
+python3 -I docs/design/space-change/headset_check.py <夜 1 のフォルダー> <夜 2 のフォルダー>@00:42-00:49 ...
 ```
+
+- `headset_check.py` で除く時間は、フォルダーの後ろに `@HH:MM-HH:MM` を付けて渡す（PC の時刻。終わりの分は除かない。`,` で並べられる）。その時間の見本は、学習にも決定にも使わない。
 
 `headset_check.py` の欄（1 行が 1 回の決定）:
 

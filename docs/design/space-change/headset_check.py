@@ -21,7 +21,10 @@ fixed in space-change.md before any real record was read by this script.
 
 This is a design reference (Python 3, standard library only), not the product code.
 
-Usage: python3 -I headset_check.py NIGHT_FOLDER NIGHT_FOLDER...
+Usage: python3 -I headset_check.py NIGHT NIGHT...
+       NIGHT is a folder, or FOLDER@HH:MM-HH:MM[,HH:MM-HH:MM...] to leave out these times of
+       the PC's clock (up to the start of the last minute), when a tracker or the transform
+       is known to have been wrong.  Nothing is learned or judged then.
        python3 -I headset_check.py --self-test
        python3 -I headset_check.py --synthetic [KIND...]    (the counts of space-change.md 3.11)
 """
@@ -308,9 +311,33 @@ def torso(head, tracks):
     return best if votes[best] >= 0.9 * sum(votes.values()) else None
 
 
-def night(source, model):
+def left_out(text):
+    """"00:42-00:49,..." as minutes of the day."""
+    out = []
+    for part in text.split(","):
+        m = re.fullmatch(r"(\d?\d):(\d\d)-(\d?\d):(\d\d)", part)
+        if not m:
+            raise SystemExit(f"not a time to leave out: {part}")
+        a, b, c, d = map(int, m.groups())
+        out.append((60 * a + b, 60 * c + d))
+    return out
+
+
+def night(source, model, without=()):
     """Returns (record of this night or None, decisions with `model`)."""
     head, tracks, fresh, wall = load(source)
+    if without and wall is None:
+        raise SystemExit("the record has no clock time, so nothing can be left out")
+    known = {}
+
+    def skipped(t):
+        minute = (wall * 1000 + t) // (60 * S)
+        if minute not in known:
+            c = time.localtime(minute * 60)
+            now = 60 * c.tm_hour + c.tm_min
+            known[minute] = any(a <= now < b if a <= b else now >= a or now < b
+                                for a, b in without)
+        return known[minute]
     dev = torso(head, tracks)
     if dev is None:
         return None, []
@@ -328,6 +355,11 @@ def night(source, model):
             while starts and t >= starts[0]:
                 starts.pop(0)
             check, begun, first = Check(), t, True
+        if without and skipped(t):
+            check, begun = Check(), None
+            continue
+        if begun is None:
+            begun, first = t, False
         h = nearest(head, t, S // 10)
         if not h:
             continue
@@ -490,7 +522,19 @@ def self_test():
             fh.writelines(json.dumps(r) + "\n" for r in source)
         _, found = night(rows(folder), model)
     assert [round(f["at"] / S) for f in found if f["first"]] == [1, 360, 721], found
-    print("self-test passed: 12 sessions, 1 file")
+    # a wrong time that is left out does not count
+    source[0]["started_wall_ms"] = 1_700_000_000_000 // 60_000 * 60_000
+    c = [time.localtime(source[0]["started_wall_ms"] / 1000 + 60 * m) for m in (8, 14)]
+    text = "-".join(f"{x.tm_hour}:{x.tm_min:02d}" for x in c)
+    for row in source:
+        if row.get("st") == 2 and 480 * S <= row["t"] < 840 * S:
+            row["out"]["p"] = (row["out"]["p"][0] + 0.27, *row["out"]["p"][1:])
+    _, everything = night(source, model)
+    _, found = night(source, model, left_out(text))
+    assert not all(f["moved"]["none"] for f in everything)
+    assert found and all(f["moved"]["none"] for f in found), found
+    assert not [f for f in found if f["at"] < 840 * S < f["at"] + f["after_s"] * S], found
+    print("self-test passed: 13 sessions, 1 file")
 
 
 def main():
@@ -503,7 +547,9 @@ def main():
         raise SystemExit(__doc__)
     model, total = None, []
     for i, path in enumerate(args, 1):
-        record, found = night(rows(path), model)
+        times = re.search(r"@([\d:,-]+)$", path)
+        without = left_out(times[1]) if times else ()
+        record, found = night(rows(path[:times.start()] if times else path), model, without)
         print(f"# night {i}: " + ("no torso tracker" if record is None and not found else
                                   "nothing learned" if record is None else f"learned {record.n}"))
         if found:
