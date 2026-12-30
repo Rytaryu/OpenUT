@@ -6,6 +6,7 @@ See docs/design/unlearned-posture.md, 5.8 and 8.
 """
 
 import argparse
+import io
 import json
 import statistics
 import sys
@@ -20,6 +21,7 @@ FIXED = [
 EACH = ["recover", "ridge_s", "joint_s", "still_s", "ood_s", "stop_s"]
 SAME_CM = 2.0
 CAUSE_CM = 5.0
+NEAR_CM = 20.0
 
 
 def number(text):
@@ -145,11 +147,12 @@ def read(text):
 def least_weight(hold, error, ridge):
     """The least share of the held position that explains `error`.
 
-    |w·H + (1−w)·R| ≤ w|H| + (1−w)|R|, so w ≥ (E − R) / (H − R).
+    |w·H + (1−w)·R| ≤ w|H| + (1−w)|R|, so w ≥ (E − R) / (H − R). Holds only
+    when the mix is of these two and `ridge` is the error of its own ridge.
     """
-    if None in (hold, error, ridge) or hold <= ridge or error <= ridge:
+    if None in (hold, error, ridge) or not ridge < error <= hold:
         return None
-    return min(1.0, (error - ridge) / (hold - ridge))
+    return (error - ridge) / (hold - ridge)
 
 
 def median(values):
@@ -157,17 +160,49 @@ def median(values):
     return f"{statistics.median(values):.1f}" if values else "-"
 
 
-def compare(rows, name, base):
+def gap(a, b):
+    """a − b. The inputs have one decimal, and 1.3 − 3.3 is not −2.0."""
+    return round(a - b, 1)
+
+
+def paired(rows, name, base):
+    """The errors of both on the losses where both have one."""
     pairs = [(r["errors"][name], r["errors"][base]) for r in rows]
-    pairs = [(a, b) for a, b in pairs if a is not None and b is not None]
-    better = sum(a <= b - SAME_CM for a, b in pairs)
-    worse = sum(a >= b + SAME_CM for a, b in pairs)
+    return [(a, b) for a, b in pairs if a is not None and b is not None]
+
+
+def better_worse(pairs):
+    gaps = [gap(a, b) for a, b in pairs]
+    return sum(g <= -SAME_CM for g in gaps), sum(g >= SAME_CM for g in gaps)
+
+
+def compare(rows, name, base):
+    pairs = paired(rows, name, base)
+    better, worse = better_worse(pairs)
     return f"{median([a for a, _ in pairs])} ({better}/{worse})"
+
+
+def totals(rows, base, out):
+    """What NP-6 needs, each variant against `base` on the same losses."""
+    near = f"{NEAR_CM:g}cm以内"
+    print(f"方式ごとの合計。{base} と両方に値がある回だけを数える。{NEAR_CM:g} cm ちょうどは「以内」に入れる。", file=out)
+    print(
+        "方式", "有効な回数", "中央値", f"{base} の中央値", near, f"{base} の{near}",
+        f"{SAME_CM:g}cm以上良い", f"{SAME_CM:g}cm以上悪い", sep="\t", file=out,
+    )
+    for name in rows[0]["errors"]:
+        pairs = paired(rows, name, base)
+        sides = list(zip(*pairs)) or [(), ()]
+        print(
+            name, len(pairs), *map(median, sides),
+            *(sum(v <= NEAR_CM for v in side) for side in sides), *better_worse(pairs),
+            sep="\t", file=out,
+        )
 
 
 def tables(rows, base, out):
     names = list(rows[0]["errors"])
-    print("中央値（cm）。括弧は、" + base + f" より {SAME_CM:g} cm 以上良い回数/悪い回数。", file=out)
+    print("\n中央値（cm）。括弧は、" + base + f" より {SAME_CM:g} cm 以上良い回数/悪い回数。", file=out)
     print("分け方\t区分\t回数\t固定\t" + "\t".join(names), file=out)
     for split in ["すべて", *rows[0]["splits"]]:
         groups = {}
@@ -182,45 +217,102 @@ def tables(rows, base, out):
 
 
 def causes(rows, base, check, pure, out):
-    """Why `check` is worse than `base`, from what the ridge alone does."""
+    """Why `check` is worse than `base`, from what the ridge alone does.
+
+    Without `pure` nothing tells the error of the ridge: `used` is what ran
+    longest, which need not be what ran last, right before the recovery.
+    """
     names = list(rows[0]["errors"])
     if check not in names:
         print(f"\n方式 {check} がないので、悪くなった回は調べません", file=out)
         return
+
+    def bad(row, name):
+        return gap(row["errors"][name], row["errors"][base]) >= CAUSE_CM
+
     worse = [
         r for r in rows
-        if None not in (r["errors"][base], r["errors"][check])
-        and r["errors"][check] >= r["errors"][base] + CAUSE_CM
+        if None not in (r["errors"][base], r["errors"][check]) and bad(r, check)
     ]
     print(f"\n{check} が {base} より {CAUSE_CM:g} cm 以上悪い回: {len(worse)}", file=out)
     if pure in names:
-        hold = sum(r["errors"][pure] < r["errors"][base] + CAUSE_CM for r in worse)
+        known = [r for r in worse if r["errors"][pure] is not None]
+        both = sum(bad(r, pure) for r in known)
         print(
-            f"{pure} は悪くない（p_L の重み）: {hold}、"
-            f"{pure} も悪い（範囲の外のリッジ回帰）: {len(worse) - hold}", file=out,
+            f"{pure} は悪くない（p_L の重み）: {len(known) - both}、"
+            f"{pure} も悪い（範囲の外のリッジ回帰）: {both}、"
+            f"{pure} の値がない: {len(worse) - len(known)}", file=out,
+        )
+        print(
+            f"重みの下限は、{check} の中のリッジ回帰の差が {pure} の差と同じだと仮定した値です", file=out,
         )
     else:
-        print(
-            f"方式 {pure} がないので、原因は分けません。重みの下限は、{base} が"
-            f"リッジ回帰をいちばん長く使った回だけ、{base} の誤差で計算します", file=out,
-        )
-    print("回\t固定\t" + "\t".join(names) + f"\t{base} でいちばん長く使ったもの\tp_L の重みの下限", file=out)
+        print(f"方式 {pure} がないので、原因を分けず、重みの下限も計算しません", file=out)
+    print("回\t固定\t" + "\t".join(names) + f"\t{base} で合計の時間がいちばん長いもの\tp_L の重みの下限", file=out)
     for row in worse:
         errors = row["errors"]
-        used = row["used"].get(base, "-")
-        ridge = errors[pure] if pure in names else errors[base] if used == "ridge" else None
-        weight = least_weight(row["hold"], errors[check], ridge)
+        weight = least_weight(row["hold"], errors[check], errors.get(pure))
         print(
             row["label"], row["hold"], *(errors[n] for n in names),
-            used, "-" if weight is None else f"{weight:.2f}",
+            row["used"].get(base, "-"), "-" if weight is None else f"{weight:.2f}",
             sep="\t", file=out,
         )
+
+
+def made_up(hold, **errors):
+    """A report of `--json`. The ridge runs 19 s of each loss, then the joint 1 s."""
+    ran = {"ridge_s": 19.0, "joint_s": 1.0, "still_s": 0.0, "ood_s": 0.0, "stop_s": 0.0}
+    return json.dumps({"losses": [
+        {
+            "night": 1, "part": "foot", "start_s": 100.0 + 30 * i, "length_s": 20.0,
+            "end": "recovered", "far": False, "fast": False, "turned_deg": 60.0,
+            "others_s": {"zero": 20.0, "one": 0.0, "two_or_more": 0.0},
+            "posture_s": {"low": 20.0}, "hold_cm": hold,
+            "variants": {n: {"recover_cm": e, **ran} for n, e in zip(errors, row)},
+        }
+        for i, row in enumerate(zip(*errors.values()))
+    ]})
+
+
+def printed(table, *arguments):
+    out = io.StringIO()
+    table(*arguments, out)
+    return [line.split("\t") for line in out.getvalue().splitlines()]
+
+
+def self_test_counts():
+    """Same median and same better/worse, but not as many within 20 cm."""
+    rows = {}
+    for name, errors in (("all", [19.0] * 10), ("some", [19.0] * 6 + [21.0] * 4)):
+        rows[name] = read(made_up(60.0, s1f=[20.0] * 10, lev=errors))
+    assert printed(tables, rows["all"], "s1f") == printed(tables, rows["some"], "s1f")
+    last = {name: printed(totals, r, "s1f")[-1] for name, r in rows.items()}
+    assert last["all"] == "lev 10 19.0 20.0 10 10 0 0".split()
+    assert last["some"] == "lev 10 19.0 20.0 6 10 0 0".split()
+    # 20.0 is within and 20.1 is not. A loss without a value counts for neither.
+    rows = read(made_up(60.0, s1f=[20.0, 20.1, 3.3, 5.0], lev=[20.1, 20.0, 1.3, None]))
+    assert printed(totals, rows, "s1f")[-2:] == [
+        "s1f 4 12.5 12.5 3 3 0 0".split(), "lev 3 20.0 20.0 2 2 1 0".split(),
+    ]
+
+
+def self_test_causes():
+    """The joint ran last, so the 10 cm of s1f is not the error of the ridge."""
+    mixed = 0.1 * 100.0 + 0.9 * 50.0
+    rows = read(made_up(100.0, s1f=[10.0], lev=[mixed]))
+    assert rows[0]["used"]["s1f"] == "ridge"
+    assert printed(causes, rows, "s1f", "lev", "pure")[-1][-2:] == ["ridge", "-"]
+    rows = read(made_up(100.0, s1f=[10.0] * 3, lev=[mixed] * 3, pure=[50.0, 14.9, None]))
+    lines = printed(causes, rows, "s1f", "lev", "pure")
+    assert [line[-1] for line in lines[-3:]] == ["0.10", "0.47", "-"]
+    assert lines[2] == ["pure は悪くない（p_L の重み）: 1、pure も悪い（範囲の外のリッジ回帰）: 1、pure の値がない: 1"]
 
 
 def self_test():
     assert [band(v, [20, 50], "cm") for v in (19.9, 20, 50)] == ["<20cm", "20-50cm", ">=50cm"]
     assert abs(least_weight(113.0, 51.0, 7.6) - 0.4118) < 1e-4
     assert least_weight(5.0, 9.0, 7.0) is None and least_weight(90.0, 6.0, 7.0) is None
+    assert least_weight(90.0, 91.0, 7.0) is None
     fixed = "2 B / 2 foot 983.0 19.6 recovered 0.0 19.6 0.0 19.6 0.0 0.0 0.0 0.0 true 69.0 1.5 0.9 false 60.0 90.0"
     each = " 10.0 17.7 0.0 0.4 1.6 0.0 50.0 19.3 0.0 0.4 0.0 0.0 11.0 19.3 0.0 0.4 0.0 0.0"
     far = fixed.replace("0.9 false", "0.9 true")
@@ -248,6 +340,8 @@ def self_test():
     lines = "\n".join(map(json.dumps, [interval, {**interval, "motion": "still"}, {"type": "fit"}]))
     assert [r["splits"]["固定の差"] for r in read(lines)] == [">=50cm"]
     assert len(read(json.dumps(interval))) == 1
+    self_test_counts()
+    self_test_causes()
     print("self-test ok")
 
 
@@ -274,6 +368,7 @@ def main():
             sys.exit(f"{path}: 集計できる喪失がありません")
         if args.base not in rows[0]["errors"]:
             sys.exit(f"{path}: 方式 {args.base} がありません（{'、'.join(rows[0]['errors'])}）")
+        totals(rows, args.base, sys.stdout)
         tables(rows, args.base, sys.stdout)
         causes(rows, args.base, args.check, args.pure, sys.stdout)
 
