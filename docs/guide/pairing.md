@@ -1,3 +1,5 @@
+日本語 | [English](en/pairing.md)
+
 # ペアリング
 
 このページでは、VIVE Ultimate Tracker をドングル（VIVE Wireless Dongle）にペアリング（無線で接続登録）する手順と、ペアリングを解除する手順を説明します。1 つのドングルに最大 5 台までペアリングできます。
