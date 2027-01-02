@@ -204,7 +204,7 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options
         jobs: 1,
         paths: Vec::new(),
         json: false,
-        params: Params::default(),
+        params: Params::tracking_defaults(),
         runaway: false,
         overrides: BTreeMap::new(),
         variants: Vec::new(),

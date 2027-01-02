@@ -239,6 +239,20 @@ impl fmt::Display for ParameterError {
 impl std::error::Error for ParameterError {}
 
 impl Params {
+    /// Defaults for live and replayed tracking. Fixed evaluation classifiers
+    /// keep using `Default` so their reference labels stay comparable.
+    pub fn tracking_defaults() -> Self {
+        Self {
+            outlier_keep: 1.0,
+            loss_solve: 1.0,
+            prior_early: 1.0,
+            torso_far: 1.0,
+            floor_self: 1.0,
+            resume_guard: 1.0,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn uses_loss_variance(&self) -> bool {
         self.ood_mix != 0.0 || self.leg == 1.0 || self.torso_est == 1.0
     }

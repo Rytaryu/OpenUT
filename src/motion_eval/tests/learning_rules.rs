@@ -37,13 +37,19 @@ fn output(path: &Path, extra: &[&str]) -> String {
     text
 }
 
+fn output_with_legacy_rules(path: &Path, extra: &[&str]) -> String {
+    let mut args = legacy_learning_args().collect::<Vec<_>>();
+    args.extend_from_slice(extra);
+    output(path, &args)
+}
+
 #[test]
 fn learning_rules_are_reported_only_by_the_variants_which_use_them() {
     let fixture = Fixture::new(&rows());
     let label = "学習の決まり: ";
-    assert!(!output(&fixture.0, &[]).contains(label));
-    assert!(!output(&fixture.0, &["--json"]).contains("learning_rules"));
-    let text = output(&fixture.0, &["--set", "resume_guard=1"]);
+    assert!(!output_with_legacy_rules(&fixture.0, &[]).contains(label));
+    assert!(!output_with_legacy_rules(&fixture.0, &["--json"]).contains("learning_rules"));
+    let text = output(&fixture.0, &[]);
     // The tracker and the total.
     assert_eq!(text.matches(label).count(), 2);
     assert_eq!(
@@ -63,8 +69,8 @@ fn learning_rules_are_reported_only_by_the_variants_which_use_them() {
         "keep=ridge,gate=turn,outlier_keep=1",
         "--json",
     ];
-    let bytes = output(&fixture.0, &variants);
-    assert_eq!(bytes, output(&fixture.0, &variants));
+    let bytes = output_with_legacy_rules(&fixture.0, &variants);
+    assert_eq!(bytes, output_with_legacy_rules(&fixture.0, &variants));
     let report: Value = serde_json::from_str(&bytes).unwrap();
     let actual = report["scenarios"][0]["actual"].as_array().unwrap();
     assert_eq!(actual.len(), 3);
@@ -79,6 +85,36 @@ fn learning_rules_are_reported_only_by_the_variants_which_use_them() {
         };
         assert_eq!(*rules, expected);
     }
+}
+
+#[test]
+fn ridge_turn_losses_match_explicit_step_one() {
+    let fixture = Fixture::new(&rows());
+    let evaluate = |variant: &str| -> Value {
+        let args = [
+            "--losses",
+            "--json",
+            "--set",
+            "loss_list_min_s=1",
+            "--variant",
+            variant,
+        ];
+        serde_json::from_str(&output(&fixture.0, &args)).unwrap()
+    };
+    let default = evaluate("step1=ridge,gate=turn");
+    let mut explicit = evaluate(concat!(
+        "step1=ridge,gate=turn,outlier_keep=1,loss_solve=1,prior_early=1,",
+        "torso_far=1,floor_self=1,resume_guard=1"
+    ));
+    assert_eq!(default["losses"].as_array().unwrap().len(), 1);
+    let overrides = explicit["settings"][0]["overrides"]
+        .as_object_mut()
+        .unwrap();
+    for setting in LEGACY_LEARNING_RULE_SETTINGS {
+        let (name, _) = setting.split_once('=').unwrap();
+        assert_eq!(overrides.remove(name), Some(json!("1")), "{name}");
+    }
+    assert_eq!(default, explicit);
 }
 
 #[test]
@@ -114,9 +150,9 @@ fn return_list_replays_each_variant_once_and_is_coordinate_free() {
         "--returns",
         "--json",
         "--variant",
-        "off=ridge,gate=turn",
+        "off=ridge,gate=turn,resume_guard=0",
         "--variant",
-        "on=ridge,gate=turn,resume_guard=1",
+        "on=ridge,gate=turn",
         "--prior",
         "chain",
     ];
@@ -150,10 +186,16 @@ fn return_list_replays_each_variant_once_and_is_coordinate_free() {
     assert!(json["summary"][3]["night"].is_null());
     assert_eq!(json["summary"][3]["no_model"], 1);
 
-    let table = output(&fixture.0, &["--returns", "--set", "resume_guard=1"]);
+    let table = output(&fixture.0, &["--returns"]);
     assert!(table.contains("turn_loss_deg turn_return_deg moved_cm side"));
     assert!(table.contains("total joint 0 0 0 1"));
-    assert!(output(&fixture.0, &["--returns", "--json"]).contains("\"returns\": []"));
+    assert!(
+        output(
+            &fixture.0,
+            &["--returns", "--json", "--set", "resume_guard=0"]
+        )
+        .contains("\"returns\": []")
+    );
     for conflicting in ["--losses", "--runaways", "--intervals", "--long", "--cv"] {
         let args = std::iter::once(fixture.0.as_os_str().to_owned())
             .chain(["--returns", conflicting].into_iter().map(OsString::from));

@@ -3,6 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/motion_legacy.rs"]
+mod motion_legacy;
+use motion_legacy::{legacy_learning_args, without_learning_rule_echoes};
+
 /// LE-24 appends these two columns to the text of a comparison. This short
 /// recording has no interval rows, so only the heading carries them.
 const SWAP_COLUMNS: &str = " 行き来2回以上の区間% 行き来の最大回数";
@@ -98,6 +102,7 @@ fn part_turn_change_preserves_old_cli_text_and_json_bytes_in_both_modes() {
             .args(["motion", "eval"])
             .arg(&input)
             .args(args)
+            .args(legacy_learning_args())
             .output()
             .unwrap();
         assert!(result.status.success(), "{name}");
@@ -108,6 +113,11 @@ fn part_turn_change_preserves_old_cli_text_and_json_bytes_in_both_modes() {
         let output = without_named_values(
             output.replace(SWAP_COLUMNS, ""),
             name.starts_with("comparison"),
+        );
+        let output = without_learning_rule_echoes(
+            output,
+            name.starts_with("comparison"),
+            name.ends_with("json"),
         );
         let output = with_former_counts(output, name.starts_with("comparison"));
         assert_eq!(output.as_bytes(), expected, "{name}");
