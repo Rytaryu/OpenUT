@@ -37,6 +37,7 @@ pub(super) struct CalibrationRuntime {
     history_path: Option<PathBuf>,
     history_enabled: bool,
     pending_history_clear_at: Option<String>,
+    pending_maps_clear: bool,
     flow: CalibrationFlow,
     client: Option<Client>,
     board: Option<Dashboard>,
@@ -127,6 +128,7 @@ impl CalibrationRuntime {
                 .as_ref()
                 .map(|path| path.with_file_name("calibration-history.json")),
             history_enabled: config.calibration_scale_history,
+            pending_maps_clear: pending_history_clear_at.is_some(),
             pending_history_clear_at,
             flow,
             client,
@@ -248,6 +250,7 @@ impl CalibrationRuntime {
         }
         self.record_attempts(log, true);
         self.pending_history_clear_at = Some(calib_history::timestamp(unix_now_ms()));
+        self.pending_maps_clear = true;
         self.flow = calibration_flow(config, None);
         if let Some(client) = &self.client {
             // Setup replaces the flow after earlier reads may have been drained.
@@ -266,6 +269,7 @@ impl CalibrationRuntime {
             &mut self.flow,
             self.history_enabled,
             &mut self.pending_history_clear_at,
+            &mut self.pending_maps_clear,
             log,
         );
         self.last_notice = None;
@@ -452,6 +456,7 @@ impl CalibrationRuntime {
                             &mut self.flow,
                             self.history_enabled,
                             &mut self.pending_history_clear_at,
+                            &mut self.pending_maps_clear,
                             log,
                         );
                         if self.flow.start_at(now, unix_now_ms()) {
@@ -507,6 +512,7 @@ impl CalibrationRuntime {
                     &mut self.flow,
                     self.history_enabled,
                     &mut self.pending_history_clear_at,
+                    &mut self.pending_maps_clear,
                     log,
                 );
             }
@@ -822,8 +828,37 @@ fn load_scale_history(
     flow: &mut CalibrationFlow,
     enabled: bool,
     pending_clear: &mut Option<String>,
+    pending_maps_clear: &mut bool,
     log: &mut AppLog,
 ) {
+    let maps = path.map(|path| {
+        let path = path.with_file_name(calib_history::MAPS_FILENAME);
+        if *pending_maps_clear {
+            calib_history::clear_maps(&path)?;
+            *pending_maps_clear = false;
+            // A completed setup must never reuse evidence from its old map.
+            Ok(Default::default())
+        } else {
+            calib_history::read_maps(&path)
+        }
+    });
+    let maps = match maps {
+        Some(Ok(maps)) => Some(maps),
+        Some(Err(error)) => {
+            let operation = if *pending_maps_clear {
+                "消去"
+            } else {
+                "読み取り"
+            };
+            log.write(format_args!(
+                "取っておいた倍率の履歴の{operation}に失敗しました（{}）。",
+                error.kind()
+            ));
+            None
+        }
+        None => None,
+    };
+    flow.set_scale_history_maps(maps);
     let clearing = pending_clear.is_some();
     let history = match path.map(|path| calib_history::read_for_attempt(path, pending_clear)) {
         Some(Ok(history)) => {
@@ -878,11 +913,16 @@ fn persist_scale_history(
     storage: &mut AttemptStore,
     log: &mut AppLog,
 ) -> bool {
-    let update = match calib_history::persist_completed(
+    let (update, restored) = match calib_history::persist_completed_with_maps(
         flow,
         path,
         storage,
         calib_history::timestamp(unix_now_ms()),
+        |kind| {
+            log.write(format_args!(
+            "倍率の履歴を地図ごとに保存できません（{kind}）。キャリブレーションの結果はそのまま使用します。"
+        ))
+        },
     ) {
         Ok(Some(update)) => update,
         Ok(None) => return false,
@@ -914,7 +954,7 @@ fn persist_scale_history(
     {
         log.write(format_args!("倍率の履歴: {:.6}（標準誤差 {:.1}%）を入れた（{} 件目、z {:?}、外れ {}、作り直し {}）。", entry.scale, entry.se * 100.0, history.entries.len(), update.z, update.deviation, update.reset));
     }
-    update.added || update.cleared_map_change
+    update.added || update.cleared_map_change || restored
 }
 
 fn write_record(
@@ -1081,15 +1121,34 @@ fn apply_space_observations(
 
 fn log_calibration_comparison(flow: &mut CalibrationFlow, log: &mut AppLog) {
     if let Some(check) = flow.take_scale_history_map_check() {
-        log.write(format_args!("{}", scale_history_map_message(check)));
+        let count = flow.scale_history_prior().map_or(0, |prior| prior.count);
+        log.write(format_args!("{}", scale_history_map_message(check, count)));
     }
     if let Some(diagnostic) = flow.take_calibration_comparison() {
         log.write(format_args!("{diagnostic}"));
     }
 }
 
-fn scale_history_map_message(check: openut_space::calib::ScaleHistoryMapCheck) -> String {
+fn scale_history_map_message(
+    check: openut_space::calib::ScaleHistoryMapCheck,
+    count: usize,
+) -> String {
     use openut_space::calib::ScaleHistoryMapReason;
+    if let Some(distance) = check.returned_distance_m {
+        let previous = check.hand_distance_m.map_or_else(
+            || "軸の組が前のキャリブレーションと違う".into(),
+            |previous| {
+                format!(
+                    "前のキャリブレーションとは手の位置で {:.0} mm 違う",
+                    previous * 1_000.0
+                )
+            },
+        );
+        return format!(
+            "倍率の履歴: {previous}が、取っておいた結果とは {:.0} mm で合うため、そのときの履歴（{count} 件）に戻す。",
+            distance * 1_000.0
+        );
+    }
     match check.reason {
         Some(ScaleHistoryMapReason::AxisMap) => "倍率の履歴: 軸の組が前のキャリブレーションと違うため、地図が替わったとみて、この回は履歴を使わない。".into(),
         Some(ScaleHistoryMapReason::Distance) => format!("倍率の履歴: 前のキャリブレーションと手の位置で {:.0} mm 違うため、地図が替わったとみて、この回は履歴を使わない。", check.hand_distance_m.unwrap_or_default() * 1_000.0),
@@ -1213,6 +1272,7 @@ mod notice_tests {
             history_path: None,
             history_enabled: false,
             pending_history_clear_at: None,
+            pending_maps_clear: false,
             flow: calibration_flow(config, Some(saved)),
             client: Some(client),
             board: None,
@@ -1463,6 +1523,7 @@ mod notice_tests {
                     history_path: None,
                     history_enabled: false,
                     pending_history_clear_at: None,
+                    pending_maps_clear: false,
                     flow: calibration_flow(config, Some(saved)),
                     client: None,
                     board: None,
@@ -1616,6 +1677,73 @@ mod scale_history_map_log_tests {
     use openut_space::calib::{ScaleHistoryMapCheck, ScaleHistoryMapReason};
 
     #[test]
+    fn setup_removes_archive_and_history_only_when_invalidation_is_retained() {
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let log_path = directory.0.join("app.log");
+        let mut log = AppLog::from_file(std::fs::File::create(log_path).unwrap());
+        let history_path = directory.0.join("calibration-history.json");
+        let maps_path = directory.0.join(calib_history::MAPS_FILENAME);
+        std::fs::write(&maps_path, br#"{"version":1,"maps":[]}"#).unwrap();
+        let mut history = openut_space::calib::ScaleHistory::default();
+        history.add(openut_space::calib::ScaleHistoryEntry {
+            completed_at: "2026-12-29T00:00:00.000Z".into(),
+            attempt: "attempt-synthetic.json".into(),
+            scale: 1.02,
+            se: 0.02,
+            deviation: 0,
+        });
+        calib_history::write(&history_path, &history).unwrap();
+        let mut flow = calibration_flow(RunConfig::default(), None);
+        let mut clear_history = None;
+        let mut clear_maps = false;
+        load_scale_history(
+            Some(&history_path),
+            &mut flow,
+            true,
+            &mut clear_history,
+            &mut clear_maps,
+            &mut log,
+        );
+        assert!(maps_path.is_file());
+        assert_eq!(flow.scale_history(), Some(&history));
+
+        clear_maps = true;
+        clear_history = Some("2026-12-30T00:00:00.000Z".into());
+        load_scale_history(
+            Some(&history_path),
+            &mut flow,
+            true,
+            &mut clear_history,
+            &mut clear_maps,
+            &mut log,
+        );
+        assert!(!maps_path.exists());
+        assert!(!clear_maps && clear_history.is_none());
+        let stored = calib_history::read(&history_path).unwrap();
+        assert!(stored.entries.is_empty());
+        assert_eq!(
+            stored.cleared_by,
+            Some(openut_space::calib::ScaleHistoryClear::Setup)
+        );
+    }
+
+    #[test]
+    fn map_return_log_reports_only_distances_and_history_count() {
+        let check = ScaleHistoryMapCheck {
+            changed: true,
+            reason: Some(ScaleHistoryMapReason::Distance),
+            hand_distance_m: Some(0.33),
+            returned: Some(true),
+            returned_distance_m: Some(0.011),
+            returned_history_slot: Some(0),
+        };
+        assert_eq!(
+            scale_history_map_message(check, 2),
+            "倍率の履歴: 前のキャリブレーションとは手の位置で 330 mm 違うが、取っておいた結果とは 11 mm で合うため、そのときの履歴（2 件）に戻す。"
+        );
+    }
+
+    #[test]
     fn map_logs_contain_only_the_reason_and_hand_distance() {
         for (check, expected) in [
             (
@@ -1623,6 +1751,7 @@ mod scale_history_map_log_tests {
                     changed: true,
                     reason: Some(ScaleHistoryMapReason::AxisMap),
                     hand_distance_m: None,
+                    ..ScaleHistoryMapCheck::default()
                 },
                 "軸の組が前のキャリブレーションと違うため",
             ),
@@ -1631,6 +1760,7 @@ mod scale_history_map_log_tests {
                     changed: true,
                     reason: Some(ScaleHistoryMapReason::Distance),
                     hand_distance_m: Some(0.412),
+                    ..ScaleHistoryMapCheck::default()
                 },
                 "手の位置で 412 mm 違うため",
             ),
@@ -1639,11 +1769,12 @@ mod scale_history_map_log_tests {
                     changed: false,
                     reason: None,
                     hand_distance_m: Some(0.009),
+                    ..ScaleHistoryMapCheck::default()
                 },
                 "差 手の位置で 9 mm。",
             ),
         ] {
-            let message = scale_history_map_message(check);
+            let message = scale_history_map_message(check, 0);
             assert!(message.contains(expected));
             assert!(!message.contains("Vec3"));
             assert!(!message.contains("universe"));

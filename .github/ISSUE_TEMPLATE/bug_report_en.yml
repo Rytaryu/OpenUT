@@ -47,6 +47,6 @@ body:
     id: bundle
     attributes:
       label: Report file
-      description: If you created a report file under "Report a problem" in Settings, say so here. The file includes records such as positions, so don't attach it to a public issue as is.
+      description: You can report a problem without attaching the zip file created under "Report a problem" in Settings. The file includes records such as positions, and you can't take it back once it's attached to a public issue. Drag it here only if you're fine with attaching it.
     validations:
       required: false

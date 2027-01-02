@@ -258,11 +258,15 @@ mod tests {
     }
 
     #[test]
-    fn released_catalog_keeps_japanese_and_uses_english_for_unsupported_system_languages() {
+    fn startup_language_matches_supported_windows_locales() {
         let released = crate::language::released();
         for (locale, expected) in [
             ("ja-JP", Language::Ja),
             ("en-GB", Language::En),
+            ("zh-CN", Language::ZhHans),
+            ("zh-TW", Language::ZhHant),
+            ("zh-HK", Language::ZhHant),
+            ("ko-KR", Language::Ko),
             ("fr-FR", Language::En),
         ] {
             assert_eq!(UiLanguage::Auto.resolve([locale], released), expected);

@@ -1,10 +1,16 @@
-<!-- source: CHANGELOG.md sha256:894b5f33cb89 -->
+<!-- source: CHANGELOG.md sha256:988bd67e35de -->
 
 [日本語](../../../CHANGELOG.md) | English
 
 # Changelog
 
 Changes in each OpenUT release, newest first.
+
+## Unreleased
+
+### Changes
+
+- OpenUT now keeps the scale history when calibration detects a change of tracking map. If a later calibration matches a previous map, OpenUT uses that map's history again.
 
 ## 0.2.1
 

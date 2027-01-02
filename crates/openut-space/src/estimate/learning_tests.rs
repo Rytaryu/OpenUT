@@ -899,15 +899,23 @@ fn a_wrong_resume_needs_a_move_without_a_turn_while_the_rest_is_still() {
         ..guarding()
     };
     assert!(suspected(&returned(near, 6.0, &lost(0.0), &ankle(-0.15))));
-    // A turn, either at the return or only during the loss.
+    // The IMU reports during a loss distinguish a physical turn from a snap on return.
     let turned = |degrees| Scene {
         turn: lost(degrees).turn,
         ..ankle(-0.5)
     };
     assert!(hit(6.0, &lost(0.0), &turned(-8.0)));
-    assert!(!hit(6.0, &lost(0.0), &turned(-12.0)));
+    assert!(hit(6.0, &lost(0.0), &turned(-20.0)));
     assert!(hit(6.0, &lost(-8.0), &ankle(-0.5)));
     assert!(!hit(6.0, &lost(-12.0), &ankle(-0.5)));
+    assert!(!hit(
+        6.0,
+        &Scene {
+            silent: SILENT,
+            ..Scene::default()
+        },
+        &turned(-12.0)
+    ));
     // Something else moved. Controllers do not count.
     let elsewhere = |hmd, torso, controllers| Scene {
         hmd: x(hmd),
@@ -919,7 +927,7 @@ fn a_wrong_resume_needs_a_move_without_a_turn_while_the_rest_is_still() {
     assert!(!hit(6.0, &lost(0.0), &elsewhere(0.2, 0.0, 0.0)));
     assert!(!hit(6.0, &lost(0.0), &elsewhere(0.0, 0.2, 0.0)));
     // At most a minute.
-    assert!(hit(59.9, &lost(0.0), &ankle(-0.5)));
+    assert!(hit(60.0, &lost(0.0), &ankle(-0.5)));
     assert!(!hit(60.1, &lost(0.0), &ankle(-0.5)));
     // Tracking which lasts less than a second does not end the loss.
     let mut session = Session::new(trained(guarding()));
@@ -1023,7 +1031,7 @@ fn a_wrong_resume_ends_with_the_next_right_one_the_model_or_a_jump() {
     session.run(2.0, &still);
     session.run(3.0, &ankle(-0.5));
     assert!(suspected(&session));
-    assert_eq!(session.rules().wrong_resumes, 2);
+    assert_eq!(session.rules().wrong_resumes, 1);
 
     // It slides back, and one hundred samples in a row agree with the model.
     let mut session = wrong();
@@ -1052,6 +1060,19 @@ fn a_wrong_resume_ends_with_the_next_right_one_the_model_or_a_jump() {
         assert!(!suspected(&session));
         assert_eq!(learned(&session.engine, LEFT), before + 1);
     }
+
+    // The five-second jump timer also expires while it is lost again.
+    let mut session = wrong();
+    session.engine.enable_resume_reports();
+    session.run(0.1, &Scene::default());
+    session.run(4.9, &lost(0.0));
+    assert!(suspected(&session));
+    session.run(0.1, &lost(0.0));
+    assert!(!suspected(&session));
+    assert_eq!(
+        session.engine.take_resume_reports()[0].ended,
+        ResumeEnd::Jumped
+    );
 
     // Without a reason to trust it, the model keeps it out.
     let mut session = wrong();
@@ -1133,6 +1154,249 @@ fn a_host_change_keeps_the_learning_but_forgets_the_position_before_it() {
     state_three.status[1] = 3;
     session.run(0.1, &state_three);
     assert!(!suspected(&session));
+}
+
+// LE-37: which side is wrong and when an ongoing episode ends.
+
+fn raised_torso(height: f64) -> Scene {
+    Scene {
+        moved: [Vec3::new(0.0, height, 0.0), Vec3::ZERO, Vec3::ZERO],
+        ..Scene::default()
+    }
+}
+
+fn torso_loss() -> Scene {
+    Scene {
+        status: [4, 2, 2],
+        ..Scene::default()
+    }
+}
+
+fn confirmed_torso() -> Session {
+    let mut session = Session::new(trained(guarding()));
+    session.engine.enable_resume_reports();
+    session.run(3.0, &torso_loss());
+    session.run(12.0, &raised_torso(0.27));
+    let entries = session.engine.take_resume_log_updates();
+    assert_eq!(
+        entries.iter().map(|event| event.side).collect::<Vec<_>>(),
+        [
+            super::super::ResumeSide::Undecided,
+            super::super::ResumeSide::Misplaced
+        ],
+        "{entries:?}",
+    );
+    assert_eq!(entries[0].dev, TORSO);
+    assert!((entries[0].jump_m - 0.27).abs() < 1e-7);
+    session
+}
+
+#[test]
+fn a_moving_or_repeated_still_return_does_not_replace_the_original_anchor() {
+    let right = Scene::default();
+    let wrong = raised_torso(0.27);
+    let mut session = confirmed_torso();
+    let mut moving_loss = torso_loss();
+    moving_loss.hmd = x(0.5);
+    let moving_back = Scene {
+        hmd: x(0.5),
+        ..wrong.clone()
+    };
+    session.run(3.0, &moving_loss);
+    session.run(2.0, &moving_back);
+    assert!(session.engine.misplaced(TORSO));
+    let still_loss = torso_loss();
+    for _ in 0..2 {
+        session.run(0.5, &still_loss);
+        session.run(2.0, &wrong);
+        assert!(session.engine.misplaced(TORSO));
+    }
+    assert!(session.engine.take_wrong_resumes().is_empty());
+    session.run(0.5, &still_loss);
+    session.run(2.0, &right);
+    assert!(!session.engine.misplaced(TORSO));
+    let reports = session.engine.take_resume_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].ended, ResumeEnd::Returned);
+    assert!(reports[0].misplaced_s > 9.0);
+    assert_eq!(
+        session.engine.learning_rule_statistics(TORSO).wrong_resumes,
+        1
+    );
+
+    // Movement on the second loss is also insufficient to clear an
+    // undecided suspicion before its hundredth usable sample.
+    let mut undecided = Session::new(trained(guarding()));
+    undecided.run(0.5, &still_loss);
+    undecided.run(2.0, &wrong);
+    undecided.run(3.0, &moving_loss);
+    undecided.run(2.0, &moving_back);
+    assert!(undecided.engine.misplaced(TORSO));
+    assert_eq!(undecided.engine.take_wrong_resumes().len(), 1);
+}
+
+#[test]
+fn the_earlier_wrong_pose_is_distinguished_after_a_long_loss() {
+    let mut session = Session::new(trained(guarding()));
+    session.engine.enable_resume_reports();
+    // The learned body is correct. The final minute before the loss has the
+    // offset; even a loss longer than the past-residual window keeps evidence.
+    session.run(1200.0, &Scene::default());
+    session.run(60.0, &raised_torso(0.27));
+    session.run(13.0, &torso_loss());
+    let before = learned(&session.engine, TORSO);
+    session.run(12.0, &Scene::default());
+    assert!(!session.engine.misplaced(TORSO));
+    let reports = session.engine.take_resume_reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let report = reports[0];
+    assert_eq!(
+        report.entry.side,
+        super::super::ResumeSide::WasWrong,
+        "{report:?}"
+    );
+    assert_eq!(report.ended, ResumeEnd::Agreed);
+    assert!(report.before_m.unwrap() > 0.15, "{report:?}");
+    assert!(report.after_m.unwrap() < report.before_m.unwrap() / 2.0);
+    assert!(learned(&session.engine, TORSO) > before);
+}
+
+#[test]
+fn post_return_evidence_resumes_after_an_intervening_loss() {
+    let mut session = Session::new(trained(guarding()));
+    session.engine.enable_resume_reports();
+    let lost = torso_loss();
+    let wrong = raised_torso(0.27);
+    session.run(0.5, &lost);
+    session.run(6.0, &wrong);
+    session.run(3.0, &lost);
+    session.run(6.2, &wrong);
+    // Neither stretch alone is long enough; together they classify.
+    let updates = session.engine.take_resume_log_updates();
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    assert_eq!(updates[1].side, super::super::ResumeSide::Misplaced);
+    assert_eq!(
+        session.engine.learning_rule_statistics(TORSO).wrong_resumes,
+        1
+    );
+}
+
+#[test]
+fn a_confirmed_error_ignores_a_jump_and_ends_on_model_agreement_or_reset() {
+    let mut session = confirmed_torso();
+    session.run(5.2, &raised_torso(0.55));
+    assert!(session.engine.misplaced(TORSO));
+    assert!(session.engine.take_resume_reports().is_empty());
+    session.run(10.0, &Scene::default());
+    let reports = session.engine.take_resume_reports();
+    assert_eq!(reports[0].ended, ResumeEnd::Agreed);
+    assert!(!session.engine.misplaced(TORSO));
+
+    for reason in [
+        Reason::SpaceChange,
+        Reason::Calibration,
+        Reason::Reconnect,
+        Reason::State3,
+    ] {
+        let mut session = confirmed_torso();
+        match reason {
+            Reason::SpaceChange | Reason::Calibration => {
+                session.engine.reset_all(reason, session.at);
+            }
+            Reason::State3 => {
+                let mut state_three = raised_torso(0.27);
+                state_three.status[0] = 3;
+                session.run(0.1, &state_three);
+            }
+            _ => {
+                session.engine.disconnect_tracker(TORSO, session.at);
+            }
+        }
+        assert!(!session.engine.misplaced(TORSO), "{reason:?}");
+        assert_eq!(
+            session.engine.take_resume_reports()[0].ended,
+            if reason == Reason::Reconnect {
+                ResumeEnd::Reconnect
+            } else {
+                ResumeEnd::Reset
+            },
+        );
+    }
+    let mut session = confirmed_torso();
+    // Advance the clock directly: the deadline is time, not sample count.
+    session.at += 1_800_000_000;
+    session.run(0.1, &raised_torso(0.27));
+    assert!(!session.engine.misplaced(TORSO));
+    assert_eq!(
+        session.engine.take_resume_reports()[0].ended,
+        ResumeEnd::Timeout
+    );
+}
+
+#[test]
+fn an_untrained_suspicion_expires_even_during_another_loss() {
+    let mut session = Session::new(configured(guarding()));
+    session.engine.enable_resume_reports();
+    let mut lost = torso_loss();
+    session.run(0.5, &lost);
+    session.run(1.5, &raised_torso(0.27));
+    assert!(session.engine.misplaced(TORSO));
+    lost.moved = raised_torso(0.27).moved;
+    session.run(59.6, &lost);
+    assert!(!session.engine.misplaced(TORSO));
+    let reports = session.engine.take_resume_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].entry.side, super::super::ResumeSide::NoModel);
+    assert_eq!(reports[0].ended, ResumeEnd::NoModel);
+    assert_eq!(reports[0].suspect_s, 60.0);
+    session.run(2.0, &raised_torso(0.27));
+    assert_eq!(
+        session.engine.learning_rule_statistics(TORSO).wrong_resumes,
+        1
+    );
+}
+
+#[test]
+fn suspected_and_confirmed_tracking_positions_match_guard_off() {
+    let mut on = Session::new(trained(guarding()));
+    let mut off = Session::new(trained(Params::default()));
+    let before = torso_loss();
+    on.run(0.5, &before);
+    off.run(0.5, &before);
+    let moved = raised_torso(0.27);
+    for _ in 0..160 {
+        let a = on.step(&moved);
+        let b = off.step(&moved);
+        for (a, b) in a.iter().flatten().zip(b.iter().flatten()) {
+            assert_eq!(output_bits(a), output_bits(b));
+        }
+    }
+    let log = on.engine.take_resume_log_updates();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert_eq!(log[1].side, super::super::ResumeSide::Misplaced);
+}
+
+#[test]
+fn fit_watch_does_not_sample_a_suspect_or_confirmed_torso() {
+    let params = Params {
+        fit_watch: 1.0,
+        fit_gap_s: 1.0,
+        ..guarding()
+    };
+    let mut session = Session::new(trained(params));
+    session.run(20.0, &Scene::default());
+    let before = session.engine.fit.baseline(Part::Torso).unwrap().clone();
+    let status = session.engine.fit_status(Part::Torso);
+    let learned_before = learned(&session.engine, TORSO);
+    session.run(0.5, &torso_loss());
+    session.run(5.0, &raised_torso(0.27));
+    assert!(session.engine.misplaced(TORSO));
+    assert_eq!(session.engine.fit.baseline(Part::Torso), Some(&before));
+    session.run(20.0, &raised_torso(0.27));
+    assert!(session.engine.misplaced(TORSO));
+    assert_eq!(session.engine.fit.baseline(Part::Torso), Some(&before));
+    assert_eq!(session.engine.fit_status(Part::Torso), status);
+    assert_eq!(learned(&session.engine, TORSO), learned_before);
 }
 
 // The leverage of `motion eval --dense`

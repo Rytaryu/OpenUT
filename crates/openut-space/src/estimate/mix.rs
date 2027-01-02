@@ -1,4 +1,4 @@
-//! Experimental OOD predictors. Nothing here is observed or used at ood_mix=0.
+//! Experimental loss predictors and their coordinate-free uncertainty.
 use std::collections::{BTreeMap, VecDeque};
 
 use super::model::{self, JointMix};
@@ -14,6 +14,14 @@ pub struct MixDiagnostics {
     /// The fitted leg RMS, floored at 1 cm, only when used.
     pub leg_sigma_m: Option<f64>,
     pub leg_weight: Option<f64>,
+}
+
+/// Uncertainty of the prediction used for the last prepared loss pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LossDiagnostics {
+    pub hold_weight: f64,
+    pub leverage: Option<f64>,
+    pub sigma_m: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,12 +61,14 @@ pub(super) struct State {
     mean: Vec3,
     mean_weight: f64,
     mean_us: Option<u64>,
+    rigid_m2: f64,
     pub(super) enabled: bool,
     pub(super) torso: bool,
     pub(super) anchor: Option<Anchor>,
     pub(super) sent: VecDeque<(u64, Option<Anchor>)>,
     pub(super) active: Option<Active>,
     pub(super) diagnostics: Option<MixDiagnostics>,
+    pub(super) loss_diagnostics: Option<LossDiagnostics>,
 }
 impl State {
     pub(super) fn ready(&self) -> bool {
@@ -72,9 +82,17 @@ impl State {
         let decay = self.mean_us.map_or(1.0, |last| {
             (-seconds(now.at_us.saturating_sub(last)) / params.ridge_tau_s).exp()
         });
+        let old_mean = (params.ood_mix == 1.0 && self.mean_weight > 0.0)
+            .then(|| self.mean * self.mean_weight.recip());
         self.mean = self.mean * decay + body;
         self.mean_weight = self.mean_weight * decay + 1.0;
         self.mean_us = Some(now.at_us);
+        if let Some(old_mean) = old_mean {
+            // Sum the three centered coordinate variances with the same
+            // forgetting weights as the rigid predictor's mean.
+            let mean = self.mean * self.mean_weight.recip();
+            self.rigid_m2 = self.rigid_m2 * decay + (body - old_mean).dot(body - mean);
+        }
         let bucket = sample.at_us / 500_000;
         if self.bucket.is_some_and(|old| bucket <= old) {
             return;
@@ -145,6 +163,14 @@ impl State {
             hmd.position,
         );
         (variance.is_finite() && variance >= 0.0).then_some(variance)
+    }
+    fn rigid_variance(&self) -> f64 {
+        let variance = self.rigid_m2 / self.mean_weight;
+        if variance.is_finite() {
+            variance.max(0.01_f64.powi(2))
+        } else {
+            f64::NAN
+        }
     }
     pub(super) fn remember(
         &mut self,
@@ -230,9 +256,27 @@ impl State {
                 0.0
             };
             let position = p_r * (1.0 - lambda) + fallback.unwrap_or(p_r) * lambda;
+            let var_r = model
+                .variance_at_leverage(frame, leverage, params)
+                .unwrap_or(f64::NAN);
+            let var_f = if rigid.is_some() {
+                self.rigid_variance()
+            } else if joint.is_some() {
+                active
+                    .joint
+                    .as_ref()
+                    .and_then(|(id, joint)| joint.variance(refs.get(id)?, rotation, params))
+                    .unwrap_or(f64::NAN)
+            } else if let Some(anchor) = active.anchor {
+                refs.get(&ReferenceId::Hmd).map_or(var_r, |hmd| {
+                    hold_variance(self.coefficients, anchor, rotation, hmd.position)
+                })
+            } else {
+                var_r
+            };
             return finite(position).then_some(Prediction {
                 position,
-                variance: model.sigma * model.sigma,
+                variance: interpolated_variance(var_r, var_f, p_r, fallback.unwrap_or(p_r), lambda),
                 diagnostics: MixDiagnostics {
                     leverage,
                     hold_weight: if hold { lambda } else { 0.0 },
@@ -242,25 +286,34 @@ impl State {
             });
         }
         let var_r = if params.torso_est == 1.0 {
-            model.prediction_variance(frame, params)?
+            model.variance_at_leverage(frame, leverage, params)?
         } else {
             ridge_variance(model.sigma, leverage, params.mix_gain)
         };
-        let hold = active
-            .anchor
-            .zip(refs.get(&ReferenceId::Hmd))
-            .map(|(anchor, hmd)| {
-                let k = self.coefficients;
-                let variance = hold_variance(k, anchor, rotation, hmd.position);
-                (anchor.position, variance)
-            });
-        precision(
+        let exclude_hold = params.mix_hold == 0.0 && joint.is_some();
+        let hold = if exclude_hold {
+            None
+        } else {
+            active
+                .anchor
+                .zip(refs.get(&ReferenceId::Hmd))
+                .map(|(anchor, hmd)| {
+                    let k = self.coefficients;
+                    let variance = hold_variance(k, anchor, rotation, hmd.position);
+                    (anchor.position, variance)
+                })
+        };
+        let mut prediction = precision(
             p_r,
             var_r,
             hold,
             (params.mix_joint == 1.0).then_some(joint).flatten(),
             leverage,
-        )
+        )?;
+        if exclude_hold {
+            prediction.diagnostics.hold_weight = 0.0;
+        }
+        Some(prediction)
     }
 }
 
@@ -271,6 +324,19 @@ pub(super) struct Prediction {
 }
 
 impl Prediction {
+    pub(super) fn single(position: Vec3, variance: f64, leverage: f64) -> Option<Self> {
+        (finite(position) && variance.is_finite() && variance >= 0.0).then_some(Self {
+            position,
+            variance,
+            diagnostics: MixDiagnostics {
+                leverage,
+                hold_weight: 0.0,
+                leg_sigma_m: None,
+                leg_weight: None,
+            },
+        })
+    }
+
     pub(super) fn blend_leg(&mut self, blend: super::leg::Blend) -> bool {
         self.position = blend.position;
         self.variance = blend.variance;
@@ -279,6 +345,16 @@ impl Prediction {
         self.diagnostics.leg_weight = Some(blend.weight);
         blend.reconnect
     }
+}
+
+fn interpolated_variance(var_r: f64, var_f: f64, p_r: Vec3, p_f: Vec3, lambda: f64) -> f64 {
+    if lambda == 0.0 {
+        return var_r;
+    }
+    if lambda == 1.0 {
+        return var_f;
+    }
+    (1.0 - lambda) * var_r + lambda * var_f + lambda * (1.0 - lambda) * square(p_r - p_f)
 }
 
 fn range_weight(excess: f64, range: f64) -> f64 {

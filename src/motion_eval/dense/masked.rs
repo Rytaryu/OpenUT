@@ -124,10 +124,9 @@ impl Measuring {
         estimator: &Estimator,
     ) {
         self.loss.add(output, value, estimator);
-        let diagnostic = self
-            .mix
-            .as_ref()
-            .and_then(|_| estimator.mix_diagnostics(value.sample.dev));
+        let diagnostic = (self.mix.is_some() || self.leg.is_some())
+            .then(|| estimator.mix_diagnostics(value.sample.dev))
+            .flatten();
         if let Some(summary) = &mut self.mix
             && let Some(diagnostic) = diagnostic
         {

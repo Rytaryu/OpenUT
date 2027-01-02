@@ -4,10 +4,8 @@
 //!
 //! Every rule is inert unless its parameter is 1. Nothing here does any IO.
 
-use std::collections::BTreeMap;
-
-use super::{Params, Reference, ReferenceId, TrackerSample, base_status, seconds};
-use crate::{Quat, Vec3};
+use super::{Params, seconds};
+use crate::Vec3;
 
 /// One minute of samples: fewer say too little about a distance or a height.
 const ENOUGH: u64 = 600;
@@ -18,14 +16,6 @@ const BIN_M: f64 = 0.01;
 const BINS: usize = 250;
 const FAR_S: f64 = 30.0;
 const HMD_MOVED_M: f64 = 0.05;
-
-const LOSS_MAX_US: u64 = 60_000_000;
-const RESUME_TURN_DEG: f64 = 10.0;
-const RESUME_STILL_M: f64 = 0.10;
-const AGREED_SAMPLES: u64 = 100;
-const AGREED_M: f64 = 0.10;
-const AGREED_SIGMA: f64 = 2.0;
-const NO_MODEL_S: f64 = 60.0;
 
 /// Coordinate-free counters of one tracker. Resets of its models keep them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,14 +50,6 @@ impl LearningRuleStatistics {
             wrong_resumes: self.wrong_resumes.saturating_sub(before.wrong_resumes),
         }
     }
-}
-
-/// A tracker resumed at a position which does not fit the one before its loss.
-/// For the app log only; it holds no coordinates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WrongResume {
-    pub at_us: u64,
-    pub dev: u32,
 }
 
 /// The lowest height among the samples which one ridge model has learned.
@@ -187,219 +169,6 @@ impl TorsoDistance {
             }
         }
     }
-}
-
-/// The tracked position before a loss, with what else was tracked then.
-#[derive(Clone, Debug)]
-struct Before {
-    position: Vec3,
-    rotation: Quat,
-    others: Vec<(ReferenceId, Vec3)>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Wrong {
-    since_us: u64,
-    bucket: Option<u64>,
-    agreed: u64,
-    /// The position jumped, so the tracker found another place by itself.
-    ends_us: Option<u64>,
-}
-
-/// What the models of the tracker say about the pose which is being judged.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum ModelCheck {
-    /// The tracker has no usable model.
-    NoModel,
-    /// It has one, but its references are missing at this moment.
-    Unknown,
-    Error {
-        distance: f64,
-        sigma: f64,
-    },
-}
-
-/// Watches one tracker for a return to a wrong position. It outlives the
-/// reconnects of the tracker, unlike its models.
-#[derive(Clone, Debug, Default)]
-pub(super) struct ResumeWatch {
-    /// The last settled tracked pose. It stays while `wrong` is set.
-    before: Option<Before>,
-    /// A pose of the loss had turned away from `before`.
-    turned: bool,
-    tracked_since: Option<u64>,
-    tracked_at: Option<u64>,
-    /// The last settled pose, wherever it was.
-    settled_at: Option<u64>,
-    settled: bool,
-    wrong: Option<Wrong>,
-}
-
-impl ResumeWatch {
-    /// Whether this tracker is neither learned nor used as a reference.
-    pub(super) fn excludes(&self) -> bool {
-        self.wrong.is_some()
-    }
-
-    /// Whether tracking has not lasted `settle_s` since a loss or a gap.
-    pub(super) fn settling(&self) -> bool {
-        !self.settled
-    }
-
-    /// The connection ended. `before` is kept for the comparison.
-    pub(super) fn interrupt(&mut self) {
-        self.tracked_since = None;
-        self.settled = false;
-    }
-
-    /// Observes every pose. `usable` is one which the models could learn.
-    /// Returns whether it is the first of these after a loss, at a position
-    /// which does not fit.
-    pub(super) fn observe(
-        &mut self,
-        sample: &TrackerSample,
-        usable: bool,
-        refs: &BTreeMap<ReferenceId, Reference>,
-        params: &Params,
-    ) -> bool {
-        let at_us = sample.at_us;
-        let Some(rotation) = sample.rotation.normalized() else {
-            return false;
-        };
-        match base_status(sample.status) {
-            2 => {}
-            4 => {
-                self.turned |= self
-                    .before
-                    .as_ref()
-                    .is_some_and(|before| turned(before.rotation, rotation));
-                self.interrupt();
-                return false;
-            }
-            _ => {
-                self.interrupt();
-                return false;
-            }
-        }
-        if self
-            .tracked_at
-            .is_some_and(|last| at_us.saturating_sub(last) >= GAP_US)
-        {
-            self.interrupt();
-        }
-        self.tracked_at = Some(at_us);
-        let since_us = *self.tracked_since.get_or_insert(at_us);
-        if !usable || seconds(at_us.saturating_sub(since_us)) < params.settle_s {
-            return false;
-        }
-        let others: Vec<_> = refs
-            .values()
-            .filter(|r| matches!(r.id, ReferenceId::Hmd | ReferenceId::Tracker(_)))
-            .map(|r| (r.id, r.position))
-            .collect();
-        let returned = !std::mem::replace(&mut self.settled, true);
-        let lost_us = self
-            .settled_at
-            .replace(at_us)
-            .map(|last| since_us.saturating_sub(last));
-        if returned {
-            let misplaced = lost_us.is_some_and(|lost_us| lost_us <= LOSS_MAX_US)
-                && self.misplaced(sample.position, rotation, &others, params);
-            self.wrong = misplaced.then_some(Wrong {
-                since_us: at_us,
-                bucket: None,
-                agreed: 0,
-                ends_us: None,
-            });
-        }
-        if self.wrong.is_none() {
-            self.before = Some(Before {
-                position: sample.position,
-                rotation,
-                others,
-            });
-            self.turned = false;
-        }
-        returned && self.wrong.is_some()
-    }
-
-    /// The tracker moved without turning, while everything else stayed still.
-    fn misplaced(
-        &self,
-        position: Vec3,
-        rotation: Quat,
-        others: &[(ReferenceId, Vec3)],
-        params: &Params,
-    ) -> bool {
-        let Some(before) = &self.before else {
-            return false;
-        };
-        let mut moves = others.iter().filter_map(|(id, now)| {
-            let (_, then) = before.others.iter().find(|(other, _)| other == id)?;
-            Some((*now - *then).norm())
-        });
-        (position - before.position).norm() > params.resume_jump_m
-            && !self.turned
-            && !turned(before.rotation, rotation)
-            && moves
-                .next()
-                .is_some_and(|first| first < RESUME_STILL_M && moves.all(|m| m < RESUME_STILL_M))
-    }
-
-    /// Whether the models should judge this pose: once per 10 Hz bucket of a
-    /// settled tracker at a wrong position.
-    pub(super) fn needs_check(&mut self, at_us: u64, params: &Params) -> bool {
-        let bucket = (seconds(at_us) * params.sample_hz).floor() as u64;
-        let Some(wrong) = self.wrong.as_mut().filter(|_| self.settled) else {
-            return false;
-        };
-        if wrong.bucket.is_some_and(|old| bucket <= old) {
-            return false;
-        }
-        wrong.bucket = Some(bucket);
-        true
-    }
-
-    /// Looks for a reason to trust the position again. Call it before `observe`
-    /// sees the same pose.
-    pub(super) fn recover(
-        &mut self,
-        at_us: u64,
-        jumped: bool,
-        check: Option<ModelCheck>,
-        params: &Params,
-    ) {
-        let Some(wrong) = self.wrong.as_mut().filter(|_| self.settled) else {
-            return;
-        };
-        if jumped {
-            wrong.ends_us = Some(at_us.saturating_add((params.ref_guard_s * 1_000_000.0) as u64));
-        }
-        let ended = match check {
-            Some(ModelCheck::NoModel) => {
-                seconds(at_us.saturating_sub(wrong.since_us)) >= NO_MODEL_S
-            }
-            Some(ModelCheck::Error { distance, sigma }) => {
-                if distance <= AGREED_M.max(AGREED_SIGMA * sigma) {
-                    wrong.agreed += 1;
-                } else {
-                    wrong.agreed = 0;
-                }
-                wrong.agreed >= AGREED_SAMPLES
-            }
-            Some(ModelCheck::Unknown) | None => false,
-        };
-        if ended || wrong.ends_us.is_some_and(|ends_us| at_us >= ends_us) {
-            self.wrong = None;
-        }
-    }
-}
-
-/// Whether two orientations differ by ten degrees or more.
-fn turned(a: Quat, b: Quat) -> bool {
-    let dot = (a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z).abs();
-    // Cover the rounding of an exact boundary, like the turn of a loss.
-    dot <= (RESUME_TURN_DEG.to_radians() * 0.5).cos() + 4.0 * f64::EPSILON
 }
 
 #[cfg(test)]

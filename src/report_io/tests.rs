@@ -37,6 +37,33 @@ fn archive_entries(bytes: Vec<u8>) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
+fn report_never_copies_the_private_calibration_map_archive() {
+    let directory = TestDirectory::new().unwrap();
+    let request = request(&directory.0);
+    let private =
+        br#"{"version":1,"maps":[{"synthetic_private_map":"archive-evidence-must-stay-local"}]}"#;
+    for root in [
+        Some(directory.0.as_path()),
+        request.app_log_dir.as_deref(),
+        request.recording_dir.as_deref(),
+        request.calibration_attempts_dir.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        fs::create_dir_all(root).unwrap();
+        fs::write(root.join(crate::calib_history::MAPS_FILENAME), private).unwrap();
+    }
+    let result = create_report_with(Language::Ja, request, |_| false).unwrap();
+    let entries = archive_entries(fs::read(result.path).unwrap());
+    assert!(entries.iter().any(|(name, _)| name == "README.txt"));
+    for (name, bytes) in entries {
+        assert!(!name.contains(crate::calib_history::MAPS_FILENAME));
+        assert!(!String::from_utf8_lossy(&bytes).contains("archive-evidence-must-stay-local"));
+    }
+}
+
+#[test]
 fn report_language_changes_only_readme_and_keeps_other_archive_files_identical() -> io::Result<()> {
     let mut original_files = None;
     for language in Language::ALL {

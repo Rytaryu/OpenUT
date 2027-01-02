@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use openut_space::estimate::{Gate, Method, Params, StandbyMethod};
+use openut_space::estimate::{Gate, LossDiagnostics, Method, Params, StandbyMethod};
 use openut_space::{Quat, Vec3};
 
 use crate::motion_record::{Pose, ReadError, Row};
@@ -99,7 +99,13 @@ impl Recorded {
 struct Estimated {
     recover_m: Option<f64>,
     source_us: [u64; 5],
+    end_diagnostics: Option<EndDiagnostics>,
 }
+
+/// An eligible variant reports missing values as null. Other variants omit the
+/// fields so their existing JSON rows do not change.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct EndDiagnostics(Option<LossDiagnostics>);
 
 #[derive(Clone, Debug)]
 struct Loss {
@@ -160,6 +166,8 @@ struct Active {
     rotation: Option<(u64, Quat)>,
     hold: Option<Vec3>,
     estimate: Option<Vec3>,
+    /// Diagnostics of the last lost pose, never of the pose that recovered.
+    end_diagnostics: Option<EndDiagnostics>,
     source: Source,
     source_us: [u64; 5],
 }
@@ -179,6 +187,9 @@ impl Active {
 
     /// A pose that is still lost.
     fn lost_pose(&mut self, pose: &Pose, seen: &Observed<'_>, dev: u32) {
+        if let Some(end) = &mut self.end_diagnostics {
+            end.0 = seen.pose.and_then(|_| seen.estimator.loss_diagnostics(dev));
+        }
         if let Some([w, x, y, z]) = pose.q.map(|q| q.map(f64::from))
             && let Some(current) = Quat::new(w, x, y, z).normalized()
         {
@@ -272,6 +283,10 @@ impl Track {
             estimated: Estimated {
                 recover_m,
                 source_us: active.source_us,
+                end_diagnostics: active.end_diagnostics.map(|diagnostics| match end {
+                    Ending::Recovered => diagnostics,
+                    _ => EndDiagnostics::default(),
+                }),
             },
         });
     }
@@ -287,6 +302,7 @@ impl Track {
 /// Follows every tracker through one unmasked replay.
 struct Watch<'a> {
     settings: &'a LongSettings,
+    diagnose_end: bool,
     origin_us: Option<u64>,
     /// Every row up to this time has been seen.
     clock: u64,
@@ -297,9 +313,10 @@ struct Watch<'a> {
 }
 
 impl<'a> Watch<'a> {
-    fn new(settings: &'a LongSettings) -> Self {
+    fn new(settings: &'a LongSettings, diagnose_end: bool) -> Self {
         Self {
             settings,
+            diagnose_end,
             origin_us: None,
             clock: 0,
             posture: Posture::Unknown,
@@ -343,6 +360,9 @@ impl<'a> Watch<'a> {
             for active in self.tracks.values_mut().filter_map(|t| t.active.as_mut()) {
                 // No later orientation is in the space of this one.
                 active.rotation = None;
+                if let Some(end) = &mut active.end_diagnostics {
+                    end.0 = None;
+                }
             }
         }
         if let Some(dev) = Learning::reconnected(row) {
@@ -428,6 +448,7 @@ impl<'a> Watch<'a> {
                         rotation: None,
                         hold: None,
                         estimate: None,
+                        end_diagnostics: self.diagnose_end.then(EndDiagnostics::default),
                         source: Source::Stop,
                         source_us: [0; 5],
                     });
@@ -478,7 +499,11 @@ fn watch(
     variant: &Variant,
     prior: Option<&Input>,
 ) -> Result<Watched, ReadError> {
-    let mut watch = Watch::new(&options.long_settings);
+    let params = &variant.params;
+    let diagnose_end = variant.method == Method::Ridge
+        && variant.gate == Gate::Turn
+        && (params.ood_mix != 0.0 || params.leg == 1.0 || params.torso_est == 1.0);
+    let mut watch = Watch::new(&options.long_settings, diagnose_end);
     let (stats, fit) = observe_actual_with_fit(path, options, variant, prior, &mut |seen| {
         watch.observe(&seen);
     })?;

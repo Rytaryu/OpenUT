@@ -189,16 +189,20 @@ function Invoke-SmokeUninstall([string]$Folder, [string]$Shortcut, [string]$Log)
     } finally { $process.Dispose() }
 }
 
-function Get-SmokeInitialLanguage([string]$ScriptText) {
+function Get-SmokeLanguages([string]$ScriptText) {
     $inLanguages = $false
     foreach ($line in ($ScriptText -split '\r?\n')) {
         if ($line -match '^\s*\[([^\]]+)\]\s*(?:;.*)?$') {
+            if ($inLanguages) { break }
             $inLanguages = $Matches[1] -ieq 'Languages'
-        } elseif ($inLanguages -and $line -match '^\s*Name\s*:\s*"english"\s*;') {
-            return 'english'
+        } elseif ($inLanguages -and $line -notmatch '^\s*(?:;.*)?$') {
+            if ($line -cmatch '^\s*Name\s*:\s*"([a-z]+)"\s*;') {
+                $Matches[1]
+            } else {
+                throw 'Invalid entry in installer [Languages].'
+            }
         }
     }
-    return 'japanese'
 }
 
 function Assert-SmokeLanguage([string]$Log, [string]$Expected) {
@@ -211,7 +215,7 @@ function Assert-SmokeLanguage([string]$Log, [string]$Expected) {
 
 function Invoke-SmokeCase {
     param($Setup, $Folder, $Shortcut, $ExpectedVersion, $Version, $Scratch, $Name, [bool]$Override,
-        [string]$InitialLanguage)
+        [string]$InitialLanguage, [string]$UpdateLanguage, [switch]$UseDefaultLanguage)
     Assert-CleanInstall (Get-InstallState $Folder $Shortcut)
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-')
     if ($Override) { $arguments += "/DIR=$Folder" }
@@ -219,20 +223,20 @@ function Invoke-SmokeCase {
     $updateLog = Join-Path $Scratch "$Name-install.log"
     $uninstallLog = Join-Path $Scratch "$Name-uninstall.log"
     $initialArgs = $arguments + "/LOG=$installLog"
-    # With only Japanese released, exercise the installer's default selection.
-    if ($InitialLanguage -ceq 'english') { $initialArgs += '/LANG=english' }
+    # With only one released language, exercise the installer's default selection.
+    if (!$UseDefaultLanguage) { $initialArgs += "/LANG=$InitialLanguage" }
     $complete = $false
     try {
         Invoke-Native $Setup $initialArgs
         Assert-Installed $Folder $Shortcut $ExpectedVersion $Version
         Assert-SmokeLanguage $installLog $InitialLanguage
-        Invoke-Native $Setup ($arguments + @('/LANG=japanese', "/LOG=$updateLog"))
+        Invoke-Native $Setup ($arguments + @("/LANG=$UpdateLanguage", "/LOG=$updateLog"))
         Assert-Installed $Folder $Shortcut $ExpectedVersion $Version
-        Assert-SmokeLanguage $updateLog 'japanese'
+        Assert-SmokeLanguage $updateLog $UpdateLanguage
         Invoke-SmokeUninstall $Folder $Shortcut $uninstallLog
-        Assert-SmokeLanguage $uninstallLog 'japanese'
+        Assert-SmokeLanguage $uninstallLog $UpdateLanguage
         $complete = $true
-        Write-Host "Installer smoke passed ($Name): $Folder"
+        Write-Host "Installer smoke passed ($Name): $InitialLanguage -> $UpdateLanguage"
     } finally {
         # Only this clean CI case may own the installed uninstaller; never remove old state.
         if (!$complete -and (Test-Path -LiteralPath (Join-Path $Folder 'unins000.exe'))) {
@@ -285,10 +289,19 @@ function Invoke-InstallerBuild {
     if ($LASTEXITCODE -ne 0) { throw "Inno compilation failed: exit $LASTEXITCODE." }
     $setup = Join-Path $OutputDir "$OutputBaseName.exe"
     if (!(Test-Path -LiteralPath $setup)) { throw 'Expected installer output is missing.' }
-    $initialLanguage = Get-SmokeInitialLanguage ([IO.File]::ReadAllText($installerScript))
-    Invoke-SmokeCase $setup $defaultFolder $shortcut $expected $Version $scratch 'default' $false $initialLanguage
+    $languages = @(Get-SmokeLanguages ([IO.File]::ReadAllText($installerScript)))
+    if ($languages.Count -eq 0) { throw 'No installer language declared.' }
     $overrideFolder = Join-Path $scratch 'install path with spaces\OpenUT'
-    Invoke-SmokeCase $setup $overrideFolder $shortcut $expected $Version $scratch 'dir-override' $true $initialLanguage
+    # Run each locale once on a clean install and once via /LANG overriding the
+    # previous locale. Keep both install paths even if only one locale is released.
+    for ($i = 0; $i -lt [Math]::Max(2, $languages.Count); $i++) {
+        $initialLanguage = $languages[$i % $languages.Count]
+        $updateLanguage = $languages[($i + 1) % $languages.Count]
+        $override = $i -gt 0
+        $folder = if ($override) { $overrideFolder } else { $defaultFolder }
+        $name = if ($override) { "dir-override-$initialLanguage" } else { 'default' }
+        Invoke-SmokeCase $setup $folder $shortcut $expected $Version $scratch $name $override $initialLanguage $updateLanguage -UseDefaultLanguage:($languages.Count -eq 1)
+    }
     Write-Host "Installer and smoke logs: $scratch"
 }
 

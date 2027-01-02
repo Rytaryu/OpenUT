@@ -1,4 +1,4 @@
-//! Versioned, position-free scale history stored independently of calibration.json.
+//! Position-free active scale history and a separate, private map archive.
 
 use std::fs;
 use std::io;
@@ -9,6 +9,16 @@ use openut_space::calib::{
     SCALE_HISTORY_LIMIT, ScaleHistory, ScaleHistoryClear, ScaleHistoryEntry,
 };
 use serde::{Deserialize, Serialize};
+
+#[cfg(any(windows, test))]
+use crate::calib_file::{SavedCalibration, valid_record};
+#[cfg(any(windows, test))]
+use crate::calib_flow::CalibrationRecord;
+#[cfg(any(windows, test))]
+use openut_space::calib::{SCALE_HISTORY_MAP_LIMIT, ScaleHistoryMaps, ScaleHistoryUpdate};
+
+#[cfg(any(windows, test))]
+pub(crate) const MAPS_FILENAME: &str = "calibration-maps.json";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -47,36 +57,7 @@ pub fn read(path: &Path) -> io::Result<ScaleHistory> {
     };
     let saved: SavedHistory =
         serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-    if saved.version != 1
-        || saved.entries.len() > SCALE_HISTORY_LIMIT
-        || saved.entries.iter().any(|entry| !valid_entry(entry))
-        || saved
-            .cleared_at
-            .as_ref()
-            .is_some_and(|at| !valid_timestamp(at))
-    {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(ScaleHistory {
-        entries: saved
-            .entries
-            .into_iter()
-            .map(|entry| ScaleHistoryEntry {
-                completed_at: entry.completed_at,
-                attempt: entry.attempt,
-                scale: entry.scale,
-                se: entry.se,
-                deviation: entry.deviation,
-            })
-            .collect(),
-        suspended: saved.suspended,
-        cleared_at: saved.cleared_at,
-        cleared_by: saved.cleared_by.map(|reason| match reason {
-            SavedClear::Setup => ScaleHistoryClear::Setup,
-            SavedClear::Reset => ScaleHistoryClear::Reset,
-            SavedClear::MapChange => ScaleHistoryClear::MapChange,
-        }),
-    })
+    saved.into_history()
 }
 
 /// A retained setup clear takes precedence over old on-disk evidence until its write succeeds.
@@ -97,37 +78,146 @@ pub(crate) fn read_for_attempt(
 
 /// Uses the same temporary-file, sync, close and rename path as the saved calibration.
 pub fn write(path: &Path, history: &ScaleHistory) -> io::Result<()> {
-    let saved = SavedHistory {
-        version: 1,
-        entries: history
-            .entries
-            .iter()
-            .map(|entry| SavedEntry {
-                completed_at: entry.completed_at.clone(),
-                attempt: entry.attempt.clone(),
-                scale: entry.scale,
-                se: entry.se,
-                deviation: entry.deviation,
-            })
-            .collect(),
-        suspended: history.suspended,
-        cleared_at: history.cleared_at.clone(),
-        cleared_by: history.cleared_by.map(|reason| match reason {
-            ScaleHistoryClear::Setup => SavedClear::Setup,
-            ScaleHistoryClear::Reset => SavedClear::Reset,
-            ScaleHistoryClear::MapChange => SavedClear::MapChange,
-        }),
-    };
-    if saved.entries.len() > SCALE_HISTORY_LIMIT
-        || saved.entries.iter().any(|entry| !valid_entry(entry))
-        || saved
-            .cleared_at
-            .as_ref()
-            .is_some_and(|at| !valid_timestamp(at))
-    {
-        return Err(io::ErrorKind::InvalidInput.into());
+    crate::calib_file::replace_json(path, &SavedHistory::from_history(history)?)
+}
+
+impl SavedHistory {
+    fn is_valid(&self) -> bool {
+        self.version == 1
+            && self.entries.len() <= SCALE_HISTORY_LIMIT
+            && self.entries.iter().all(valid_entry)
+            && self.cleared_at.as_deref().is_none_or(valid_timestamp)
     }
-    crate::calib_file::replace_json(path, &saved)
+
+    fn into_history(self) -> io::Result<ScaleHistory> {
+        if !self.is_valid() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(ScaleHistory {
+            entries: self
+                .entries
+                .into_iter()
+                .map(|entry| ScaleHistoryEntry {
+                    completed_at: entry.completed_at,
+                    attempt: entry.attempt,
+                    scale: entry.scale,
+                    se: entry.se,
+                    deviation: entry.deviation,
+                })
+                .collect(),
+            suspended: self.suspended,
+            cleared_at: self.cleared_at,
+            cleared_by: self.cleared_by.map(|reason| match reason {
+                SavedClear::Setup => ScaleHistoryClear::Setup,
+                SavedClear::Reset => ScaleHistoryClear::Reset,
+                SavedClear::MapChange => ScaleHistoryClear::MapChange,
+            }),
+        })
+    }
+
+    fn from_history(history: &ScaleHistory) -> io::Result<Self> {
+        let saved = Self {
+            version: 1,
+            entries: history
+                .entries
+                .iter()
+                .map(|entry| SavedEntry {
+                    completed_at: entry.completed_at.clone(),
+                    attempt: entry.attempt.clone(),
+                    scale: entry.scale,
+                    se: entry.se,
+                    deviation: entry.deviation,
+                })
+                .collect(),
+            suspended: history.suspended,
+            cleared_at: history.cleared_at.clone(),
+            cleared_by: history.cleared_by.map(|reason| match reason {
+                ScaleHistoryClear::Setup => SavedClear::Setup,
+                ScaleHistoryClear::Reset => SavedClear::Reset,
+                ScaleHistoryClear::MapChange => SavedClear::MapChange,
+            }),
+        };
+        if saved.is_valid() {
+            Ok(saved)
+        } else {
+            Err(io::ErrorKind::InvalidInput.into())
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedMaps {
+    version: u32,
+    maps: Vec<SavedMap>,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedMap {
+    calibration: SavedCalibration,
+    history: SavedHistory,
+}
+
+/// The archive is private, using the same record and history schemas.
+#[cfg(any(windows, test))]
+pub(crate) fn read_maps(path: &Path) -> io::Result<ScaleHistoryMaps<CalibrationRecord>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(ScaleHistoryMaps::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let saved: SavedMaps =
+        serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    if saved.version != 1 || saved.maps.len() > SCALE_HISTORY_MAP_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let maps = saved
+        .maps
+        .into_iter()
+        .map(|map| {
+            Ok((
+                map.calibration
+                    .into_record()
+                    .ok_or(io::ErrorKind::InvalidData)?,
+                map.history.into_history()?,
+            ))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    ScaleHistoryMaps::from_newest_first(maps).ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn write_maps(
+    path: &Path,
+    maps: &ScaleHistoryMaps<CalibrationRecord>,
+) -> io::Result<()> {
+    let maps = maps
+        .entries()
+        .iter()
+        .map(|(record, history)| {
+            if !valid_record(record) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(SavedMap {
+                calibration: SavedCalibration::from(record),
+                history: SavedHistory::from_history(history)?,
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    crate::calib_file::replace_json(path, &SavedMaps { version: 1, maps })
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn clear_maps(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// Called only once the setup invalidation is retained, never during its rollback window.
@@ -259,22 +349,53 @@ impl AttemptStore {
 }
 
 /// Commits history at calibration-save time, independently of the later attempt write.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(crate) fn persist_completed(
     flow: &mut crate::calib_flow::CalibrationFlow,
     path: Option<&Path>,
     storage: &mut AttemptStore,
     completed_at: String,
 ) -> io::Result<Option<openut_space::calib::ScaleHistoryUpdate>> {
+    persist_completed_with_maps(flow, path, storage, completed_at, |_| {})
+        .map(|result| result.map(|(update, _)| update))
+}
+
+/// The caller has already persisted calibration.json. Persist the archive
+/// before the active history; an archive error retains the old reset behavior.
+#[cfg(any(windows, test))]
+pub(crate) fn persist_completed_with_maps(
+    flow: &mut crate::calib_flow::CalibrationFlow,
+    path: Option<&Path>,
+    storage: &mut AttemptStore,
+    completed_at: String,
+    on_archive_error: impl FnOnce(io::ErrorKind),
+) -> io::Result<Option<(ScaleHistoryUpdate, bool)>> {
     let Some(started_at) = flow.pending_history_attempt() else {
         return Ok(None);
     };
     let name = storage.reserve(started_at)?;
     let previous = flow.scale_history().cloned();
-    let Some(update) = flow.commit_scale_history(completed_at, name) else {
+    let archive = flow.prepare_map_archive_commit();
+    let archive = archive.and_then(|pending| {
+        match path
+            .ok_or(io::ErrorKind::NotFound)
+            .map_err(io::Error::from)
+            .and_then(|history| write_maps(&history.with_file_name(MAPS_FILENAME), &pending.maps))
+        {
+            Ok(()) => Some(pending),
+            Err(error) => {
+                on_archive_error(error.kind());
+                None
+            }
+        }
+    });
+    let restored = archive
+        .as_ref()
+        .is_some_and(|pending| pending.restored.is_some());
+    let Some(update) = flow.commit_scale_history_with_archive(completed_at, name, archive) else {
         return Ok(None);
     };
-    if update.added || update.cleared_map_change {
+    if update.added || update.cleared_map_change || restored {
         let result = path
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
             .and_then(|destination| {
@@ -286,7 +407,7 @@ pub(crate) fn persist_completed(
             return Err(error);
         }
     }
-    Ok(Some(update))
+    Ok(Some((update, restored)))
 }
 
 #[cfg(test)]
@@ -405,11 +526,14 @@ mod tests {
     }
 
     #[test]
-    fn setup_keeps_history_during_rollback_and_clears_it_when_invalidation_is_retained() {
+    fn setup_keeps_history_and_archive_during_rollback_and_clears_them_when_retained() {
         let directory = crate::paths::TestDirectory::new().unwrap();
         let calibration = directory.0.join("calibration.json");
         let history_path = directory.0.join("calibration-history.json");
+        let maps_path = directory.0.join(MAPS_FILENAME);
+        let maps_bytes = br#"{"version":1,"maps":[]}"#;
         fs::write(&calibration, b"previous calibration bytes").unwrap();
+        fs::write(&maps_path, maps_bytes).unwrap();
         let mut history = ScaleHistory::default();
         history.add(ScaleHistoryEntry {
             completed_at: timestamp(123_000),
@@ -421,14 +545,19 @@ mod tests {
         write(&history_path, &history).unwrap();
         let rollback = crate::calib_file::SetupInvalidation::prepare(&calibration).unwrap();
         assert_eq!(read(&history_path).unwrap(), history);
+        assert_eq!(fs::read(&maps_path).unwrap(), maps_bytes);
         rollback.restore().unwrap();
         assert_eq!(
             fs::read(&calibration).unwrap(),
             b"previous calibration bytes"
         );
         assert_eq!(read(&history_path).unwrap(), history);
+        assert_eq!(fs::read(&maps_path).unwrap(), maps_bytes);
         drop(crate::calib_file::SetupInvalidation::prepare(&calibration).unwrap());
         clear_after_setup(&history_path, timestamp(124_000)).unwrap();
+        clear_maps(&maps_path).unwrap();
+        assert!(!maps_path.exists());
+        clear_maps(&maps_path).unwrap();
         let cleared = read(&history_path).unwrap();
         assert!(cleared.entries.is_empty());
         assert_eq!(cleared.cleared_by, Some(ScaleHistoryClear::Setup));

@@ -1,6 +1,7 @@
 //! Options and the two output forms: LE-26 (8).
 
 use super::*;
+use crate::motion_eval::comparison::Cm;
 
 fn parsed(args: &[&str]) -> Result<Options, String> {
     parse_args(args.iter().map(OsString::from)).map(Option::unwrap)
@@ -128,7 +129,14 @@ fn help_explains_the_losses() {
     .unwrap();
     let help = String::from_utf8(out).unwrap();
     assert!(help.contains(HELP) && help.contains(LOSSES_HELP) && help.contains("[--losses]"));
-    for name in ["loss_list_min_s", "posture_low_m", "posture_stand_m"] {
+    for name in [
+        "loss_list_min_s",
+        "posture_low_m",
+        "posture_stand_m",
+        "end_mix_l",
+        "end_lev",
+        "end_s_cm",
+    ] {
         assert!(LOSSES_HELP.contains(name), "{name}");
     }
 }
@@ -308,6 +316,110 @@ fn both_forms_repeat_byte_for_byte_through_the_command() {
             assert_eq!(output(&[&recording], args).as_bytes(), expected);
         }
     }
+}
+
+#[test]
+fn last_lost_packet_supplies_json_only_diagnostics_for_enabled_variants() {
+    let mut input = rows(156.0, 100, |t, frame| {
+        frame.keep(1);
+        sway(t, frame);
+        let target = frame.tracker(1);
+        target.q = yawed(60.0 * (t * 0.31).sin());
+        if (116.0..130.0).contains(&t) || (131.0..142.0).contains(&t) || t >= 143.0 {
+            target.st = 4;
+        }
+    });
+    for row in &mut input {
+        if let Row::Pose(pose) = row
+            && pose.t == us(141.9)
+        {
+            // The final lost packet has no usable orientation. The previous
+            // packet's diagnostic must not be re-used at this recovery.
+            pose.q = None;
+        }
+    }
+    let recording = Recording::new(&input);
+    let opts = options(
+        &[&recording],
+        &[
+            "--set",
+            "ridge_ready_samples=20",
+            "--variant",
+            "plain=ridge,gate=turn,turn_deg=0",
+            "--variant",
+            "mix=ridge,gate=turn,turn_deg=0,ood_mix=2",
+            "--variant",
+            "leg=ridge,gate=turn,leg=1,fit_watch=1",
+            "--variant",
+            "torso=ridge,gate=turn,torso_est=1",
+            "--variant",
+            "score=ridge,gate=score,ood_mix=2",
+        ],
+    );
+    let mut final_pose = None;
+    let mut before_missing = None;
+    replay::observe_actual_with_fit(&recording.0, &opts, &opts.variants[1], None, &mut |seen| {
+        if let Some((value, _)) = seen.pose
+            && base(value.sample.status) == 4
+        {
+            if value.sample.at_us == us(129.9) {
+                final_pose = seen.estimator.loss_diagnostics(value.sample.dev);
+            }
+            if value.sample.at_us == us(141.8) {
+                before_missing = seen.estimator.loss_diagnostics(value.sample.dev);
+            }
+        }
+    })
+    .unwrap();
+    let expected = final_pose.expect("trained mixture at the last lost pose");
+    assert!(expected.leverage.is_some());
+    assert!(expected.sigma_m.is_some());
+    assert!(
+        before_missing.is_some(),
+        "the preceding packet had diagnostics"
+    );
+
+    let result = evaluate(&opts).unwrap();
+    let mut json = Vec::new();
+    report::write_json(&result, &mut json).unwrap();
+    let decoded: Value = serde_json::from_slice(&json).unwrap();
+    let rows = decoded["losses"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["end"], "recovered");
+    assert_eq!(rows[1]["end"], "recovered");
+    assert_eq!(rows[2]["end"], "end");
+    let fields = ["end_mix_l", "end_lev", "end_s_cm"];
+    let mixed = &rows[0]["variants"]["mix"];
+    assert!((number(&mixed["end_mix_l"]) - expected.hold_weight).abs() < 1e-12);
+    assert!((number(&mixed["end_lev"]) - expected.leverage.unwrap()).abs() < 1e-12);
+    assert_eq!(
+        mixed["end_s_cm"],
+        serde_json::to_value(Cm(expected.sigma_m)).unwrap()
+    );
+    for field in fields {
+        for name in ["mix", "leg", "torso"] {
+            assert!(rows[0]["variants"][name].get(field).is_some());
+            assert_eq!(rows[1]["variants"][name].get(field), Some(&Value::Null));
+            assert_eq!(rows[2]["variants"][name].get(field), Some(&Value::Null));
+        }
+        for row in rows {
+            for name in ["plain", "score"] {
+                assert!(row["variants"][name].get(field).is_none());
+            }
+        }
+    }
+
+    let mut with_fields = Vec::new();
+    report::write_text(&result, &mut with_fields).unwrap();
+    let mut without_fields = Vec::new();
+    let mut legacy_result = result;
+    for loss in &mut legacy_result.losses {
+        for variant in loss.variants.values_mut() {
+            variant.end = None;
+        }
+    }
+    report::write_text(&legacy_result, &mut without_fields).unwrap();
+    assert_eq!(with_fields, without_fields);
 }
 
 #[test]

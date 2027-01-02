@@ -192,3 +192,69 @@ fn refit_discards_only_affected_geometry() {
     assert!(!left_sent);
     assert!(right_sent);
 }
+
+#[test]
+fn legs_blend_with_ridge_and_joint_without_the_precision_mix() {
+    for mode in [0.0, 1.0] {
+        let mut enabled = estimator(true);
+        enabled.params.ood_mix = mode;
+        enabled.params.use_max_m = 10.0;
+        let mut disabled = estimator(false);
+        disabled.params.ood_mix = mode;
+        disabled.params.use_max_m = 10.0;
+        let mut previous = Vec3::ZERO;
+        for tick in 0..2200 {
+            previous = learn(&mut enabled, tick);
+            assert_eq!(bits(previous), bits(learn(&mut disabled, tick)));
+        }
+
+        let scene = body::leg_geometry_body(220_000_000);
+        let lost = pose_loss(&scene);
+        let refs = scene.references_for(lost.dev, &[]);
+        let out = enabled.prepare(lost, &refs);
+        assert_eq!(bits(out.position), bits(previous), "mode {mode}");
+        assert!(
+            enabled.trackers[&lost.dev].ridge_active.is_some(),
+            "mode {mode}"
+        );
+        assert!(
+            enabled
+                .mix_diagnostics(lost.dev)
+                .unwrap()
+                .leg_sigma_m
+                .is_some()
+        );
+
+        let scene = body::leg_geometry_body(220_100_000);
+        let lost = pose_loss(&scene);
+        let mut refs = scene.references_for(lost.dev, &[]);
+        refs.retain(|reference| reference.id != ReferenceId::Hmd);
+        let joint = enabled.prepare(lost, &refs);
+        assert!(enabled.trackers[&lost.dev].active.is_some(), "mode {mode}");
+        assert_eq!(bits(joint.position), bits(out.position), "mode {mode}");
+        assert!(
+            enabled
+                .mix_diagnostics(lost.dev)
+                .unwrap()
+                .leg_sigma_m
+                .is_some()
+        );
+
+        let scene = body::leg_geometry_body(220_200_000);
+        let lost = pose_loss(&scene);
+        let refs = scene.references_for(lost.dev, &[]);
+        let ridge = enabled.prepare(lost, &refs);
+        assert!(
+            enabled.trackers[&lost.dev].ridge_active.is_some(),
+            "mode {mode}"
+        );
+        assert_eq!(bits(ridge.position), bits(joint.position), "mode {mode}");
+        assert!(
+            enabled
+                .mix_diagnostics(lost.dev)
+                .unwrap()
+                .leg_sigma_m
+                .is_some()
+        );
+    }
+}

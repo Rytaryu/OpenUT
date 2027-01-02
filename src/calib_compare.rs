@@ -5,9 +5,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use openut_space::calib::{
-    CarryScaleHistory, FigureEightConfig, FigureEightDiagnostics, OverlapTransform, ScaleHistory,
-    ScalePrior, ScalePriorSource, TimedSample, evaluate_overlap_batch_on_interval,
-    fit_after_reference, select_overlap_interval,
+    FigureEightConfig, FigureEightDiagnostics, OverlapTransform, ScaleHistory, ScalePrior,
+    ScalePriorSource, TimedSample, evaluate_overlap_batch_on_interval, fit_after_reference,
+    select_overlap_interval,
 };
 use serde::Deserialize;
 
@@ -129,10 +129,7 @@ pub fn compare_directory_with_history_clears(
     };
     let mut inputs = Vec::new();
     let mut history = ScaleHistory::default();
-    let mut adaptive_history = ScaleHistory::default();
-    let mut carry_history = methods
-        .contains(&Method::HistCarry)
-        .then(CarryScaleHistory::default);
+    let mut maps = history::MapHistories::new(methods.contains(&Method::HistCarry));
     for (path, result) in loaded {
         let file_name = path
             .file_name()
@@ -142,10 +139,7 @@ pub fn compare_directory_with_history_clears(
         let cleared_before = clear_names.contains(path.file_name().unwrap_or_default());
         if cleared_before {
             history.clear_for_setup(String::new());
-            adaptive_history.clear_for_setup(String::new());
-            if let Some(history) = &mut carry_history {
-                history.clear();
-            }
+            maps.clear_for_setup();
         }
         let (record, input) = match result {
             Ok((trace, truth, recorded_center)) => {
@@ -159,15 +153,11 @@ pub fn compare_directory_with_history_clears(
                 };
                 let prior = history.legacy_prior(true, &prior_config);
                 let (map_changed, map_check) = history::recorded_map_change(&trace);
-                if map_changed {
-                    adaptive_history.clear_for_map_change(trace.started_at_unix_ms.to_string());
-                }
-                let adaptive_prior = adaptive_history.prior(true, &prior_config);
+                let restored_history =
+                    map_changed && maps.prepare_map_change(&trace, map_check, cleared_before);
+                let adaptive_prior = maps.adaptive.prior(true, &prior_config);
                 let metadata = replay_method(&trace, Method::Accel5, &common_overrides, None);
-                let carry = carry_history.as_mut().map(|history| {
-                    if map_changed && !cleared_before {
-                        history.clear();
-                    }
+                let carry = maps.carry.as_mut().map(|history| {
                     let report = CarryHistoryReport {
                         prior: history.prior(true, &prior_config),
                         carried: history.carried(),
@@ -189,14 +179,14 @@ pub fn compare_directory_with_history_clears(
                     metadata.1.as_ref(),
                 );
                 let (mut adaptive_update, adaptive_failure) = history::update_adaptive(
-                    &mut adaptive_history,
+                    &mut maps.adaptive,
                     &trace,
                     &file_name,
                     &canonical,
                     metadata.1.as_ref(),
                 );
                 if let Some(update) = &mut adaptive_update {
-                    update.cleared_map_change = map_changed;
+                    update.cleared_map_change = map_changed && !restored_history;
                 }
                 let history_report = HistoryReport {
                     prior,
@@ -212,6 +202,7 @@ pub fn compare_directory_with_history_clears(
                         failure: adaptive_failure,
                         map_changed,
                         map_check,
+                        restored_history,
                     },
                     carry,
                 };

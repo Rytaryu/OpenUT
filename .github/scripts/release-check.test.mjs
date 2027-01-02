@@ -186,7 +186,10 @@ test('update notes follow the published v0.1.1 headings, report placement and en
   assert.ok(notes.indexOf('Still under investigation.') < notes.indexOf('不具合が発生した場合'));
   assert.ok(notes.indexOf('不具合が発生した場合') < notes.indexOf('## 動作確認環境'));
   assert.ok(notes.includes('報告ファイルは自動送信されません。'));
-  assert.ok(notes.includes('位置などの記録を含むため、公開 Issue にそのまま添付しないでください。'));
+  assert.ok(notes.includes('報告ファイルには位置などの記録が含まれ、公開の Issue に添付すると取り消せません。'));
+  assert.ok(notes.includes('報告ファイルは、添付しなくてもかまいません。'));
+  assert.ok(notes.includes('添付してもよい場合だけ添付してください。'));
+  assert.ok(!notes.includes('添付しないでください'));
   assert.ok(notes.includes(`OpenUT-${next}-windows-x64-setup.exe`));
   assert.ok(notes.includes(`/blob/v${next}/docs/guide/getting-started.md`));
   for (const unwanted of ['Future.', 'Old.', '{version}', '{changelog}', '{headset}',

@@ -633,6 +633,12 @@ struct SavedScaleHistoryMapCheck {
     )]
     reason: Option<ScaleHistoryMapReason>,
     hand_distance_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    returned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    returned_distance_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    returned_history_slot: Option<usize>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1408,12 +1414,23 @@ pub(crate) fn decode_with_refinement_defaults(bytes: &[u8]) -> io::Result<(Attem
         .as_ref()
         .and_then(|d| d.fit.as_ref())
         .and_then(|fit| fit.scale_history_map_check)
-        .and_then(|check| check.hand_distance_m)
-        .is_some_and(|distance| !distance.is_finite() || distance < 0.0)
+        .is_some_and(|check| !valid_history_map_check(check))
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok((trace, used_defaults))
+}
+
+fn valid_history_map_check(check: ScaleHistoryMapCheck) -> bool {
+    let valid_distance = |distance: f64| distance.is_finite() && distance >= 0.0;
+    check.hand_distance_m.is_none_or(valid_distance)
+        && check.returned_distance_m.is_none_or(valid_distance)
+        && check.returned.is_none_or(|_| check.changed)
+        && check
+            .returned_history_slot
+            .is_none_or(|slot| slot < openut_space::calib::SCALE_HISTORY_MAP_LIMIT)
+        && (check.returned == Some(true)
+            || (check.returned_distance_m.is_none() && check.returned_history_slot.is_none()))
 }
 
 /// Commits a complete trace to its own file and keeps the 20 newest attempts.
@@ -1778,13 +1795,12 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
             .pair
             .is_none_or(|pair| pair.correlation.is_finite())
         && diagnostics.fit.as_ref().is_none_or(|fit| {
-            fit.scale_history_map_check.is_none_or(|check| {
-                check
-                    .hand_distance_m
-                    .is_none_or(|distance| distance.is_finite() && distance >= 0.0)
-            }) && fit.scale_history_update.is_none_or(|update| {
-                update.z.is_none_or(f64::is_finite) && (-1..=1).contains(&update.deviation)
-            }) && fit.static_scale.is_none_or(f64::is_finite)
+            fit.scale_history_map_check
+                .is_none_or(valid_history_map_check)
+                && fit.scale_history_update.is_none_or(|update| {
+                    update.z.is_none_or(f64::is_finite) && (-1..=1).contains(&update.deviation)
+                })
+                && fit.static_scale.is_none_or(f64::is_finite)
                 && fit.static_scale_se.is_none_or(f64::is_finite)
                 && fit.static_scale_se_hac.is_none_or(f64::is_finite)
                 && fit.accel_scale.is_none_or(f64::is_finite)

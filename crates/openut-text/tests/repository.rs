@@ -354,7 +354,7 @@ fn five_languages_keep_their_declared_order() {
             .iter()
             .map(|language| language.released)
             .collect::<Vec<_>>(),
-        [true, true, false, false, false]
+        [true, true, true, true, true]
     );
     let hant = catalog
         .languages

@@ -287,6 +287,37 @@ fn optional_joint_is_used_only_when_enabled_and_usable() {
     assert_eq!(unavailable.variance.to_bits(), two.variance.to_bits());
     assert!(three.variance <= two.variance);
     assert!(three.diagnostics.hold_weight <= two.diagnostics.hold_weight);
+
+    let mut joint_only = e.params.clone();
+    joint_only.mix_hold = 0.0;
+    let no_hold = t
+        .mix
+        .predict(active, model, &frame, &s, &refs, &joint_only)
+        .unwrap();
+    let (id, joint) = active.joint.as_ref().unwrap();
+    let reference = &refs[id];
+    let rotation = s.rotation.normalized().unwrap();
+    let variance_r = model.prediction_variance(&frame, &e.params).unwrap();
+    let leverage_j = joint.leverage(reference, rotation).unwrap();
+    let variance_j =
+        joint.sigma * joint.sigma * (1.0 + e.params.mix_gain * (leverage_j - 1.0).max(0.0));
+    let p_r = model.predict(&frame).unwrap();
+    let p_j = model::predict(joint.theta, reference, rotation);
+    let expected = if variance_j == 0.0 {
+        p_j
+    } else {
+        let weight_j = variance_r / (variance_r + variance_j);
+        p_r * (1.0 - weight_j) + p_j * weight_j
+    };
+    assert!((no_hold.position - expected).norm() < 1e-9);
+    assert_eq!(no_hold.diagnostics.hold_weight.to_bits(), 0.0_f64.to_bits());
+    let fallback = t
+        .mix
+        .predict(&no_joint, model, &frame, &s, &refs, &joint_only)
+        .unwrap();
+    assert_eq!(fallback.position, unavailable.position);
+    assert_eq!(fallback.variance.to_bits(), unavailable.variance.to_bits());
+    assert_eq!(fallback.diagnostics, unavailable.diagnostics);
 }
 
 #[test]

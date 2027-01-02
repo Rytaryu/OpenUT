@@ -189,6 +189,50 @@ fn connection_prefers_the_lower_variance_including_the_torso_error() {
         1 | HIP_MASK
     );
 }
+
+#[test]
+fn unmixed_torso_selection_compares_only_in_range_subsets() {
+    let (mut ridge, sample, refs, mut torso, mut params) = setup();
+    params.ood_mix = 0.0;
+    let with_torso = model(1 | HIP_MASK, Mat3::IDENTITY.rows, [[0.0; 3]; 3]);
+    let without_torso = model(0, [[0.0; 3]; 3], [[0.0; 3]; 3]);
+    ridge.subsets = [without_torso, with_torso]
+        .into_iter()
+        .map(|model| {
+            let mut subset = Subset::new(model.mask);
+            subset.samples = params.ridge_ready_samples;
+            subset.coefficients = Some(model.coefficients);
+            subset.factor = model.factor;
+            subset.residual.sum = if model.mask == 0 { 0.04 } else { 0.0001 };
+            subset.residual.weight = 1.0;
+            subset
+        })
+        .collect();
+    let select = |ridge: &Ridge, frame: &Frame| match ridge.candidate(frame, true, &params) {
+        Candidate::Available(candidate) => candidate.mask,
+        _ => panic!("an in-range candidate is missing"),
+    };
+    torso.variance = 100.0;
+    let frame = ridge
+        .estimated_frame(&sample, &refs, torso, &params)
+        .unwrap();
+    ridge.min = frame.values;
+    ridge.max = frame.values;
+    assert_eq!(select(&ridge, &frame), 0);
+
+    torso.variance = 0.0;
+    let frame = ridge
+        .estimated_frame(&sample, &refs, torso, &params)
+        .unwrap();
+    assert_eq!(select(&ridge, &frame), 1 | HIP_MASK);
+    ridge.max[BASE] -= 1.0;
+    assert_eq!(select(&ridge, &frame), 0);
+    ridge.max[1] -= 1.0;
+    assert!(matches!(
+        ridge.candidate(&frame, true, &params),
+        Candidate::OutOfRange
+    ));
+}
 #[test]
 fn inference_frame_uses_the_received_rotation_and_fixed_slots_without_observing() {
     let (mut ridge, sample, refs, torso, params) = setup();

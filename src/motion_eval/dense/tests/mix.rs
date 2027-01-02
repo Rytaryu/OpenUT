@@ -284,13 +284,27 @@ fn leg_diagnostics_are_opt_in_in_text_aggregates_and_intervals() {
     ];
     let baseline = evaluated(&[&recording], &args);
     assert!(!baseline.text.contains(" s_k_m leg_used%"));
-    args.extend(["--variant", "try_leg=ridge,gate=turn,leg=1"]);
+    args.extend([
+        "--variant",
+        "try_leg2=ridge,gate=turn,leg=1",
+        "--variant",
+        "try_leg1=ridge,gate=turn,leg=1,ood_mix=1",
+        "--variant",
+        "try_leg0=ridge,gate=turn,leg=1,ood_mix=0",
+    ]);
     let enabled = evaluated(&[&recording], &args);
     assert!(enabled.text.contains(" s_k_m leg_used%"));
     assert!(enabled.text.lines().any(|line| line.ends_with(" - 0.0")));
-    let is_enabled = |row: &Value| row["variant"] == "try_leg";
+    let variants = ["try_leg0", "try_leg1", "try_leg2"];
+    let is_enabled = |row: &Value| {
+        row["variant"]
+            .as_str()
+            .is_some_and(|name| variants.contains(&name))
+    };
     let groups = enabled.json["groups"].as_array().unwrap();
-    assert!(groups.iter().any(is_enabled));
+    for name in variants {
+        assert!(groups.iter().any(|row| row["variant"] == name));
+    }
     for row in groups {
         if is_enabled(row) {
             assert_eq!(row.get("s_k_m"), Some(&Value::Null));
@@ -308,8 +322,11 @@ fn leg_diagnostics_are_opt_in_in_text_aggregates_and_intervals() {
         .filter(|row| row.get("variants").is_some())
     {
         rows += 1;
-        assert_eq!(row["variants"]["try_leg"].get("s_k_m"), Some(&Value::Null));
-        assert_eq!(row["variants"]["try_leg"]["leg_used"].as_f64(), Some(0.0));
+        for name in variants {
+            assert_eq!(row["variants"][name].get("s_k_m"), Some(&Value::Null));
+            assert_eq!(row["variants"][name]["leg_used"].as_f64(), Some(0.0));
+        }
+        assert!(row["variants"]["try_leg0"].get("lev_max").is_none());
         assert!(row["variants"]["base"].get("s_k_m").is_none());
         assert!(row["variants"]["base"].get("leg_used").is_none());
         assert!(row["hold"].get("s_k_m").is_none());

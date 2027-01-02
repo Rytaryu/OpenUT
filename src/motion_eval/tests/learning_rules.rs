@@ -95,6 +95,8 @@ fn every_learning_value_is_accepted_by_set_and_variant() {
         "floor_self=1",
         "resume_guard=1",
         "resume_jump_m=0.3",
+        "resume_side_m=0.2",
+        "resume_hold_s=360",
     ] {
         let variant = format!("rules=ridge,gate=turn,{value}");
         for extra in [["--set", value], ["--variant", &variant]] {
@@ -102,5 +104,59 @@ fn every_learning_value_is_accepted_by_set_and_variant() {
                 .chain(extra.iter().map(OsString::from));
             assert!(parse_args(args).unwrap().is_some(), "{extra:?}");
         }
+    }
+}
+
+#[test]
+fn return_list_replays_each_variant_once_and_is_coordinate_free() {
+    let fixture = Fixture::new(&rows());
+    let args = [
+        "--returns",
+        "--json",
+        "--variant",
+        "off=ridge,gate=turn",
+        "--variant",
+        "on=ridge,gate=turn,resume_guard=1",
+        "--prior",
+        "chain",
+    ];
+    let first = output(&fixture.0, &args);
+    let parallel = [&args[..], &["--jobs", "2"]].concat();
+    assert_eq!(first, output(&fixture.0, &parallel));
+    let json: Value = serde_json::from_str(&first).unwrap();
+    let rows = json["returns"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["night"], 1);
+    assert_eq!(row["variant"], "on");
+    assert!(row["tracker"].is_string());
+    assert_eq!(row["part"], "unknown");
+    assert_eq!(row["kind"], "loss");
+    assert_eq!(row["at_s"], 6.0);
+    assert_eq!(row["length_s"], 2.0);
+    assert!((row["jump_cm"].as_f64().unwrap() - 50.0).abs() < 1e-4);
+    assert_eq!(row["turn_loss_deg"], 0.0);
+    assert_eq!(row["turn_return_deg"], 0.0);
+    assert_eq!(row["moved_cm"], 0.0);
+    assert_eq!(row["side"], "no_model");
+    assert!(row["before_cm"].is_null());
+    assert!(row["after_cm"].is_null());
+    assert!(row["limit_cm"].is_null());
+    assert!(row["suspect_s"].as_f64().is_some_and(|s| s > 10.0));
+    assert_eq!(row["misplaced_s"], 0.0);
+    assert_eq!(row["ended"], "end");
+    assert_eq!(json["summary"][0]["no_model"], 0);
+    assert_eq!(json["summary"][1]["no_model"], 1);
+    assert!(json["summary"][3]["night"].is_null());
+    assert_eq!(json["summary"][3]["no_model"], 1);
+
+    let table = output(&fixture.0, &["--returns", "--set", "resume_guard=1"]);
+    assert!(table.contains("turn_loss_deg turn_return_deg moved_cm side"));
+    assert!(table.contains("total joint 0 0 0 1"));
+    assert!(output(&fixture.0, &["--returns", "--json"]).contains("\"returns\": []"));
+    for conflicting in ["--losses", "--runaways", "--intervals", "--long", "--cv"] {
+        let args = std::iter::once(fixture.0.as_os_str().to_owned())
+            .chain(["--returns", conflicting].into_iter().map(OsString::from));
+        assert!(parse_args(args).is_err(), "{conflicting}");
     }
 }

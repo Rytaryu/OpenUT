@@ -970,7 +970,7 @@ OpenUT 0.1.0
 - **zip が 25 MB を超えたとき**（5.3）: いまの順（ドングルの記録を 50 MB、25 MB と半分にし、それでも超えたら入れない）のあとも超えるときは、試行の記録を古いものから外して作り直す。外したことは `README.txt` に書く。
 - 値は、5.3 の値と同じ所に置く（`src/report.rs` の定数）。
 
-**入れないもの**: `calibration.json`（5.1 のまま）。`calibration-attempts\` の中の、試行の記録でないファイル。
+**入れないもの**: `calibration.json`（5.1 のまま）と、同じ値を持つ `calibration-maps.json`（`calib-history.md` の 3.10。#1343）。`calibration-attempts\` の中の、試行の記録でないファイル。
 
 ## 6. リリースの仕組み（`release.yml`。`RELEASE.md` の 4 章）
 

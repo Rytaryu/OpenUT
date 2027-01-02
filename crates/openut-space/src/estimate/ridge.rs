@@ -94,6 +94,10 @@ pub(super) struct Frame {
     torso_error: Option<TorsoError>,
 }
 impl Frame {
+    pub(super) fn selects_by_variance(&self, params: &Params) -> bool {
+        params.ood_mix == 0.0 && params.torso_est == 1.0 && self.torso_error.is_some()
+    }
+
     fn local(&self, position: Vec3) -> Vec3 {
         self.yaw.transpose() * (position - self.origin)
     }
@@ -260,8 +264,16 @@ impl Frozen {
         (variance.is_finite() && variance >= 0.0).then_some(variance)
     }
     pub(super) fn prediction_variance(&self, frame: &Frame, params: &Params) -> Option<f64> {
-        let variance = self.sigma.max(0.01).powi(2)
-            * (1.0 + params.mix_gain * (self.leverage(frame)? - 1.0).max(0.0));
+        self.variance_at_leverage(frame, self.leverage(frame)?, params)
+    }
+    pub(super) fn variance_at_leverage(
+        &self,
+        frame: &Frame,
+        leverage: f64,
+        params: &Params,
+    ) -> Option<f64> {
+        let variance =
+            self.sigma.max(0.01).powi(2) * (1.0 + params.mix_gain * (leverage - 1.0).max(0.0));
         if frame.torso_error.is_some() {
             Some(variance + self.torso_variance(frame)?)
         } else {
@@ -759,7 +771,7 @@ impl Subset {
         let Some((coefficients, lower)) = solve_factored(&matrix, &rhs) else {
             return false;
         };
-        self.factor = if params.ood_mix != 0.0 {
+        self.factor = if params.uses_loss_variance() {
             Some((
                 Arc::new(lower),
                 self.weight + prior.map_or(0.0, |_| params.prior_weight),
@@ -1904,6 +1916,34 @@ impl Ridge {
         !self.usable(u8::MAX, turn, params).is_empty()
     }
     pub(super) fn candidate(&self, frame: &Frame, turn: bool, params: &Params) -> Candidate {
+        if turn && frame.selects_by_variance(params) {
+            let mut selected: Option<(Frozen, f64)> = None;
+            let mut has_fit = false;
+            for index in self.usable(frame.mask, true, params) {
+                let Some(mut candidate) = self.subsets[index].frozen() else {
+                    continue;
+                };
+                has_fit = true;
+                if !self.in_range(frame, candidate.mask, params) {
+                    continue;
+                }
+                let Some(variance) = candidate
+                    .prediction_variance(frame, params)
+                    .filter(|variance| variance.is_finite())
+                else {
+                    continue;
+                };
+                if selected.as_ref().is_none_or(|(_, old)| variance < *old) {
+                    candidate.range = Some(Arc::new(self.range(candidate.mask, params)));
+                    selected = Some((candidate, variance));
+                }
+            }
+            return match selected {
+                Some((candidate, _)) => Candidate::Available(candidate),
+                None if has_fit => Candidate::OutOfRange,
+                None => Candidate::Unavailable,
+            };
+        }
         let Some(mut frozen) = self.best(frame, turn, params) else {
             return Candidate::Unavailable;
         };

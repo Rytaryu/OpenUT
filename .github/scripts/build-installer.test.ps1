@@ -70,9 +70,14 @@ Assert-Throws { ConvertTo-WindowsArgument ("line" + [char]10 + 'break') } 'No co
 
 $jaLanguage = 'Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"'
 $enLanguage = 'Name: "english"; MessagesFile: "compiler:Default.isl"'
-Assert-Equal (Get-SmokeInitialLanguage ("[Languages]`n$jaLanguage`n; $enLanguage")) 'japanese' 'Draft English is not selected'
-Assert-Equal (Get-SmokeInitialLanguage ("[Languages]`r`n$enLanguage`r`n$jaLanguage")) 'english' 'Released English is exercised'
-Assert-Equal (Get-SmokeInitialLanguage ("[Languages]`n$jaLanguage`n[Code]`n$enLanguage")) 'japanese' 'Only Languages entries count'
+$hansLanguage = 'Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"'
+$hantLanguage = 'Name: "chinesetraditional"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"'
+$koLanguage = 'Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"'
+Assert-Equal (Get-SmokeLanguages ("[Languages]`n$jaLanguage`n; $enLanguage")) 'japanese' 'Draft English is not selected'
+Assert-Equal (Get-SmokeLanguages ("[Languages]`n$jaLanguage`n[Code]`n$enLanguage")) 'japanese' 'Only Languages entries count'
+$allLanguages = '[Languages]', $enLanguage, $jaLanguage, $hansLanguage, $hantLanguage, $koLanguage -join "`r`n"
+Assert-Equal ((Get-SmokeLanguages $allLanguages) -join ',') 'english,japanese,chinesesimplified,chinesetraditional,korean' 'Every released language is exercised in order'
+Assert-Throws { Get-SmokeLanguages "[Languages]`nName: unsupported" } 'Invalid language entry cannot silently remove a smoke case'
 
 $testLog = [IO.Path]::GetTempFileName()
 try {
@@ -81,6 +86,9 @@ try {
     Assert-Throws { Assert-SmokeLanguage $testLog 'japanese' } 'Wrong active language fails smoke'
     [IO.File]::AppendAllText($testLog, "2026-12-27 00:00:01.000   OpenUT active language: japanese`r`n")
     Assert-Throws { Assert-SmokeLanguage $testLog 'japanese' } 'Ambiguous active language fails smoke'
+    [IO.File]::WriteAllText($testLog, "2026-12-27 00:00:00.000   OpenUT active language: chinesetraditional`r`n")
+    Assert-Succeeds { Assert-SmokeLanguage $testLog 'chinesetraditional' } 'Traditional Chinese observed'
+    Assert-Throws { Assert-SmokeLanguage $testLog 'chinesesimplified' } 'Chinese variants cannot be interchanged'
 } finally { [IO.File]::Delete($testLog) }
 
 $lf = [string][char]10

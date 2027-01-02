@@ -735,7 +735,7 @@ impl Pipeline {
             .chain(
                 resumes
                     .into_iter()
-                    .map(|resume| super::estimate::wrong_resume_log(number(resume.dev))),
+                    .map(|resume| super::estimate::wrong_resume_log(resume, number(resume.dev))),
             )
             .collect()
     }
@@ -2410,12 +2410,12 @@ mod part_log_tests {
             .into_iter()
             .filter(|line| !line.starts_with("部位: "))
             .collect();
-        assert_eq!(
-            lines,
-            [
-                "位置の推定: トラッカー #19 が、追跡が途切れる前と違う位置で復帰した疑いがあります。学習と、ほかのトラッカーの推定に使いません。"
-            ]
-        );
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("トラッカー #19"));
+        assert!(lines[0].contains("飛び=55.4 cm"), "{lines:?}");
+        assert!(lines[0].contains("途切れ=3.00 秒"), "{lines:?}");
+        assert!(lines[0].ends_with("side=undecided"), "{lines:?}");
+        assert!(!lines[0].contains("754321"), "{lines:?}");
         assert!(pipeline.take_estimate_part_logs().is_empty());
         let rows = format!("{:?}", pipeline.take_estimate_events());
         assert!(!rows.contains("754321"), "{rows}");

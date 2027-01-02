@@ -352,3 +352,37 @@ fn a_legacy_joint_fallback_is_not_given_the_holding_position_uncertainty() {
     assert!(e.trackers[&s.dev].mix.active.is_none());
     assert!(e.trackers[&s.dev].estimated_torso.is_none());
 }
+
+#[test]
+fn unmixed_and_range_mixed_torsos_report_only_supported_loss_variance() {
+    for mode in [0.0, 1.0] {
+        let mut e = trained();
+        e.params.ood_mix = mode;
+        let (s, h) = loss(110_000_000);
+        let mut still = e.clone();
+        still.params.turn_torso_deg = 180.0;
+        still.trackers.get_mut(&s.dev).unwrap().mix.pairs = 299;
+        assert_eq!(still.step(s, &[h]).phase, Phase::Holding);
+        assert!(still.loss_diagnostics(s.dev).is_none());
+        assert!(still.trackers[&s.dev].estimated_torso.is_none());
+
+        let out = e.step(s, &[h]);
+        let torso = e.trackers[&s.dev].estimated_torso.unwrap();
+        assert_eq!(bits(torso.position), bits(out.position), "mode {mode}");
+        let diagnostics = e.loss_diagnostics(s.dev).unwrap();
+        assert_eq!(diagnostics.sigma_m, Some(torso.variance.sqrt()));
+
+        // Both feet are lost. Neither is supplied as a reference to the other.
+        for mut s in body::body(110_000_000).samples.into_iter().skip(1) {
+            s.status = 4;
+            s.state = 1;
+            e.step(s, &[h]);
+            let tracker = &e.trackers[&s.dev];
+            let slots = tracker.ridge.as_ref().unwrap().status(&e.params).slots;
+            let mask = tracker.ridge_available_mask.unwrap();
+            for (i, id) in slots.iter().enumerate() {
+                assert_eq!(mask & (1 << i) != 0, *id == ReferenceId::Tracker(torso.dev));
+            }
+        }
+    }
+}

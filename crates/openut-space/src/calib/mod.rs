@@ -38,10 +38,11 @@ pub use discrepancy::{
     estimate_grip_timing, estimate_vr_timing, prediction_errors, residual_diagnostics,
 };
 pub use history::{
-    CarryScaleHistory, SCALE_HISTORY_HUBER_K, SCALE_HISTORY_LIMIT, SCALE_HISTORY_MIN_SD,
-    SCALE_HISTORY_NIGHT_SD, SCALE_HISTORY_PRIOR_SD, ScaleHistory, ScaleHistoryCarry,
-    ScaleHistoryClear, ScaleHistoryEntry, ScaleHistoryMapCheck, ScaleHistoryMapReason,
-    ScaleHistorySkip, ScaleHistoryUpdate, ScalePrior, ScalePriorSource, scale_history_candidate,
+    CarryScaleHistory, SCALE_HISTORY_HUBER_K, SCALE_HISTORY_LIMIT, SCALE_HISTORY_MAP_LIMIT,
+    SCALE_HISTORY_MIN_SD, SCALE_HISTORY_NIGHT_SD, SCALE_HISTORY_PRIOR_SD, ScaleHistory,
+    ScaleHistoryCarry, ScaleHistoryClear, ScaleHistoryEntry, ScaleHistoryMapCheck,
+    ScaleHistoryMapReason, ScaleHistoryMaps, ScaleHistorySkip, ScaleHistoryUpdate, ScalePrior,
+    ScalePriorSource, scale_history_candidate,
 };
 pub use motion::{MotionComparison, MotionDiagnostics, MotionFit};
 pub use overlap::{

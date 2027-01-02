@@ -7,8 +7,8 @@ use openut_bridge::{Pose as BridgePose, TrackingState};
 use openut_space::estimate::{
     BinnedPrior, Estimator, Event, EventKind, FitBaseline, LearningGuardStatistics,
     LearningRuleStatistics, ModelSwapCounter, Params, PartEvent, PartEventKind, PartStatus, Phase,
-    PriorArchive, PriorSnapshot, Reason, Reference, ReferenceId, RoleRestart, TrackerSample,
-    WrongResume,
+    PriorArchive, PriorSnapshot, Reason, Reference, ReferenceId, ResumeSide, RoleRestart,
+    TrackerSample, WrongResume,
 };
 use openut_space::{Quat, Vec3};
 
@@ -147,10 +147,25 @@ pub(super) fn part_log(event: PartEvent, number: impl Fn(u32) -> Option<u64>) ->
 }
 
 /// The number is the same one as in the part line above.
-pub(super) fn wrong_resume_log(number: Option<u64>) -> String {
+pub(super) fn wrong_resume_log(resume: WrongResume, number: Option<u64>) -> String {
     let number = number.map_or_else(|| "-".to_owned(), |number| format!("#{number}"));
+    let note = match resume.side {
+        ResumeSide::Undecided => {
+            "追跡が途切れる前と違う位置で復帰した疑いがあります。学習と、ほかのトラッカーの推定に使いません。"
+        }
+        ResumeSide::Misplaced => {
+            "復帰したあとの位置がずれています。学習と、ほかのトラッカーの推定に使いません。"
+        }
+        ResumeSide::WasWrong => {
+            "復帰する前の位置がずれていました。復帰した位置で学習を再開します。"
+        }
+        ResumeSide::NoModel => "復帰した位置を確認できるモデルがありません。",
+    };
     format!(
-        "位置の推定: トラッカー {number} が、追跡が途切れる前と違う位置で復帰した疑いがあります。学習と、ほかのトラッカーの推定に使いません。"
+        "位置の推定: トラッカー {number}: {note} 飛び={:.1} cm 途切れ={:.2} 秒 side={}",
+        resume.jump_m * 100.0,
+        resume.length_s,
+        resume.side.name(),
     )
 }
 
@@ -603,7 +618,7 @@ impl RuntimeEstimate {
     }
 
     pub(super) fn take_wrong_resumes(&mut self) -> Vec<WrongResume> {
-        self.engine.take_wrong_resumes()
+        self.engine.take_resume_log_updates()
     }
 
     pub(super) fn set_prior(&mut self, prior: PriorSnapshot) {
@@ -890,8 +905,9 @@ mod tests {
         let counts = adapter.counts();
         assert_eq!(counts.learning_rules.wrong_resumes, 1);
         assert!(counts.to_string().contains("誤った位置への復帰の疑い 1 回"));
-        let line = wrong_resume_log(Some(7));
-        assert!(line.contains("トラッカー #7 が"), "{line}");
+        let resume = adapter.take_wrong_resumes().into_iter().next().unwrap();
+        let line = wrong_resume_log(resume, Some(7));
+        assert!(line.contains("トラッカー #7:"), "{line}");
         for text in [
             line,
             counts.to_string(),
@@ -899,7 +915,6 @@ mod tests {
         ] {
             assert!(!text.contains("734567") && !text.contains("0.73"), "{text}");
         }
-        assert_eq!(adapter.take_wrong_resumes().len(), 1);
         assert!(adapter.take_wrong_resumes().is_empty());
     }
 

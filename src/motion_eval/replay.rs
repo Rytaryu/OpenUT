@@ -3,7 +3,7 @@ use std::path::Path;
 
 use openut_space::estimate::{
     BinnedPrior, EstimateOutput, Estimator, EventKind, LearningRuleStatistics, Phase,
-    PriorSnapshot, Reason, Reference, ReferenceId, TrackerSample,
+    PriorSnapshot, Reason, Reference, ReferenceId, ResumeReport, TrackerSample,
 };
 use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 
@@ -1729,7 +1729,17 @@ fn read_actual_state(
     prior: Option<&Input>,
     observe: &mut impl FnMut(Observed<'_>),
 ) -> Result<(ActualState, ReadStats), ReadError> {
-    let mut state = ActualState::new(path, options, variant, prior)?;
+    let state = ActualState::new(path, options, variant, prior)?;
+    visit_actual_rows(path, state, |state, record| {
+        state.row(record, options, variant, observe);
+    })
+}
+
+fn visit_actual_rows(
+    path: &Path,
+    mut state: ActualState,
+    mut visit: impl FnMut(&mut ActualState, &Record),
+) -> Result<(ActualState, ReadStats), ReadError> {
     let mut reader = super::parallel::open(path)?;
     for record in reader.by_ref() {
         let record = match record {
@@ -1737,9 +1747,52 @@ fn read_actual_state(
             Err(ReadError::HeaderMismatch) => break,
             Err(error) => return Err(error),
         };
-        state.row(&record, options, variant, observe);
+        visit(&mut state, &record);
     }
     Ok((state, reader.stats().clone()))
+}
+
+type ResumeRows = Vec<(String, ResumeReport)>;
+
+pub(super) fn observe_returns(
+    path: &Path,
+    options: &Options,
+    variant: &Variant,
+    prior: Option<&Input>,
+) -> Result<(ResumeRows, ReadStats), ReadError> {
+    let mut state = ActualState::new(path, options, Some(variant), prior)?;
+    state.estimator.enable_resume_reports();
+    let mut episodes = BTreeMap::new();
+    let mut devices = BTreeMap::new();
+    let mut rows = Vec::new();
+    let mut last = 0;
+    let mut drain = |estimator: &mut Estimator, pose: Option<Key>| {
+        if let Some(key) = pose {
+            devices.insert(key.id(), key);
+        }
+        for start in estimator.take_wrong_resumes() {
+            if let Some(&key) = devices.get(&start.dev) {
+                episodes.entry((start.dev, start.at_us)).or_insert(key);
+            }
+        }
+        for report in estimator.take_resume_reports() {
+            let key = episodes.remove(&(report.entry.dev, report.entry.at_us));
+            rows.push((key.map_or_else(|| "-".to_owned(), Key::name), report));
+        }
+    };
+    let (mut state, stats) = visit_actual_rows(path, state, |state, record| {
+        last = last.max(record.row.t().unwrap_or(0));
+        state.row(record, options, Some(variant), &mut |_| {});
+        let key = match &record.row {
+            Row::Pose(pose) => pose.dev.map(|dev| Key(pose.slot, dev)),
+            _ => None,
+        };
+        drain(&mut state.estimator, key);
+    })?;
+    state.estimator.finish_resume_reports(last);
+    drain(&mut state.estimator, None);
+    rows.sort_by(|(ka, a), (kb, b)| a.entry.at_us.cmp(&b.entry.at_us).then_with(|| ka.cmp(kb)));
+    Ok((rows, stats))
 }
 
 /// The table of recorded losses, without the simulated ones.

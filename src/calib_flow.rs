@@ -8,9 +8,11 @@ use std::time::Duration;
 use openut_space::calib::{
     CountProgress, FigureEightCollector, FigureEightConfig, FigureEightDiagnostics, FigureEightFit,
     FigureEightFitStep, FitError, MatchedPair, MotionDiagnostics, PendingFigureEightFit,
-    SampleConditions, ScaleHistory, ScaleHistoryEntry, ScaleHistoryMapCheck, ScaleHistoryUpdate,
-    ScaleMethod, ScalePrior, ScalePriorSource, TimedSample, scale_history_candidate,
+    SampleConditions, ScaleHistory, ScaleHistoryMapCheck, ScaleHistoryMaps, ScaleMethod,
+    ScalePrior, ScalePriorSource, TimedSample,
 };
+#[cfg(any(windows, test))]
+use openut_space::calib::{ScaleHistoryEntry, ScaleHistoryUpdate, scale_history_candidate};
 use openut_space::fingerprint::{SpaceChange, SpaceChangeCause, SpaceDifference, SpaceFingerprint};
 use openut_space::origin_change::OriginChangePolicy;
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
@@ -436,6 +438,12 @@ struct AfterCollection {
     deadline: Duration,
 }
 
+#[cfg(any(windows, test))]
+pub(crate) struct MapArchiveCommit {
+    pub(crate) maps: ScaleHistoryMaps<CalibrationRecord>,
+    pub(crate) restored: Option<ScaleHistory>,
+}
+
 impl SaveSession {
     fn new(record: CalibrationRecord, pair: Option<CalibrationPair>, now: Duration) -> Self {
         Self {
@@ -528,10 +536,13 @@ pub struct CalibrationFlow {
     after: Option<AfterCollection>,
     last_observed_at: Duration,
     scale_history: Option<ScaleHistory>,
+    scale_history_maps: Option<ScaleHistoryMaps<CalibrationRecord>>,
     scale_history_enabled: bool,
     scale_history_prior: Option<ScalePrior>,
     base_scale_prior_sd: f64,
     pending_history_attempt: Option<u64>,
+    #[cfg(any(windows, test))]
+    pending_history_previous: Option<CalibrationRecord>,
     pending_history_map_check: Option<ScaleHistoryMapCheck>,
 }
 
@@ -572,10 +583,13 @@ impl CalibrationFlow {
             after: None,
             last_observed_at: Duration::ZERO,
             scale_history: None,
+            scale_history_maps: Some(ScaleHistoryMaps::default()),
             scale_history_enabled: false,
             scale_history_prior: None,
             base_scale_prior_sd,
             pending_history_attempt: None,
+            #[cfg(any(windows, test))]
+            pending_history_previous: None,
             pending_history_map_check: None,
         }
     }
@@ -590,6 +604,16 @@ impl CalibrationFlow {
 
     pub fn scale_history(&self) -> Option<&ScaleHistory> {
         self.scale_history.as_ref()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_scale_history_maps(
+        &mut self,
+        maps: Option<ScaleHistoryMaps<CalibrationRecord>>,
+    ) {
+        if !matches!(self.state, State::Collecting(_) | State::Saving(_)) {
+            self.scale_history_maps = maps;
+        }
     }
 
     #[cfg(any(windows, test))]
@@ -609,14 +633,52 @@ impl CalibrationFlow {
         self.pending_history_attempt
     }
 
-    /// Adds evidence immediately after persistence succeeds, before after-motion recording ends.
-    /// The caller reserves the real attempt filename first and supplies its basename here.
-    pub fn commit_scale_history(
+    #[cfg(any(windows, test))]
+    pub(crate) fn prepare_map_archive_commit(&self) -> Option<MapArchiveCommit> {
+        let started_at = self.pending_history_attempt?;
+        let previous = self.pending_history_previous?;
+        let active = self.scale_history.as_ref()?;
+        let attempt = self
+            .pending_attempt
+            .as_ref()
+            .or_else(|| self.after.as_ref().map(|after| &after.attempt))
+            .or_else(|| {
+                self.finished_attempts
+                    .iter()
+                    .rev()
+                    .find(|attempt| attempt.trace.started_at_unix_ms == started_at)
+            })?;
+        if attempt.trace.started_at_unix_ms != started_at
+            || attempt.trace.end != AttemptEnd::Completed
+        {
+            return None;
+        }
+        let check = attempt
+            .trace
+            .diagnostics
+            .as_ref()?
+            .fit
+            .as_ref()?
+            .scale_history_map_check?;
+        if !check.changed {
+            return None;
+        }
+        let mut maps = self.scale_history_maps.as_ref()?.clone();
+        let restored = maps.switch(previous, active.clone(), check.returned_history_slot);
+        Some(MapArchiveCommit { maps, restored })
+    }
+
+    /// Adds evidence after calibration persistence succeeds. The caller writes
+    /// the optional archive first and reserves the real attempt basename.
+    #[cfg(any(windows, test))]
+    pub(crate) fn commit_scale_history_with_archive(
         &mut self,
         completed_at: String,
         filename: String,
+        archive: Option<MapArchiveCommit>,
     ) -> Option<ScaleHistoryUpdate> {
         let started_at = self.pending_history_attempt.take()?;
+        self.pending_history_previous = None;
         let history = self.scale_history.as_mut()?;
         let attempt = self
             .pending_attempt
@@ -634,11 +696,28 @@ impl CalibrationFlow {
             return None;
         }
         let fit = attempt.trace.diagnostics.as_mut()?.fit.as_mut()?;
-        let cleared_map_change = fit
-            .scale_history_map_check
-            .is_some_and(|check| check.changed);
-        if cleared_map_change {
-            history.clear_for_map_change(completed_at.clone());
+        let mut cleared_map_change = false;
+        if let Some(check) = &mut fit.scale_history_map_check
+            && check.changed
+        {
+            if let Some(archive) = archive {
+                self.scale_history_maps = Some(archive.maps);
+                if let Some(restored) = archive.restored {
+                    *history = restored;
+                } else {
+                    history.clear_for_map_change(completed_at.clone());
+                    cleared_map_change = true;
+                }
+            } else {
+                // An archive write failed. The new calibration is already
+                // saved; keep the previous map-change history behavior and
+                // don't tell replay that an archive switch was persisted.
+                check.returned = None;
+                check.returned_distance_m = None;
+                check.returned_history_slot = None;
+                history.clear_for_map_change(completed_at.clone());
+                cleared_map_change = true;
+            }
         }
         let mut update = match scale_history_candidate(&attempt.trace.config.fit, fit) {
             Ok((scale, se)) => history.add(ScaleHistoryEntry {
@@ -653,6 +732,16 @@ impl CalibrationFlow {
         update.cleared_map_change = cleared_map_change;
         fit.scale_history_update = Some(update);
         Some(update)
+    }
+
+    #[cfg(test)]
+    fn commit_scale_history(
+        &mut self,
+        completed_at: String,
+        filename: String,
+    ) -> Option<ScaleHistoryUpdate> {
+        let archive = self.prepare_map_archive_commit();
+        self.commit_scale_history_with_archive(completed_at, filename, archive)
     }
 
     fn annotate_scale_prior(prior: Option<ScalePrior>, diagnostics: &mut FigureEightDiagnostics) {
@@ -1381,7 +1470,7 @@ impl CalibrationFlow {
                 ),
             };
             if let Some(mean) = mean {
-                let check = openut_space::origin_change::scale_history_map_check(
+                let mut check = openut_space::origin_change::scale_history_map_check(
                     previous.axis_map,
                     previous.calibration,
                     &previous.fingerprint,
@@ -1390,28 +1479,62 @@ impl CalibrationFlow {
                     &attempt.fingerprint,
                     mean,
                 );
+                let mut returned_prior = None;
+                if let Some(check) = &mut check
+                    && check.changed
+                    && self.scale_history.is_some()
+                    && let Some(maps) = &self.scale_history_maps
+                {
+                    let matched = maps.nearest(|archived| {
+                        openut_space::origin_change::scale_history_return_distance(
+                            archived.axis_map,
+                            archived.calibration,
+                            &archived.fingerprint,
+                            stage1.fit.axis_map,
+                            stage1.fit.calibration,
+                            &attempt.fingerprint,
+                            mean,
+                        )
+                    });
+                    check.returned = Some(matched.is_some());
+                    if let Some((slot, distance)) = matched {
+                        check.returned_history_slot = Some(slot);
+                        check.returned_distance_m = Some(distance);
+                        returned_prior = maps.get(slot).map(|history| {
+                            let configured = FigureEightConfig {
+                                scale_prior_sd: self.base_scale_prior_sd,
+                                ..self.config.fit.clone()
+                            };
+                            history.prior(self.scale_history_enabled, &configured)
+                        });
+                    }
+                }
                 attempt.history_map_check = check;
                 diagnostics.scale_history_map_check = check;
                 self.pending_history_map_check = check;
-                if check.is_some_and(|check| check.changed)
-                    && self
-                        .scale_history_prior
-                        .is_some_and(|prior| prior.source == ScalePriorSource::History)
-                {
+                let updated_prior = returned_prior.or_else(|| {
+                    check
+                        .filter(|check| check.changed)
+                        .and(self.scale_history_prior)
+                        .filter(|prior| prior.source == ScalePriorSource::History)
+                        .map(|prior| ScalePrior {
+                            center: 1.0,
+                            sd: self.base_scale_prior_sd,
+                            source: ScalePriorSource::MapChanged,
+                            ..prior
+                        })
+                });
+                if let Some(prior) = updated_prior {
                     if let Ok(FigureEightFitStep::Pending(pending)) = &mut result {
-                        match pending.replace_scale_prior(1.0, self.base_scale_prior_sd) {
+                        match pending.replace_scale_prior(prior.center, prior.sd) {
                             Ok(()) => diagnostics = pending.diagnostics().clone(),
                             Err(error) => result = Err(error),
                         }
                     }
                     diagnostics.scale_history_map_check = check;
-                    self.config.fit.scale_prior_center = 1.0;
-                    self.config.fit.scale_prior_sd = self.base_scale_prior_sd;
-                    if let Some(prior) = &mut self.scale_history_prior {
-                        prior.center = 1.0;
-                        prior.sd = self.base_scale_prior_sd;
-                        prior.source = ScalePriorSource::MapChanged;
-                    }
+                    self.config.fit.scale_prior_center = prior.center;
+                    self.config.fit.scale_prior_sd = prior.sd;
+                    self.scale_history_prior = Some(prior);
                 }
             }
         }
@@ -1508,6 +1631,10 @@ impl CalibrationFlow {
                     .as_ref()
                     .map(|attempt| attempt.trace.started_at_unix_ms)
             });
+            #[cfg(any(windows, test))]
+            {
+                self.pending_history_previous = self.record;
+            }
             self.record = Some(save.record);
             self.last_judged_space_change = None;
             self.last_calibration_completed_at = Some(self.last_observed_at);
@@ -1586,6 +1713,10 @@ impl CalibrationFlow {
                         .as_ref()
                         .map(|attempt| attempt.trace.started_at_unix_ms)
                 });
+                #[cfg(any(windows, test))]
+                {
+                    self.pending_history_previous = self.record;
+                }
                 save.written_at = Some(result.finished_at);
                 self.record = Some(save.record);
                 self.last_judged_space_change = None;

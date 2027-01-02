@@ -96,11 +96,83 @@ impl ScaleHistoryMapReason {
 }
 
 /// Coordinate-free first-stage evidence; raw transforms and origins stay private.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScaleHistoryMapCheck {
     pub changed: bool,
     pub reason: Option<ScaleHistoryMapReason>,
     pub hand_distance_m: Option<f64>,
+    /// None for unchanged and older attempts without return evidence.
+    pub returned: Option<bool>,
+    pub returned_distance_m: Option<f64>,
+    /// Index in the archive immediately before this attempt, newest first.
+    pub returned_history_slot: Option<usize>,
+}
+
+pub const SCALE_HISTORY_MAP_LIMIT: usize = 3;
+
+/// Newest-first histories for inactive maps. The key is private map evidence,
+/// or unit when replay follows the coordinate-free recorded archive slot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScaleHistoryMaps<K, H = ScaleHistory> {
+    maps: Vec<(K, H)>,
+}
+
+impl<K, H> Default for ScaleHistoryMaps<K, H> {
+    fn default() -> Self {
+        Self { maps: Vec::new() }
+    }
+}
+
+impl<K, H> ScaleHistoryMaps<K, H> {
+    pub fn from_newest_first(maps: Vec<(K, H)>) -> Option<Self> {
+        (maps.len() <= SCALE_HISTORY_MAP_LIMIT).then_some(Self { maps })
+    }
+
+    pub fn entries(&self) -> &[(K, H)] {
+        &self.maps
+    }
+
+    pub fn get(&self, slot: usize) -> Option<&H> {
+        self.maps.get(slot).map(|(_, history)| history)
+    }
+
+    pub fn clear(&mut self) {
+        self.maps.clear();
+    }
+
+    pub fn nearest(&self, mut distance: impl FnMut(&K) -> Option<f64>) -> Option<(usize, f64)> {
+        self.maps
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, (key, _))| distance(key).map(|distance| (slot, distance)))
+            .filter(|(_, distance)| distance.is_finite() && *distance >= 0.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Removes the selected archive before adding the old active map, so
+    /// returning to the oldest retained map never evicts it before restoration.
+    pub fn switch(&mut self, active_key: K, active: H, returned_slot: Option<usize>) -> Option<H> {
+        let returned = returned_slot
+            .filter(|&slot| slot < self.maps.len())
+            .map(|slot| self.maps.remove(slot).1);
+        self.maps.insert(0, (active_key, active));
+        self.maps.truncate(SCALE_HISTORY_MAP_LIMIT);
+        returned
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn map_archive_keeps_the_three_newest_and_restores_the_nearest_first() {
+    let mut maps = ScaleHistoryMaps::<f64, char>::default();
+    for (key, history) in [(0.3, 'a'), (0.1, 'b'), (0.05, 'c'), (0.02, 'd')] {
+        assert_eq!(maps.switch(key, history, None), None);
+    }
+    assert_eq!(maps.entries(), [(0.02, 'd'), (0.05, 'c'), (0.1, 'b')]);
+    let (slot, _) = maps.nearest(|key| Some((key - 0.079).abs())).unwrap();
+    assert_eq!(slot, 2);
+    assert_eq!(maps.switch(0.5, 'e', Some(slot)), Some('b'));
+    assert_eq!(maps.entries(), [(0.5, 'e'), (0.02, 'd'), (0.05, 'c')]);
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

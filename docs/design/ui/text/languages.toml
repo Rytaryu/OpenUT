@@ -17,19 +17,19 @@ guide = "docs/guide/en"
 installer = "english"
 
 [zh-Hans]
-released = false
+released = true
 name = "简体中文"
 guide = "docs/guide/en"
 installer = "chinesesimplified"
 
 [zh-Hant]
-released = false
+released = true
 name = "繁體中文"
 guide = "docs/guide/en"
 installer = "chinesetraditional"
 
 [ko]
-released = false
+released = true
 name = "한국어"
 guide = "docs/guide/en"
 installer = "korean"

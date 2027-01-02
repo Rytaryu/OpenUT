@@ -17,7 +17,7 @@ const QUATERNION_TOLERANCE: f64 = 1e-6;
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Deserialize, Serialize)]
-struct SavedCalibration {
+pub(crate) struct SavedCalibration {
     version: u32,
     axis_map: String,
     rotation_wxyz: [f64; 4],
@@ -203,7 +203,7 @@ impl From<&CalibrationRecord> for SavedCalibration {
 }
 
 impl SavedCalibration {
-    fn into_record(self) -> Option<CalibrationRecord> {
+    pub(crate) fn into_record(self) -> Option<CalibrationRecord> {
         if self.version != VERSION {
             return None;
         }
@@ -248,7 +248,7 @@ impl SavedFingerprint {
     }
 }
 
-fn valid_record(record: &CalibrationRecord) -> bool {
+pub(crate) fn valid_record(record: &CalibrationRecord) -> bool {
     let calibration = record.calibration;
     let fingerprint = record.fingerprint;
     let origin = fingerprint.standing_origin;

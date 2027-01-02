@@ -281,7 +281,7 @@ fn part_turn_help_names_the_defaults_alias_and_order() {
 }
 
 #[test]
-fn torso_est_requires_the_final_mix_two_value_in_globals_and_variants() {
+fn torso_est_accepts_each_mix_value_in_globals_and_variants() {
     for values in [
         vec!["night", "--set", "torso_est=1", "--set", "ood_mix=2"],
         vec!["night", "--set", "ood_mix=2", "--set", "torso_est=1"],
@@ -295,34 +295,25 @@ fn torso_est_requires_the_final_mix_two_value_in_globals_and_variants() {
             .map_or(&options.params, |v| &v.params);
         assert_eq!((params.torso_est, params.ood_mix), (1.0, 2.0));
     }
-    for values in [
-        vec!["private-night", "--set", "torso_est=1"],
-        vec![
-            "private-night",
-            "--set",
-            "ood_mix=1",
-            "--set",
-            "torso_est=1",
-        ],
-        vec![
-            "private-night",
-            "--variant",
-            "m=ridge,torso_est=1,ood_mix=0",
-        ],
-        vec![
-            "private-night",
-            "--set",
-            "ood_mix=2",
-            "--set",
-            "torso_est=1",
-            "--variant",
-            "m=ridge,ood_mix=1",
-        ],
-        vec!["private-night", "--set", "torso_est=2"],
-    ] {
-        let error = parse(&values).unwrap_err();
-        assert!(!error.contains("private-night"));
-    }
+    let zero = parse(&["night", "--set", "torso_est=1"]).unwrap();
+    assert_eq!((zero.params.torso_est, zero.params.ood_mix), (1.0, 0.0));
+    let one = parse(&["night", "--set", "ood_mix=1", "--set", "torso_est=1"]).unwrap();
+    assert_eq!((one.params.torso_est, one.params.ood_mix), (1.0, 1.0));
+    let zero_variant = parse(&["night", "--variant", "m=ridge,torso_est=1,ood_mix=0"]).unwrap();
+    assert_eq!(zero_variant.variants[0].params.ood_mix, 0.0);
+    let one_variant = parse(&[
+        "night",
+        "--set",
+        "ood_mix=2",
+        "--set",
+        "torso_est=1",
+        "--variant",
+        "m=ridge,ood_mix=1",
+    ])
+    .unwrap();
+    assert_eq!(one_variant.variants[0].params.ood_mix, 1.0);
+    let error = parse(&["private-night", "--set", "torso_est=2"]).unwrap_err();
+    assert!(!error.contains("private-night"));
 }
 
 #[test]
@@ -351,7 +342,7 @@ fn explicit_zero_and_a_variant_disabling_the_global_torso_are_recorded() {
 }
 
 #[test]
-fn leg_requires_mix_two_and_fit_watch_after_resolving_all_overrides() {
+fn leg_requires_fit_watch_after_resolving_all_overrides() {
     let off = parse(&["night"]).unwrap();
     assert_eq!(off.params.leg, 0.0);
     for values in [
@@ -386,14 +377,17 @@ fn leg_requires_mix_two_and_fit_watch_after_resolving_all_overrides() {
             (1.0, 2.0, 1.0)
         );
     }
+    let zero = parse(&["night", "--set", "leg=1", "--set", "fit_watch=1"]).unwrap();
+    assert_eq!((zero.params.leg, zero.params.ood_mix), (1.0, 0.0));
+    let one = parse(&[
+        "night",
+        "--variant",
+        "feet=ridge,leg=1,fit_watch=1,ood_mix=1",
+    ])
+    .unwrap();
+    assert_eq!(one.variants[0].params.ood_mix, 1.0);
     for values in [
         vec!["night", "--set", "leg=1", "--set", "ood_mix=2"],
-        vec!["night", "--set", "leg=1", "--set", "fit_watch=1"],
-        vec![
-            "night",
-            "--variant",
-            "feet=ridge,leg=1,fit_watch=1,ood_mix=1",
-        ],
         vec!["night", "--variant", "feet=ridge,leg=1,ood_mix=2"],
         vec![
             "night",

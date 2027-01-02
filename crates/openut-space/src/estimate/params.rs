@@ -59,6 +59,8 @@ pub struct Params {
     pub mix_range: f64,
     pub mix_offset_tau_s: f64,
     pub mix_joint: f64,
+    /// Allow the last tracked position to join the variance-based mixture (0 or 1).
+    pub mix_hold: f64,
     /// Use the last sent torso only as an uncertain prediction input.
     pub torso_est: f64,
     /// Fit and blend the session-local leg model (0 or 1).
@@ -81,6 +83,8 @@ pub struct Params {
     /// 1 leaves out a tracker which seems to resume at a wrong position.
     pub resume_guard: f64,
     pub resume_jump_m: f64,
+    pub resume_side_m: f64,
+    pub resume_hold_s: f64,
     /// 0 discards the learning in every state 3, as before.
     pub role_restart_s: f64,
     pub fit_watch: f64,
@@ -174,6 +178,7 @@ impl Default for Params {
             mix_range: 0.1,
             mix_offset_tau_s: 1.0,
             mix_joint: 0.0,
+            mix_hold: 1.0,
             torso_est: 0.0,
             leg: 0.0,
             resume_fix: 0.0,
@@ -188,6 +193,8 @@ impl Default for Params {
             floor_self: 0.0,
             resume_guard: 0.0,
             resume_jump_m: 0.2,
+            resume_side_m: 0.15,
+            resume_hold_s: 1800.0,
             role_restart_s: 20.0,
             fit_watch: 0.0,
             fit_height_m: 0.03,
@@ -232,6 +239,10 @@ impl fmt::Display for ParameterError {
 impl std::error::Error for ParameterError {}
 
 impl Params {
+    pub(super) fn uses_loss_variance(&self) -> bool {
+        self.ood_mix != 0.0 || self.leg == 1.0 || self.torso_est == 1.0
+    }
+
     /// Whether any learning rule of unlearned-posture §3 is on.
     pub fn uses_learning_rules(&self) -> bool {
         [
@@ -268,6 +279,7 @@ impl Params {
             self.ridge_tau_s,
             self.ridge_solve_s,
             self.ref_guard_s,
+            self.resume_hold_s,
             self.prior_weight,
             self.prior_check_m,
             self.prior_watch_m,
@@ -319,6 +331,7 @@ impl Params {
             || self.ridge_ready_samples == 0
             || [
                 self.mix_joint,
+                self.mix_hold,
                 self.torso_est,
                 self.leg,
                 self.turn_select,
@@ -341,8 +354,9 @@ impl Params {
             .any(|value| value != 0.0 && value != 1.0)
             || ![0.0, 1.0, 2.0].contains(&self.ood_mix)
             || self.mix_gain > 100.0
-            || ((self.mix_joint == 1.0 || self.torso_est == 1.0) && self.ood_mix != 2.0)
-            || (self.leg == 1.0 && (self.ood_mix != 2.0 || self.fit_watch != 1.0))
+            || (self.mix_joint == 1.0 && self.ood_mix != 2.0)
+            || (self.mix_hold == 0.0 && (self.ood_mix != 2.0 || self.mix_joint != 1.0))
+            || (self.leg == 1.0 && self.fit_watch != 1.0)
             || ![0.0, 1.0, 2.0].contains(&self.turn_ood)
             || ![1.0, 2.0, 3.0].contains(&self.runaway_rule)
             || self.fit_votes == 0
@@ -355,6 +369,7 @@ impl Params {
             || self.part_votes == 0
             || !(0.0..=1.0).contains(&self.torso_far_m)
             || !(0.0..=2.0).contains(&self.resume_jump_m)
+            || !(0.0..=2.0).contains(&self.resume_side_m)
             || self.prior_check_samples == 0
             || self.prior_watch_samples == 0
             || self.prior_min_samples == 0
@@ -492,6 +507,7 @@ impl Params {
                 "mix_range" => next.mix_range = v,
                 "mix_offset_tau_s" => next.mix_offset_tau_s = v,
                 "mix_joint" => next.mix_joint = v,
+                "mix_hold" => next.mix_hold = v,
                 "torso_est" => next.torso_est = v,
                 "leg" => next.leg = v,
                 "resume_fix" => next.resume_fix = v,
@@ -506,6 +522,8 @@ impl Params {
                 "floor_self" => next.floor_self = v,
                 "resume_guard" => next.resume_guard = v,
                 "resume_jump_m" => next.resume_jump_m = v,
+                "resume_side_m" => next.resume_side_m = v,
+                "resume_hold_s" => next.resume_hold_s = v,
                 "role_restart_s" => next.role_restart_s = v,
                 "part_torso_gap_m" => next.part_torso_gap_m = v,
                 "part_torso_below_m" => next.part_torso_below_m = v,
@@ -528,13 +546,14 @@ impl Params {
         // coupled options can be given in either order.
         let mut scalar_check = next.clone();
         scalar_check.mix_joint = 0.0;
+        scalar_check.mix_hold = 1.0;
         scalar_check.torso_est = 0.0;
         scalar_check.leg = 0.0;
         if scalar_check.prior_form == 2 {
             scalar_check.fit_watch = 1.0;
         }
         scalar_check.validate()?;
-        if [next.mix_joint, next.torso_est, next.leg]
+        if [next.mix_joint, next.mix_hold, next.torso_est, next.leg]
             .into_iter()
             .any(|value| value != 0.0 && value != 1.0)
         {
@@ -718,6 +737,10 @@ mod tests {
             ),
             (300, 0.20, 0.15, 0.20)
         );
+        assert_eq!(
+            (defaults.resume_side_m, defaults.resume_hold_s),
+            (0.15, 1800.0)
+        );
         let mut p = defaults.clone();
         for name in [
             "outlier_keep",
@@ -756,6 +779,12 @@ mod tests {
             ),
             ("torso_far_m", ["0", "1"], ["-0.01", "1.01", "NaN", "inf"]),
             ("resume_jump_m", ["0", "2"], ["-0.01", "2.01", "NaN", "inf"]),
+            (
+                "resume_side_m",
+                ["0.10", "0.20"],
+                ["-0.01", "2.01", "NaN", "inf"],
+            ),
+            ("resume_hold_s", ["60", "1800"], ["0", "-1", "NaN", "inf"]),
         ] {
             for value in accepted {
                 p.set(name, value).unwrap();
@@ -936,9 +965,10 @@ mod mix_tests {
                 p.mix_gain,
                 p.mix_range,
                 p.mix_offset_tau_s,
-                p.mix_joint
+                p.mix_joint,
+                p.mix_hold,
             ],
-            [0.0, 0.3, 0.1, 1.0, 0.0]
+            [0.0, 0.3, 0.1, 1.0, 0.0, 1.0]
         );
         for (name, value) in [
             ("ood_mix", "3"),
@@ -947,6 +977,7 @@ mod mix_tests {
             ("mix_range", "0"),
             ("mix_offset_tau_s", "inf"),
             ("mix_joint", "2"),
+            ("mix_hold", "2"),
         ] {
             assert!(Params::default().set(name, value).is_err(), "{name}");
         }
@@ -965,6 +996,27 @@ mod mix_tests {
             assert!(p.validate().is_err());
         }
     }
+
+    #[test]
+    fn disabling_hold_requires_the_joint_precision_mix_in_either_order() {
+        for order in [false, true] {
+            let mut p = Params::default();
+            if order {
+                p.set("ood_mix", "2").unwrap();
+                p.set("mix_joint", "1").unwrap();
+            }
+            p.set("mix_hold", "0").unwrap();
+            if !order {
+                assert!(p.validate().is_err());
+                p.set("ood_mix", "2").unwrap();
+                assert!(p.validate().is_err());
+                p.set("mix_joint", "1").unwrap();
+            }
+            assert!(p.validate().is_ok());
+            p.set("ood_mix", "1").unwrap();
+            assert!(p.validate().is_err());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -979,7 +1031,7 @@ mod torso_est_tests {
                 ood_mix: mode,
                 ..Params::default()
             };
-            assert_eq!(p.validate().is_ok(), mode == 2.0);
+            assert!(p.validate().is_ok());
         }
         for value in ["-1", "2", "NaN", "inf"] {
             assert!(Params::default().set("torso_est", value).is_err());

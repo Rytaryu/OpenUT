@@ -359,7 +359,7 @@ impl Pair {
             }
             if let Some((theta, lower)) = solve_factored(matrix, rhs) {
                 self.theta = theta;
-                self.factor = (params.ood_mix != 0.0).then_some((lower, weight));
+                self.factor = params.uses_loss_variance().then_some((lower, weight));
             }
             self.last_solve_us = Some(sample.at_us);
         }
@@ -452,6 +452,21 @@ impl JointMix {
         }
         let value = self.weight * sum / 8.0;
         value.is_finite().then_some(value)
+    }
+
+    pub(super) fn variance(
+        &self,
+        reference: &Reference,
+        rotation: Quat,
+        params: &Params,
+    ) -> Option<f64> {
+        self.variance_at_leverage(self.leverage(reference, rotation)?, params)
+    }
+
+    pub(super) fn variance_at_leverage(&self, leverage: f64, params: &Params) -> Option<f64> {
+        let variance =
+            self.sigma.max(0.01).powi(2) * (1.0 + params.mix_gain * (leverage - 1.0).max(0.0));
+        variance.is_finite().then_some(variance)
     }
 }
 

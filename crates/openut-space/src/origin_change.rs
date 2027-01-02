@@ -11,6 +11,7 @@ const MAX_FOLLOW_TILT_RAD: f64 = 0.5_f64.to_radians();
 const COMPARISON_ROUNDOFF: f64 = 8.0 * f64::EPSILON;
 const DISCRIMINATION_M: f64 = 0.03;
 const SCALE_HISTORY_MAP_CHANGE_M: f64 = 0.1;
+const SCALE_HISTORY_RETURN_YAW_DEG: f64 = 5.0;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum OriginChangePolicy {
@@ -191,6 +192,7 @@ pub struct CalibrationComparison {
     pub inverse_reading: PositionErrors,
     pub keep_yaw_deg: f64,
     pub follow_yaw_deg: Option<f64>,
+    inverse_reading_yaw_deg: Option<f64>,
     pub keep_hand: HandPositionError,
     pub follow_hand: HandPositionError,
     pub scale_change_pct: Option<f64>,
@@ -231,23 +233,17 @@ pub fn scale_history_map_check(
             changed: true,
             reason: Some(ScaleHistoryMapReason::AxisMap),
             hand_distance_m: None,
+            ..ScaleHistoryMapCheck::default()
         });
     }
-    if !valid_calibration(previous) || !valid_calibration(first) || !finite_vector(hand_mean) {
-        return None;
-    }
-    let keep = (apply_position(first, hand_mean) - apply_position(previous, hand_mean)).norm();
-    if !keep.is_finite() {
-        return None;
-    }
-    let distance = compare_calibrations(
+    let (keep, comparison) = scale_history_comparison(
         previous,
         first,
         previous_fingerprint,
         first_fingerprint,
         hand_mean,
-    )
-    .map_or(keep, |comparison| {
+    )?;
+    let distance = comparison.map_or(keep, |comparison| {
         comparison
             .keep
             .hand_m
@@ -259,6 +255,73 @@ pub fn scale_history_map_check(
         changed,
         reason: changed.then_some(ScaleHistoryMapReason::Distance),
         hand_distance_m: Some(distance),
+        ..ScaleHistoryMapCheck::default()
+    })
+}
+
+/// Match the nearest rigid prediction's position and its own heading. An
+/// unavailable origin leaves the unadjusted prediction, just as for map change.
+pub fn scale_history_return_distance(
+    archived_axis: AxisMap,
+    archived: Calibration,
+    archived_fingerprint: &SpaceFingerprint,
+    first_axis: AxisMap,
+    first: Calibration,
+    first_fingerprint: &SpaceFingerprint,
+    hand_mean: Vec3,
+) -> Option<f64> {
+    if archived_axis != first_axis {
+        return None;
+    }
+    let (keep, comparison) = scale_history_comparison(
+        archived,
+        first,
+        archived_fingerprint,
+        first_fingerprint,
+        hand_mean,
+    )?;
+    let (distance, yaw) = match comparison {
+        None => (
+            keep,
+            Some(wrap_angle(first.yaw_rad - archived.yaw_rad).to_degrees()),
+        ),
+        Some(parts) => [
+            (parts.keep.hand_m, Some(parts.keep_yaw_deg)),
+            (parts.follow.hand_m, parts.follow_yaw_deg),
+            (parts.inverse_reading.hand_m, parts.inverse_reading_yaw_deg),
+        ]
+        .into_iter()
+        .min_by(|a, b| {
+            let heading = |value: Option<f64>| value.map_or(f64::INFINITY, f64::abs);
+            a.0.total_cmp(&b.0)
+                .then_with(|| heading(a.1).total_cmp(&heading(b.1)))
+        })?,
+    };
+    (distance <= SCALE_HISTORY_MAP_CHANGE_M + COMPARISON_ROUNDOFF
+        && yaw?.abs() <= SCALE_HISTORY_RETURN_YAW_DEG + COMPARISON_ROUNDOFF.to_degrees())
+    .then_some(distance)
+}
+
+fn scale_history_comparison(
+    previous: Calibration,
+    first: Calibration,
+    previous_fingerprint: &SpaceFingerprint,
+    first_fingerprint: &SpaceFingerprint,
+    hand_mean: Vec3,
+) -> Option<(f64, Option<CalibrationComparison>)> {
+    if !valid_calibration(previous) || !valid_calibration(first) || !finite_vector(hand_mean) {
+        return None;
+    }
+    let keep = (apply_position(first, hand_mean) - apply_position(previous, hand_mean)).norm();
+    keep.is_finite().then(|| {
+        let comparison = compare_calibrations(
+            previous,
+            first,
+            previous_fingerprint,
+            first_fingerprint,
+            hand_mean,
+        );
+        (keep, comparison)
     })
 }
 
@@ -331,6 +394,9 @@ pub fn compare_calibrations(
         inverse_reading: errors(inverse),
         keep_yaw_deg,
         follow_yaw_deg,
+        inverse_reading_yaw_deg: vertical_twist(inverse_rotation)
+            .map(|yaw| wrap_angle(new.yaw_rad - old.yaw_rad - yaw).to_degrees())
+            .filter(|yaw| yaw.is_finite()),
         keep_hand: keep_hand.into(),
         follow_hand: follow_hand.into(),
         scale_change_pct: scale_change_pct.is_finite().then_some(scale_change_pct),
@@ -506,9 +572,155 @@ mod tests {
             ScaleHistoryMapCheck {
                 changed: true,
                 reason: Some(ScaleHistoryMapReason::AxisMap),
-                hand_distance_m: None
+                hand_distance_m: None,
+                ..ScaleHistoryMapCheck::default()
             }
         );
+    }
+
+    #[test]
+    fn map_return_bounds_include_ten_centimeters_and_five_degrees() {
+        let fingerprint = baseline();
+        let archived = Calibration::new(0.0, Vec3::ZERO, 1.0);
+        for (distance, degrees, matches) in [
+            (0.100, 5.0_f64, true),
+            (0.1001, 5.0, false),
+            (0.1, 5.1, false),
+        ] {
+            let first = Calibration::new(degrees.to_radians(), Vec3::new(distance, 0.0, 0.0), 1.0);
+            let found = scale_history_return_distance(
+                AxisMap::IDENTITY,
+                archived,
+                &fingerprint,
+                AxisMap::IDENTITY,
+                first,
+                &fingerprint,
+                Vec3::ZERO,
+            );
+            assert_eq!(found.is_some(), matches, "{distance}, {degrees}");
+        }
+        let another_axis = AxisMap::all()
+            .find(|axis| *axis != AxisMap::IDENTITY)
+            .unwrap();
+        assert_eq!(
+            scale_history_return_distance(
+                another_axis,
+                archived,
+                &fingerprint,
+                AxisMap::IDENTITY,
+                archived,
+                &fingerprint,
+                Vec3::ZERO,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn map_return_uses_the_same_heading_as_its_nearest_rigid_prediction() {
+        let saved = baseline();
+        let archived = Calibration::new(0.0, Vec3::ZERO, 1.0);
+        let current = moved(
+            saved,
+            Pose {
+                position: Vec3::new(0.2, 0.0, 0.0),
+                rotation: Quat::yaw(35_f64.to_radians()),
+            },
+        );
+        let delta = OriginDelta::between(&saved, &current).unwrap();
+        let forward = delta.follow(archived).unwrap();
+        let reverse = compose(inverse(current.standing_origin), saved.standing_origin);
+        let reverse = Calibration::new(
+            vertical_twist(reverse.rotation).unwrap(),
+            reverse.position,
+            1.0,
+        );
+        let find = |first| {
+            scale_history_return_distance(
+                AxisMap::IDENTITY,
+                archived,
+                &saved,
+                AxisMap::IDENTITY,
+                first,
+                &current,
+                Vec3::ZERO,
+            )
+        };
+        assert!(find(forward).unwrap() < 1e-12);
+        assert!(find(reverse).unwrap() < 1e-12);
+        let wrong_heading = Calibration::new(0.0, forward.translation, 1.0);
+        assert_eq!(find(wrong_heading), None);
+    }
+
+    #[test]
+    fn two_entries_survive_the_december_29_map_switch_and_return_sequence() {
+        use crate::calib::{ScaleHistory, ScaleHistoryEntry, ScaleHistoryMaps};
+        let fingerprint = baseline();
+        let at = |distance, degrees: f64| {
+            Calibration::new(degrees.to_radians(), Vec3::new(distance, 0.0, 0.0), 1.0)
+        };
+        let entry = |scale, se| ScaleHistoryEntry {
+            scale,
+            se,
+            completed_at: String::new(),
+            attempt: String::new(),
+            deviation: 0,
+        };
+        let a = at(0.0, 0.0);
+        let b = at(0.305, 0.0);
+        let c = at(0.011, 0.1);
+        let changed = |old, new| {
+            scale_history_map_check(
+                AxisMap::IDENTITY,
+                old,
+                &fingerprint,
+                AxisMap::IDENTITY,
+                new,
+                &fingerprint,
+                Vec3::ZERO,
+            )
+            .unwrap()
+            .changed
+        };
+        assert!(changed(a, b));
+        assert!(changed(b, c));
+        let mut original = ScaleHistory::default();
+        original.add(entry(1.052574, 0.0188));
+        original.add(entry(1.031381, 0.0311));
+        let mut maps = ScaleHistoryMaps::default();
+        assert_eq!(maps.switch(a, original, None), None);
+        assert_eq!(maps.entries().len(), 1);
+        let mut shifted = ScaleHistory::default();
+        shifted.add(entry(1.0, 0.025));
+        assert_eq!(shifted.entries.len(), 1);
+        let (slot, distance) = maps
+            .nearest(|old| {
+                scale_history_return_distance(
+                    AxisMap::IDENTITY,
+                    *old,
+                    &fingerprint,
+                    AxisMap::IDENTITY,
+                    c,
+                    &fingerprint,
+                    Vec3::ZERO,
+                )
+            })
+            .unwrap();
+        assert!((distance - 0.011).abs() < 1e-12);
+        let mut restored = maps.switch(b, shifted, Some(slot)).unwrap();
+        restored.add(entry(1.0827, 0.022));
+        assert_eq!(
+            restored
+                .entries
+                .iter()
+                .map(|entry| entry.scale)
+                .collect::<Vec<_>>(),
+            [1.052574, 1.031381, 1.0827]
+        );
+        let (center, sd) = restored.raw_prior().unwrap();
+        // docs/design/calib-history/adaptive.py::prior_of with the three entries.
+        assert!((center - 1.0593109237368188).abs() < 1e-6);
+        assert!((sd - 0.014251214042462873).abs() < 1e-6);
     }
 
     #[test]

@@ -86,6 +86,11 @@ fn collect_with_center_override(
     let mut flow = CalibrationFlow::new(trace.config.clone(), AxisMap::IDENTITY, previous);
     flow.set_fingerprint(Some(fingerprint()));
     flow.set_scale_history(history, enabled);
+    collect_events(trace, &mut flow, center_override);
+    flow
+}
+
+fn collect_events(trace: &AttemptTrace, flow: &mut CalibrationFlow, center_override: Option<f64>) {
     assert!(flow.start_at(Duration::ZERO, trace.started_at_unix_ms));
     if let Some(center) = center_override {
         flow.config.fit.scale_prior_center = center;
@@ -110,6 +115,19 @@ fn collect_with_center_override(
             break;
         }
     }
+}
+
+fn collect_with_archive(
+    trace: &AttemptTrace,
+    active: CalibrationRecord,
+    maps: Option<ScaleHistoryMaps<CalibrationRecord>>,
+    enabled: bool,
+) -> CalibrationFlow {
+    let mut flow = CalibrationFlow::new(trace.config.clone(), AxisMap::IDENTITY, Some(active));
+    flow.set_fingerprint(Some(fingerprint()));
+    flow.set_scale_history(history(), enabled);
+    flow.set_scale_history_maps(maps);
+    collect_events(trace, &mut flow, None);
     flow
 }
 
@@ -278,6 +296,170 @@ fn map_change_cancel_or_save_failure_keeps_history() {
 }
 
 #[test]
+fn returning_history_selects_this_fit_then_swaps_only_after_calibration_is_saved() {
+    let trace = source();
+    let active = previous(&trace, true);
+    let archived = previous(&trace, false);
+    let mut stored = history();
+    stored
+        .entries
+        .iter_mut()
+        .for_each(|entry| entry.scale -= 0.04);
+    let saved_maps = ScaleHistoryMaps::from_newest_first(vec![(archived, stored.clone())]).unwrap();
+    for enabled in [true, false] {
+        let mut flow = collect_with_archive(&trace, active, Some(saved_maps.clone()), enabled);
+        let check = flow.take_scale_history_map_check().unwrap();
+        assert!(check.changed);
+        assert!((check.hand_distance_m.unwrap() - 0.5).abs() < 1e-9);
+        assert_eq!(check.returned, Some(true));
+        assert_eq!(check.returned_history_slot, Some(0));
+        assert!(check.returned_distance_m.unwrap() < 1e-10);
+        let expected = stored.prior(enabled, &trace.config.fit);
+        assert_eq!(flow.scale_history_prior(), Some(expected));
+        assert_eq!(flow.config.fit.scale_prior_center, expected.center);
+        assert_eq!(flow.config.fit.scale_prior_sd, expected.sd);
+        assert_eq!(flow.scale_history(), Some(&history()));
+        assert_eq!(flow.scale_history_maps.as_ref(), Some(&saved_maps));
+
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let path = directory.0.join("calibration-history.json");
+        let maps_path = directory.0.join(crate::calib_history::MAPS_FILENAME);
+        let record_path = directory.0.join("calibration.json");
+        crate::calib_history::write(&path, &history()).unwrap();
+        crate::calib_history::write_maps(&maps_path, &saved_maps).unwrap();
+        let mut storage =
+            crate::calib_history::AttemptStore::new(Some(directory.0.join("attempts")));
+        assert!(
+            crate::calib_history::persist_completed(
+                &mut flow,
+                Some(&path),
+                &mut storage,
+                "2026-12-29T00:00:00.000Z".into(),
+            )
+            .unwrap()
+            .is_none()
+        );
+        finish(&mut flow, &trace);
+        let State::Saving(save) = &flow.state else {
+            panic!("calibration must be ready to save")
+        };
+        crate::calib_file::write(&record_path, &save.record).unwrap();
+        flow.finish_save(true);
+        let update = crate::calib_history::persist_completed(
+            &mut flow,
+            Some(&path),
+            &mut storage,
+            "2026-12-29T00:00:00.000Z".into(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(update.added && !update.cleared_map_change);
+        let result = crate::calib_history::read(&path).unwrap();
+        assert_eq!(result.entries[..3], stored.entries);
+        assert_eq!(result.entries.len(), 4);
+        let maps = crate::calib_history::read_maps(&maps_path).unwrap();
+        assert_eq!(maps.entries().len(), 1);
+        assert_eq!(maps.get(0), Some(&history()));
+        let copy = maps.entries()[0].0.calibration;
+        assert!((copy.translation - active.calibration.translation).norm() < 1e-12);
+        assert!((copy.yaw_rad - active.calibration.yaw_rad).abs() < 1e-12);
+        assert!((copy.scale - active.calibration.scale).abs() < 1e-12);
+        let saved = crate::calib_file::read(&record_path).unwrap().unwrap();
+        let active = flow.active().1;
+        assert!((saved.calibration.translation - active.translation).norm() < 1e-12);
+        assert!((saved.calibration.yaw_rad - active.yaw_rad).abs() < 1e-12);
+        assert!((saved.calibration.scale - active.scale).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn cancelled_failed_and_unchanged_attempts_leave_the_archive_bytes_alone() {
+    let trace = source();
+    let archived = previous(&trace, false);
+    let maps = ScaleHistoryMaps::from_newest_first(vec![(archived, history())]).unwrap();
+    for (active, cancelled, save_succeeded) in [
+        (previous(&trace, true), true, false),
+        (previous(&trace, true), false, false),
+        (archived, false, true),
+    ] {
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let maps_path = directory.0.join(crate::calib_history::MAPS_FILENAME);
+        let history_path = directory.0.join("calibration-history.json");
+        crate::calib_history::write_maps(&maps_path, &maps).unwrap();
+        crate::calib_history::write(&history_path, &history()).unwrap();
+        let maps_before = std::fs::read(&maps_path).unwrap();
+        let history_before = std::fs::read(&history_path).unwrap();
+        let mut flow = collect_with_archive(&trace, active, Some(maps.clone()), true);
+        if cancelled {
+            flow.cancel_at(trace.elapsed);
+        } else {
+            finish(&mut flow, &trace);
+            flow.finish_save(save_succeeded);
+        }
+        let mut storage =
+            crate::calib_history::AttemptStore::new(Some(directory.0.join("attempts")));
+        let update = crate::calib_history::persist_completed(
+            &mut flow,
+            Some(&history_path),
+            &mut storage,
+            "2026-12-29T00:00:00.000Z".into(),
+        )
+        .unwrap();
+        assert_eq!(update.is_some(), save_succeeded);
+        assert_eq!(std::fs::read(&maps_path).unwrap(), maps_before);
+        if !save_succeeded {
+            assert_eq!(std::fs::read(&history_path).unwrap(), history_before);
+        }
+    }
+}
+
+#[test]
+fn unreadable_or_unwritable_archive_falls_back_without_failing_calibration() {
+    use crate::calib_history as disk;
+    let trace = source();
+    let archived = previous(&trace, false);
+    for unreadable in [true, false] {
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let maps_path = directory.0.join(disk::MAPS_FILENAME);
+        let history_path = directory.0.join("calibration-history.json");
+        let maps = if unreadable {
+            std::fs::write(&maps_path, b"not-json").unwrap();
+            assert_eq!(
+                disk::read_maps(&maps_path).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+            None
+        } else {
+            std::fs::create_dir(&maps_path).unwrap();
+            Some(ScaleHistoryMaps::from_newest_first(vec![(archived, history())]).unwrap())
+        };
+        let mut flow = collect_with_archive(&trace, previous(&trace, true), maps, true);
+        finish(&mut flow, &trace);
+        flow.finish_save(true);
+        let mut storage = disk::AttemptStore::new(Some(directory.0.join("attempts")));
+        let mut errors = Vec::new();
+        let (update, restored) = disk::persist_completed_with_maps(
+            &mut flow,
+            Some(&history_path),
+            &mut storage,
+            "2026-12-29T00:00:00.000Z".into(),
+            |kind| errors.push(kind),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(update.added && update.cleared_map_change && !restored);
+        assert_eq!(errors.len(), usize::from(!unreadable));
+        assert_eq!(disk::read(&history_path).unwrap().entries.len(), 1);
+        assert_eq!(flow.take_attempts()[0].trace.end, AttemptEnd::Completed);
+        if unreadable {
+            assert_eq!(std::fs::read(&maps_path).unwrap(), b"not-json");
+        } else {
+            assert!(maps_path.is_dir());
+        }
+    }
+}
+
+#[test]
 fn completed_unobservable_t1_still_clears_and_persists_even_when_candidate_is_skipped() {
     let mut trace = source();
     let saved = previous(&trace, true);
@@ -317,11 +499,13 @@ fn failed_map_history_write_restores_the_previous_memory_snapshot_for_next_attem
     finish(&mut flow, &trace);
     flow.finish_save(true);
     let directory = crate::paths::TestDirectory::new().unwrap();
+    let blocked_history = directory.0.join("calibration-history.json");
+    std::fs::create_dir(&blocked_history).unwrap();
     let mut storage = crate::calib_history::AttemptStore::new(Some(directory.0.join("attempts")));
     assert!(
         crate::calib_history::persist_completed(
             &mut flow,
-            Some(&directory.0),
+            Some(&blocked_history),
             &mut storage,
             "2026-12-23T00:00:00.000Z".into()
         )
@@ -397,16 +581,19 @@ fn recorded_map_cues_survive_both_replay_apis_without_changing_fits_or_observer_
             changed: true,
             reason: Some(ScaleHistoryMapReason::AxisMap),
             hand_distance_m: None,
+            ..ScaleHistoryMapCheck::default()
         },
         ScaleHistoryMapCheck {
             changed: true,
             reason: Some(ScaleHistoryMapReason::Distance),
             hand_distance_m: Some(0.5),
+            ..ScaleHistoryMapCheck::default()
         },
         ScaleHistoryMapCheck {
             changed: false,
             reason: None,
             hand_distance_m: Some(0.01),
+            ..ScaleHistoryMapCheck::default()
         },
     ] {
         let mut trace = baseline.trace.clone();
@@ -454,6 +641,7 @@ fn replay_config_overrides_do_not_relabel_a_new_fit_with_the_recorded_map_cue() 
         changed: true,
         reason: Some(ScaleHistoryMapReason::Distance),
         hand_distance_m: Some(0.5),
+        ..ScaleHistoryMapCheck::default()
     });
     let mut config = trace.config.clone();
     config.fit.scale_prior_center = 1.02;

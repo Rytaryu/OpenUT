@@ -2006,6 +2006,7 @@ mod command_tests {
             changed: true,
             reason: Some(openut_space::calib::ScaleHistoryMapReason::Distance),
             hand_distance_m: Some(0.412),
+            ..openut_space::calib::ScaleHistoryMapCheck::default()
         });
         fs::write(&path, calib_attempt::to_bytes(&trace).unwrap()).unwrap();
         let mut out = Vec::new();

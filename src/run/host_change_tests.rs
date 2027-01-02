@@ -329,7 +329,7 @@ fn publishing_a_display_language_keeps_the_live_connection_and_bridge_poses() {
             .expect("synthetic frame sent a tracked pose to the bridge")
     }
 
-    let replay = |switch_language| {
+    let replay = |selection: Option<Language>| {
         let display = DisplayState::new();
         display.publish(DisplayLanguage::default(), "Japanese fonts");
         let mut session = Session::new(true);
@@ -340,31 +340,25 @@ fn publishing_a_display_language_keeps_the_live_connection_and_bridge_poses() {
         assert!(connections[0].is_some());
         assert!(session.commands.try_iter().count() > 0);
 
-        if switch_language {
-            let preference = UiLanguage::Manual(Language::En);
-            let language = preference.resolve(["ja-JP"], &[Language::Ja, Language::En]);
+        let expected = selection.unwrap_or(Language::Ja);
+        if let Some(chosen) = selection {
+            let preference = UiLanguage::Manual(chosen);
+            let language = preference.resolve(["ja-JP"], crate::language::released());
             display.publish(
                 DisplayLanguage {
                     language,
                     preference,
                     warning: None,
                 },
-                "English fonts",
+                "Selected fonts",
             );
-            assert_eq!(display.fonts(), Some((Language::En, "English fonts")));
+            assert_eq!(display.fonts(), Some((chosen, "Selected fonts")));
         }
 
         session.frame(3_320_000, &[(0, TRACKED)]);
         assert_eq!(session.tracking.current().connections, connections);
         assert_eq!(session.commands.try_iter().count(), 0);
-        assert_eq!(
-            display.language().language,
-            if switch_language {
-                Language::En
-            } else {
-                Language::Ja
-            }
-        );
+        assert_eq!(display.language().language, expected);
         let first = tracked_pose(&before);
         let next = tracked_pose(&session.packets);
         assert_eq!(next.session, first.session);
@@ -372,7 +366,10 @@ fn publishing_a_display_language_keeps_the_live_connection_and_bridge_poses() {
         [before, session.packets]
     };
 
-    assert_eq!(replay(true), replay(false));
+    let japanese = replay(None);
+    for &language in crate::language::released() {
+        assert_eq!(replay(Some(language)), japanese, "{}", language.tag());
+    }
 }
 
 /// The night of 12/24: the host at the waist leaves while the feet are tracked,

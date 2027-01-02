@@ -12,7 +12,7 @@ use super::super::long::report::PostureTimes;
 use super::super::long::{Posture, Source, micros};
 use super::super::report::{Distribution, ReadCounts};
 use super::super::runaways::report::table;
-use super::{Ending, Estimated, Loss, Night, SECOND};
+use super::{EndDiagnostics, Ending, Estimated, Loss, Night, SECOND};
 
 const MINUTE: u64 = 60 * SECOND;
 /// The summary always covers these lengths, whatever the list shows.
@@ -64,6 +64,25 @@ pub struct VariantRow {
     pub ood_s: f64,
     #[serde(serialize_with = "decimal")]
     pub stop_s: f64,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub(super) end: Option<EndFields>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(super) struct EndFields {
+    end_mix_l: Option<f64>,
+    end_lev: Option<f64>,
+    end_s_cm: Cm,
+}
+
+impl From<EndDiagnostics> for EndFields {
+    fn from(value: EndDiagnostics) -> Self {
+        Self {
+            end_mix_l: value.0.map(|pose| pose.hold_weight),
+            end_lev: value.0.and_then(|pose| pose.leverage),
+            end_s_cm: Cm(value.0.and_then(|pose| pose.sigma_m)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -222,6 +241,7 @@ fn row(
                     still_s: time(Source::Still),
                     ood_s: time(Source::Ood),
                     stop_s: time(Source::Stop),
+                    end: estimated.end_diagnostics.map(EndFields::from),
                 };
                 (name.clone(), row)
             })

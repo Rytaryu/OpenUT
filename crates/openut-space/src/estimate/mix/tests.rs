@@ -136,6 +136,10 @@ fn both_mixing_modes_and_uncertainty_terms_match_the_manual_formula() {
     let lambda = range_weight(0.2, 0.1);
     close(lambda, 2.0 / 3.0);
     close((1.0 - lambda) * 1.0 + lambda * 4.0, 3.0);
+    close(
+        interpolated_variance(1.0, 4.0, Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0), lambda),
+        5.0,
+    );
     let anchor = Anchor {
         at_us: 0,
         position: Vec3::new(5.0, 0.0, 0.0),
@@ -165,4 +169,31 @@ fn both_mixing_modes_and_uncertainty_terms_match_the_manual_formula() {
         (1.0 / 0.00076 + 5.0 / 0.0351) / (1.0 / 0.00076 + 1.0 / 0.0351),
     );
     close(result.variance, 1.0 / (1.0 / 0.00076 + 1.0 / 0.0351));
+}
+
+#[test]
+fn rigid_fallback_variance_uses_centered_forgotten_offsets_and_a_floor() {
+    let params = Params {
+        ood_mix: 1.0,
+        ridge_tau_s: 1.0,
+        ..Params::default()
+    };
+    let mut state = State::default();
+    let mut s = sample(0);
+    s.rotation = Quat::IDENTITY;
+    s.position = Vec3::new(0.25, 0.25, 0.25);
+    state.learn(&s, Vec3::ZERO, &params);
+    s.at_us = 1_000_000;
+    s.position.x += 1.0;
+    state.learn(&s, Vec3::new(1.0, 0.0, 0.0), &params);
+    close(state.rigid_variance(), 0.0001);
+
+    s.at_us = 2_000_000;
+    s.position = s.position + Vec3::new(0.1, 0.2, 0.3);
+    state.learn(&s, Vec3::new(1.0, 0.0, 0.0), &params);
+    let old_weight = (-1.0_f64).exp() + (-2.0_f64).exp();
+    close(
+        state.rigid_variance(),
+        (0.01 + 0.04 + 0.09) * old_weight / (1.0 + old_weight).powi(2),
+    );
 }

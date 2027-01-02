@@ -93,11 +93,18 @@ fn write_scale_history_report(
         let distance = check
             .hand_distance_m
             .map_or_else(|| "null".to_owned(), |v| format!("{v:.6}"));
-        writeln!(
+        write!(
             out,
             "scale_history_map_check changed {} reason {} hand_distance_m {}",
             check.changed, reason, distance
         )?;
+        if let Some(returned) = check.returned {
+            let distance = check
+                .returned_distance_m
+                .map_or_else(|| "null".to_owned(), |v| format!("{v:.6}"));
+            write!(out, " returned {returned} returned_distance_m {distance}")?;
+        }
+        writeln!(out)?;
     }
     match scale_history_candidate(config, diagnostics) {
         Ok((scale, se)) => writeln!(

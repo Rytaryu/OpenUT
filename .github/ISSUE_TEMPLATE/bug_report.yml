@@ -45,6 +45,6 @@ body:
     id: bundle
     attributes:
       label: 報告用のファイル
-      description: 設定の「問題の報告」で作った zip を、ここにドラッグして添付してください。添付する前に、中身を確認してください。
+      description: 設定の「問題の報告」で作った zip は、添付しなくても報告できます。位置などの記録が入っていて、公開の Issue に添付すると取り消せません。添付してもよい場合だけ、ここにドラッグして添付してください。
     validations:
       required: false

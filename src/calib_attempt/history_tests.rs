@@ -363,6 +363,7 @@ fn map_check_and_clear_round_trip_with_old_record_defaults() {
             changed: reason.is_some(),
             reason,
             hand_distance_m: distance,
+            ..ScaleHistoryMapCheck::default()
         });
         diag.scale_history_update
             .as_mut()
@@ -371,6 +372,9 @@ fn map_check_and_clear_round_trip_with_old_record_defaults() {
         let bytes = to_bytes(&input).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let check = &json["diagnostics"]["fit"]["scale_history_map_check"];
+        assert!(check.get("returned").is_none());
+        assert!(check.get("returned_distance_m").is_none());
+        assert!(check.get("returned_history_slot").is_none());
         if label == "null" {
             assert!(check["reason"].is_null());
         } else {
@@ -401,6 +405,43 @@ fn map_check_and_clear_round_trip_with_old_record_defaults() {
 }
 
 #[test]
+fn map_return_serializes_only_coordinate_free_match_evidence() {
+    let mut input = trace();
+    input
+        .diagnostics
+        .as_mut()
+        .unwrap()
+        .fit
+        .as_mut()
+        .unwrap()
+        .scale_history_map_check = Some(ScaleHistoryMapCheck {
+        changed: true,
+        reason: Some(ScaleHistoryMapReason::Distance),
+        hand_distance_m: Some(0.33),
+        returned: Some(true),
+        returned_distance_m: Some(0.011),
+        returned_history_slot: Some(2),
+    });
+    let directory = TestDirectory::new().unwrap();
+    let path = directory.0.join("returned.json");
+    let bytes = to_bytes(&input).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        json["diagnostics"]["fit"]["scale_history_map_check"],
+        serde_json::json!({
+            "changed": true, "reason": "distance", "hand_distance_m": 0.33,
+            "returned": true, "returned_distance_m": 0.011, "returned_history_slot": 2
+        })
+    );
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(read(&path).unwrap(), input);
+    json["diagnostics"]["fit"]["scale_history_map_check"]["returned_history_slot"] =
+        serde_json::json!(3);
+    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert_eq!(read(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
 fn map_check_rejects_nonfinite_or_negative_distance_before_json_serialization() {
     for distance in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.001] {
         let mut input = trace();
@@ -415,6 +456,7 @@ fn map_check_rejects_nonfinite_or_negative_distance_before_json_serialization() 
             changed: true,
             reason: Some(ScaleHistoryMapReason::Distance),
             hand_distance_m: Some(distance),
+            ..ScaleHistoryMapCheck::default()
         });
         assert_eq!(
             to_bytes(&input).unwrap_err().kind(),

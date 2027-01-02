@@ -253,7 +253,12 @@ fn every_method_and_gate_preserves_tracked_position_and_state_bits() {
     }
 }
 
-fn experimental_invariance_replay(method: Method, gate: Gate, flags: u8) -> Vec<EstimateOutput> {
+fn experimental_invariance_replay(
+    method: Method,
+    gate: Gate,
+    flags: u8,
+    configure: impl FnOnce(&mut Params),
+) -> Vec<EstimateOutput> {
     let mut params = Params {
         settle_s: 0.0,
         ready_samples: 20,
@@ -268,6 +273,7 @@ fn experimental_invariance_replay(method: Method, gate: Gate, flags: u8) -> Vec<
             .set(name, if flags & (1 << bit) == 0 { "0" } else { "1" })
             .unwrap();
     }
+    configure(&mut params);
     let mut estimator = Estimator::new(params).unwrap();
     estimator.set_method(method);
     estimator.set_gate(gate);
@@ -299,7 +305,7 @@ fn experimental_invariance_replay(method: Method, gate: Gate, flags: u8) -> Vec<
 fn all_experimental_flags_preserve_score_output_and_pre_turn_still_output_bits() {
     for method in [Method::Joint, Method::Ridge] {
         for gate in [Gate::Score, Gate::Turn] {
-            let expected = experimental_invariance_replay(method, gate, 0);
+            let expected = experimental_invariance_replay(method, gate, 0, |_| {});
             assert!(expected.iter().skip(100).any(|out| {
                 out.phase
                     == if gate == Gate::Score {
@@ -314,10 +320,37 @@ fn all_experimental_flags_preserve_score_output_and_pre_turn_still_output_bits()
                 })));
             }
             for flags in 1..8 {
-                let actual = experimental_invariance_replay(method, gate, flags);
+                let actual = experimental_invariance_replay(method, gate, flags, |_| {});
                 for (actual, expected) in actual.iter().zip(&expected) {
                     assert_output_bits(actual, expected);
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn le39_options_keep_score_and_pre_turn_outputs_bit_identical() {
+    for gate in [Gate::Score, Gate::Turn] {
+        let expected = experimental_invariance_replay(Method::Ridge, gate, 0, |p| {
+            p.fit_watch = 1.0;
+        });
+        let loss_phase = match gate {
+            Gate::Score => Phase::Estimating,
+            Gate::Turn => Phase::Holding,
+        };
+        assert!(expected[100..].iter().any(|out| out.phase == loss_phase));
+        for (mix, hold) in [(0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (2.0, 0.0)] {
+            let actual = experimental_invariance_replay(Method::Ridge, gate, 0, |p| {
+                p.fit_watch = 1.0;
+                p.leg = 1.0;
+                p.torso_est = 1.0;
+                p.ood_mix = mix;
+                p.mix_joint = f64::from(mix == 2.0);
+                p.mix_hold = hold;
+            });
+            for (actual, expected) in actual.iter().zip(&expected) {
+                assert_output_bits(actual, expected);
             }
         }
     }

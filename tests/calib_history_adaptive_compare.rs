@@ -91,6 +91,7 @@ fn adaptive_sequence_uses_shared_rules_and_recorded_map_changes_without_clearing
             changed: true,
             reason: Some(ScaleHistoryMapReason::Distance),
             hand_distance_m: Some(0.150),
+            ..Default::default()
         }),
     };
     let unchanged = Marker {
@@ -99,6 +100,7 @@ fn adaptive_sequence_uses_shared_rules_and_recorded_map_changes_without_clearing
             changed: false,
             reason: None,
             hand_distance_m: Some(0.050),
+            ..Default::default()
         }),
     };
     for (i, completed, marker) in [
@@ -277,6 +279,7 @@ fn carrying_restarts_at_each_clear_and_replays_with_the_reported_prior() {
                     changed: true,
                     reason: Some(ScaleHistoryMapReason::AxisMap),
                     hand_distance_m: None,
+                    ..Default::default()
                 }),
             }),
         ),
@@ -370,7 +373,112 @@ fn carry_is_opt_in_and_exactly_matches_adaptive_without_a_clear() {
     ordinary.write_markdown(&mut text).unwrap();
     let text = String::from_utf8(text).unwrap();
     assert!(!text.contains("hist-carry"));
+    assert!(!text.contains("地図に戻ったか"));
     for row in text.lines().filter(|line| line.contains(".json |")) {
         assert_eq!(row.matches('|').count(), 32);
     }
+}
+
+fn recorded_switch(returned: bool, slot: Option<usize>) -> Marker {
+    Marker {
+        source: None,
+        check: Some(ScaleHistoryMapCheck {
+            changed: true,
+            reason: Some(ScaleHistoryMapReason::Distance),
+            hand_distance_m: Some(0.305),
+            returned: Some(returned),
+            returned_distance_m: returned.then_some(0.011),
+            returned_history_slot: slot,
+        }),
+    }
+}
+
+#[test]
+fn returns_use_the_recorded_archive_for_both_methods_without_a_new_carry() {
+    let folder = Folder::new();
+    for (i, completed, marker) in [
+        (0, true, None), // Map A accumulates four observations.
+        (1, true, None),
+        (2, true, None),
+        (3, true, None),
+        (4, true, Some(recorded_switch(false, None))), // Move A to slot 0.
+        (5, true, None),                               // Map B has two observations.
+        (6, false, Some(recorded_switch(false, None))), // Failure retains B and A.
+        (7, true, Some(recorded_switch(false, None))), // C, with B at 0 and A at 1.
+        (8, true, Some(recorded_switch(true, Some(1)))), // Back to A, not B.
+        (9, true, Some(recorded_switch(true, Some(1)))), // Back to B, not C.
+        (10, true, Some(recorded_switch(true, Some(2)))), // Missing archival data.
+        (11, true, Some(recorded_switch(true, Some(0)))), // But setup clears archives first.
+    ] {
+        folder.write(&format!("{i:02}.json"), i, completed, marker);
+    }
+    let methods = [Method::Hist, Method::HistCarry];
+    let run = || {
+        compare_directory_with_history_clears(
+            &folder.0,
+            &methods,
+            &[PathBuf::from("11.json")],
+            |_| {},
+        )
+        .unwrap()
+    };
+    let report = run();
+    let history = |i: usize| report.records[i].history.as_ref().unwrap();
+    assert_eq!(history(6).adaptive.prior.count, 2);
+    assert!(history(6).adaptive.update.is_none());
+
+    let a = history(8);
+    assert!(a.adaptive.map_changed && a.adaptive.restored_history);
+    assert_eq!(a.adaptive.prior.source, ScalePriorSource::History);
+    assert_eq!(a.adaptive.prior.count, 4);
+    assert!(!a.adaptive.update.unwrap().cleared_map_change);
+    assert_eq!(a.carry.unwrap().carried, None);
+    assert_eq!(a.carry.unwrap().prior, a.adaptive.prior);
+    assert_eq!(
+        report.records[8].methods[0].transform,
+        report.records[8].methods[1].transform
+    );
+
+    let b = history(9);
+    assert!(b.adaptive.restored_history);
+    assert_eq!(b.adaptive.prior, history(6).adaptive.prior);
+    assert!(b.carry.unwrap().carried.is_some());
+    assert_eq!(b.carry.unwrap().carried, history(6).carry.unwrap().carried);
+    assert_eq!(b.carry.unwrap().prior, history(6).carry.unwrap().prior);
+    for i in [10, 11] {
+        assert!(!history(i).adaptive.restored_history);
+        assert_eq!(history(i).adaptive.prior.count, 0);
+    }
+    assert!(history(11).cleared_before);
+
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    report.write_markdown(&mut first).unwrap();
+    run().write_markdown(&mut second).unwrap();
+    assert_eq!(first, second);
+    let text = String::from_utf8(first).unwrap();
+    assert!(text.contains("| true | 0.0110 | true |"));
+    assert!(text.contains("| true | 0.0110 | false |"));
+    for row in text.lines().filter(|line| line.contains(".json |")) {
+        assert_eq!(row.matches('|').count(), 39);
+    }
+}
+
+#[test]
+fn a_return_without_a_slot_uses_the_only_archive() {
+    let folder = Folder::new();
+    for (i, marker) in [
+        (0, None),
+        (1, None),
+        (2, Some(recorded_switch(false, None))),
+        (3, Some(recorded_switch(true, None))),
+    ] {
+        folder.write(&format!("{i}.json"), i, true, marker);
+    }
+    let report = compare_directory(&folder.0, &[Method::Hist, Method::HistCarry], |_| {}).unwrap();
+    let history = report.records[3].history.as_ref().unwrap();
+    assert!(history.adaptive.restored_history);
+    assert_eq!(history.adaptive.prior.count, 2);
+    assert_eq!(history.adaptive.prior.source, ScalePriorSource::TooFew);
+    assert_eq!(history.carry.unwrap().carried, None);
 }
