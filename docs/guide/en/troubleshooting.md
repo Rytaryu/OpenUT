@@ -1,4 +1,4 @@
-<!-- source: docs/guide/troubleshooting.md sha256:8d82fc774ee4 -->
+<!-- source: docs/guide/troubleshooting.md sha256:05c6713f1373 -->
 
 [日本語](../troubleshooting.md) | English
 
@@ -119,7 +119,7 @@ When reporting a rotation issue, include whether you used `"off"` or `"body"`, t
 
 ## How to create a report file and report a problem
 
-If a problem occurs, create a report file from OpenUT settings and attach it to a GitHub issue. **The file isn't sent automatically.**
+If a problem occurs, report it on a GitHub issue. You can report a problem without attaching the report file created under `Report a problem` in settings (normally, don't attach it to a public issue). Report files include records such as positions, and once attached to a public issue, they can't be taken back. Attach it only if you're comfortable sharing it publicly. **The file isn't sent automatically.**
 
 ### Create a report file
 
@@ -136,4 +136,4 @@ If a problem occurs, create a report file from OpenUT settings and attach it to 
    - OpenUT version (you can check it under `About` in settings)
    - What you did
    - What happened (any message or symptom that appeared)
-3. Attach the `.zip` file you created in "Create a report file" to the issue and submit it.
+3. Only if you're comfortable sharing the report file publicly, attach the `.zip` file you created in "Create a report file" and then submit the issue (if you aren't attaching it, submit the issue as is).
