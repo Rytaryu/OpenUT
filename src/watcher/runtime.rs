@@ -651,7 +651,8 @@ fn expire_old_logs(folder: &Path, today: LogDate) {
 
 fn log_day(name: &str) -> Option<i64> {
     let date = name
-        .strip_prefix("openut-")
+        .strip_prefix("openut-panic-")
+        .or_else(|| name.strip_prefix("openut-"))
         .or_else(|| name.strip_prefix("hmd-distance-"))?
         .strip_suffix(".log")?;
     if date.len() != 8 || !date.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -676,6 +677,29 @@ mod tests {
 
     use super::*;
     use crate::paths::TestDirectory;
+
+    #[test]
+    fn retention_removes_old_panic_logs_and_preserves_recent_ones() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let cases = [
+            ("openut-panic-20260101.log", false),
+            ("openut-panic-20260102.log", true),
+            ("openut-panic-other.log", true),
+        ];
+        for (name, _) in cases {
+            fs::write(directory.0.join(name), "")?;
+        }
+        let today = LogDate {
+            year: 2026,
+            month: 1,
+            day: 16,
+        };
+        expire_old_logs(&directory.0, today);
+        for (name, kept) in cases {
+            assert_eq!(directory.0.join(name).try_exists()?, kept, "{name}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn replayed_startups_write_identity_before_the_first_notice_at_each_boot() -> io::Result<()> {

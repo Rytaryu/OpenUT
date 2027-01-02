@@ -267,13 +267,23 @@ fn popup(response: &egui::Response, view: SettingsView<'_>, mut highlighted: usi
                 draw_choice(ui, rect.left_center() + vec2(32.0, 0.0), choice, auto);
             }
         });
-    if popup.is_some() && open && picked.is_none() {
-        response
-            .ctx
-            .accesskit_node_builder(popup_id, |node| node.set_role(egui::Role::ListBox));
-        response.ctx.accesskit_node_builder(response.id, |node| {
+    let ctx = &response.ctx;
+    // The popup can be open during egui's invisible sizing pass. The
+    // consumer resolves every controls ID, so only link to emitted nodes.
+    if popup.is_some()
+        && open
+        && picked.is_none()
+        && ctx
+            .accesskit_node_builder(popup_id, |node| node.set_role(egui::Role::ListBox))
+            .is_some()
+    {
+        let option_id = popup_id.with(highlighted);
+        let has_option = ctx.has_accesskit_node(option_id);
+        ctx.accesskit_node_builder(response.id, |node| {
             node.set_controls(vec![popup_id.accesskit_id()]);
-            node.set_active_descendant(popup_id.with(highlighted).accesskit_id());
+            if has_option {
+                node.set_active_descendant(option_id.accesskit_id());
+            }
         });
     }
     PopupResult {
