@@ -73,6 +73,10 @@ winit = { version = "=0.30.13", default-features = false }
 [dev-dependencies]
 fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# Exercise the same tree consumer as the Windows accessibility adapter.
+accesskit_consumer = "=0.39.2"
+
 [build-dependencies]
 openut-text = { path = "crates/openut-text" }
 winresource = { version = "=0.1.34", default-features = false }

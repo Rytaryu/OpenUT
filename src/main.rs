@@ -6,10 +6,12 @@ use std::process::ExitCode;
 #[cfg(windows)]
 mod app_id_windows;
 mod cli;
+mod panic_log;
 #[cfg(any(windows, feature = "ui-probe", test))]
 mod ui;
 
 fn main() -> ExitCode {
+    panic_log::install();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(windows)]
     let args = if cli::is_desktop_arguments(args.first().map(std::ffi::OsString::as_os_str)) {

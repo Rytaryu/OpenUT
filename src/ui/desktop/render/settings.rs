@@ -949,6 +949,104 @@ mod tests {
         assert_eq!(text_count(&output.shapes, "繁體中文"), 0);
     }
 
+    #[test]
+    fn language_menu_references_resolve_in_the_consumer_on_every_frame() {
+        use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+        use egui::{Key, Role};
+
+        struct IgnoreChanges;
+        impl TreeChangeHandler for IgnoreChanges {
+            fn node_added(&mut self, _: &NodeRef<'_>) {}
+            fn node_updated(&mut self, _: &NodeRef<'_>, _: &NodeRef<'_>) {}
+            fn focus_moved(&mut self, _: Option<&NodeRef<'_>>, _: Option<&NodeRef<'_>>) {}
+            fn node_removed(&mut self, _: &NodeRef<'_>) {}
+        }
+
+        fn check(node: NodeRef<'_>) -> Option<NodeRef<'_>> {
+            let local_id =
+                |target: NodeRef<'_>| node.tree_state.locate_node(target.id()).unwrap().0;
+            assert_eq!(
+                node.controls().map(local_id).collect::<Vec<_>>(),
+                node.data().controls()
+            );
+            assert_eq!(
+                node.active_descendant().map(local_id),
+                node.data().active_descendant()
+            );
+            let mut combo = (node.role() == Role::ComboBox).then_some(node);
+            for child in node.children() {
+                let child_combo = check(child);
+                combo = combo.or(child_combo);
+            }
+            combo
+        }
+
+        for (index, selected) in std::iter::once(UiLanguage::Auto)
+            .chain(Language::ALL.into_iter().map(UiLanguage::Manual))
+            .enumerate()
+        {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut state = SettingsState::default();
+            let initial = if index == 0 {
+                UiLanguage::Manual(Language::Ja)
+            } else {
+                UiLanguage::Auto
+            };
+            let choices = SettingsView {
+                selected_language: initial,
+                released_languages: &Language::ALL,
+                ..view("0.1.0", general_rows(false, false, false), None)
+            };
+            let mut tree: Option<Tree> = None;
+            let mut frame = |events| {
+                let (result, mut output) = language_frame(&ctx, &mut state, choices, events);
+                let update = output.platform_output.accesskit_update.take().unwrap();
+                let tree = match &mut tree {
+                    Some(tree) => {
+                        tree.update_and_process_changes(update, &mut IgnoreChanges);
+                        tree
+                    }
+                    slot => slot.insert(Tree::new(update, true)),
+                };
+                let combo = check(tree.state().root()).expect("language combo box");
+                let controls: Vec<_> = combo.controls().map(|node| node.role()).collect();
+                let active = combo.active_descendant().map(|node| node.role());
+                (result, output, combo.data().is_expanded(), controls, active)
+            };
+
+            let (_, closed, expanded, controls, active) = frame(Vec::new());
+            assert_eq!(expanded, Some(false));
+            assert!(controls.is_empty() && active.is_none());
+            let position = combo_bounds(&closed).center();
+            frame(pointer(position, true));
+            assert_eq!(frame(pointer(position, false)).2, Some(true));
+            let (_, _, expanded, controls, active) = frame(Vec::new());
+            assert_eq!(expanded, Some(true));
+            assert_eq!(controls, [Role::ListBox]);
+            assert_eq!(active, Some(Role::ListBoxOption));
+            let (_, _, expanded, controls, active) = frame(key(Key::Escape));
+            assert_eq!(expanded, Some(false));
+            assert!(controls.is_empty() && active.is_none());
+
+            assert_eq!(frame(key(Key::ArrowDown)).2, Some(true));
+            frame(Vec::new());
+            if selected == UiLanguage::Auto {
+                frame(key(Key::ArrowUp));
+            } else {
+                for _ in 0..index {
+                    frame(key(Key::ArrowDown));
+                }
+            }
+            let (response, _, expanded, _, _) = frame(key(Key::Enter));
+            assert_eq!(response.display_language, Some(selected));
+            assert_eq!(expanded, Some(false));
+            let (_, _, expanded, controls, active) = frame(Vec::new());
+            assert_eq!(expanded, Some(false));
+            assert!(controls.is_empty() && active.is_none());
+        }
+    }
+
     fn frequency_frame(
         ctx: &egui::Context,
         width: f32,
