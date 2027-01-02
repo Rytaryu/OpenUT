@@ -43,6 +43,48 @@ fn options(path: &Path) -> Options {
         .unwrap()
         .unwrap()
 }
+
+const LEGACY_LEARNING_RULE_SETTINGS: [&str; 6] = [
+    "outlier_keep=0",
+    "loss_solve=0",
+    "prior_early=0",
+    "torso_far=0",
+    "floor_self=0",
+    "resume_guard=0",
+];
+
+fn legacy_learning_args() -> impl Iterator<Item = &'static str> {
+    LEGACY_LEARNING_RULE_SETTINGS
+        .into_iter()
+        .flat_map(|setting| ["--set", setting])
+}
+
+pub(super) fn legacy_options(args: impl Iterator<Item = OsString>) -> Options {
+    let mut options = parse_args(args.chain(legacy_learning_args().map(OsString::from)))
+        .unwrap()
+        .unwrap();
+    // These switches were implicit in the old captures. Keep the original
+    // report settings so their expected bytes still describe the same run.
+    for setting in LEGACY_LEARNING_RULE_SETTINGS {
+        let (name, _) = setting.split_once('=').unwrap();
+        options.overrides.remove(name);
+        for variant in &mut options.variants {
+            variant.overrides.remove(name);
+        }
+    }
+    options
+}
+
+pub(super) fn run_legacy(
+    args: impl Iterator<Item = OsString>,
+    out: &mut impl Write,
+    diagnostics: &mut impl Write,
+) -> Result<(), String> {
+    let mut options = legacy_options(args);
+    refit::prepare(&mut options)?;
+    run_options(&options, out, diagnostics)
+}
+
 fn header() -> Row {
     Row::Header(mr::Header::new(
         "test",
@@ -491,7 +533,7 @@ fn recorded_synthetic_body_and_desk_meet_default_acceptance_and_drift_is_present
     }
     let fixture = Fixture::new(&rows);
     let opts = options(&fixture.0);
-    assert_eq!(opts.params, Params::default());
+    assert_eq!(opts.params, Params::tracking_defaults());
     let result = evaluate(&opts).unwrap();
     let chest = &result.trackers["A / 1"].artificial["10.0"];
     assert!(chest.estimate.end_m.median.unwrap() <= 0.02, "{chest:?}");

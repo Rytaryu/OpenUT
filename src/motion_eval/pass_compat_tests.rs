@@ -10,7 +10,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::motion_eval::{parse_args, report, run_with_diagnostics};
+use crate::motion_eval::tests::{legacy_options, run_legacy};
+use crate::motion_eval::{report, run_with_diagnostics};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -138,9 +139,7 @@ fn old_plain_json(case: &Case, root: &Path) -> &'static [u8] {
     static OUTPUT: OnceLock<Vec<u8>> = OnceLock::new();
     OUTPUT.get_or_init(|| {
         assert_eq!(case.name, "plain-json");
-        let options = parse_args(arguments(case, root, None).into_iter())
-            .unwrap()
-            .unwrap();
+        let options = legacy_options(arguments(case, root, None).into_iter());
         assert!(options.variants.is_empty() && options.json && !options.comparison());
         let report = super::legacy_plain::evaluate(&options).unwrap();
         assert_eq!(report.skipped.unjoined_segments, 0);
@@ -173,7 +172,7 @@ fn captured_pre_optimization_bytes(jobs: Option<&str>) {
             expected.as_slice()
         };
         let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
-        let result = run_with_diagnostics(
+        let result = run_legacy(
             arguments(case, &root, jobs).into_iter(),
             &mut output,
             &mut diagnostics,
@@ -218,7 +217,7 @@ fn plain_json_matches_same_platform_pre_optimization_processing() {
     check_privacy(&captured, &root);
     let expected = old_plain_json(case, &root);
     let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
-    run_with_diagnostics(
+    run_legacy(
         arguments(case, &root, None).into_iter(),
         &mut output,
         &mut diagnostics,
@@ -341,7 +340,7 @@ fn invalid_jobs_and_unreadable_later_nights_never_write_partial_reports() {
     let expected = unpack(&root.join(&case.stdout));
     for _ in 0..2 {
         let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
-        run_with_diagnostics(
+        run_legacy(
             arguments(case, &root, Some("8")).into_iter(),
             &mut output,
             &mut diagnostics,

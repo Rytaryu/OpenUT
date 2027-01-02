@@ -205,7 +205,7 @@ pub(super) struct RuntimeEstimate {
 
 impl RuntimeEstimate {
     pub(super) fn new(settings: EstimateSettings) -> Self {
-        Self::with_params(settings, Params::default())
+        Self::with_params(settings, Params::tracking_defaults())
     }
 
     pub(super) fn with_params(settings: EstimateSettings, params: Params) -> Self {
@@ -1191,6 +1191,25 @@ mod variant_tests {
             velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
         }
+    }
+
+    #[test]
+    fn runtime_enables_only_the_six_loss_learning_rules() {
+        let settings = EstimateSettings::default();
+        let runtime = RuntimeEstimate::new(settings);
+        let baseline = RuntimeEstimate::with_params(settings, Params::default());
+        assert_eq!(
+            *runtime.engine.params(),
+            Params {
+                outlier_keep: 1.0,
+                loss_solve: 1.0,
+                prior_early: 1.0,
+                torso_far: 1.0,
+                floor_self: 1.0,
+                resume_guard: 1.0,
+                ..baseline.engine.params().clone()
+            }
+        );
     }
 
     #[test]

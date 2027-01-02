@@ -6,6 +6,10 @@ use std::path::Path;
 
 use openut::motion_eval::run_with_diagnostics;
 
+#[path = "support/motion_legacy.rs"]
+mod motion_legacy;
+use motion_legacy::{legacy_learning_args, without_learning_rule_echoes};
+
 /// LE-24 appends these two columns to the text of a comparison. This short
 /// recording has no interval rows, so only the heading carries them.
 const SWAP_COLUMNS: &str = " 行き来2回以上の区間% 行き来の最大回数";
@@ -85,8 +89,9 @@ fn absent_runaways_flag_preserves_old_text_and_json_bytes_in_both_modes() {
         ),
     ];
     for (extra, expected) in cases {
-        let args =
-            std::iter::once(path.as_os_str().to_owned()).chain(extra.iter().map(OsString::from));
+        let args = std::iter::once(path.as_os_str().to_owned())
+            .chain(extra.iter().map(OsString::from))
+            .chain(legacy_learning_args().map(OsString::from));
         let (mut output, mut diagnostic) = (Vec::new(), Vec::new());
         run_with_diagnostics(args, &mut output, &mut diagnostic).unwrap();
         let output = String::from_utf8(output).unwrap();
@@ -95,6 +100,11 @@ fn absent_runaways_flag_preserves_old_text_and_json_bytes_in_both_modes() {
         let output = without_named_values(
             output.replace(SWAP_COLUMNS, ""),
             extra.contains(&"--variant"),
+        );
+        let output = without_learning_rule_echoes(
+            output,
+            extra.contains(&"--variant"),
+            extra.contains(&"--json"),
         );
         let output = with_former_counts(output, extra.contains(&"--variant"));
         assert_eq!(

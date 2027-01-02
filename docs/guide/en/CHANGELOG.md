@@ -1,4 +1,4 @@
-<!-- source: CHANGELOG.md sha256:988bd67e35de -->
+<!-- source: CHANGELOG.md sha256:ae5f4263a945 -->
 
 [日本語](../../../CHANGELOG.md) | English
 
@@ -11,6 +11,7 @@ Changes in each OpenUT release, newest first.
 ### Changes
 
 - OpenUT now keeps the scale history when calibration detects a change of tracking map. If a later calibration matches a previous map, OpenUT uses that map's history again.
+- OpenUT now uses updated learning rules by default to estimate tracker positions during tracking loss, including how it chooses which data to learn from. In a replay of 46 recorded tracking losses, the median gap between the estimated and tracked positions when tracking resumed was smaller.
 
 ## 0.2.1
 

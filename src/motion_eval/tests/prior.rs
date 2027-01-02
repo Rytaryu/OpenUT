@@ -141,7 +141,16 @@ fn without_prior_matches_actual_untouched_main_cli_bytes() {
             "44a33f4b387ad6d0da71e0a41794087bdafd649e3f19f63ac818430edfaef5ba",
         ),
     ] {
-        let mut bytes = output(&[path], &args);
+        let mut bytes = Vec::new();
+        let mut diagnostics = Vec::new();
+        let input = std::iter::once(path.as_os_str().to_owned());
+        run_legacy(
+            input.chain(args.iter().map(OsString::from)),
+            &mut bytes,
+            &mut diagnostics,
+        )
+        .unwrap();
+        assert!(diagnostics.is_empty());
         if args.contains(&"--intervals") {
             // LE-23 adds only this scalar to the old interval schema. Check its
             // value in every variant, remove exactly those new bytes, and keep
@@ -625,6 +634,10 @@ fn output_reports_per_night_parts_and_prior_rejection_without_coordinates() {
     let args = [
         "--prior",
         "chain",
+        // Exercise the prior check that reports used/rejected immediately
+        // after prior_check_samples, before the new early-use watch ends.
+        "--set",
+        "prior_early=0",
         "--set",
         "part_votes=2",
         "--set",

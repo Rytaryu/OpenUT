@@ -55,7 +55,7 @@ fn without_zero_learning_guard_counters(bytes: &[u8], json: bool) -> Vec<u8> {
 }
 
 #[test]
-fn default_legacy_tables_match_pre_le11_bytes_with_new_guard_counters_separated() {
+fn legacy_tables_match_pre_le11_bytes_with_new_guard_counters_separated() {
     // Captured by the 43d99b3 main binary before LE-11 changes, using the
     // original flat(45) fixture. No platform-dependent trigonometry is involved.
     let fixture = Fixture::new(&flat(45));
@@ -84,7 +84,16 @@ fn default_legacy_tables_match_pre_le11_bytes_with_new_guard_counters_separated(
             "9e70aef5bfb831a19a14ee524a6da0ef40912f0cd6af473cfe70986137aa8c09",
         ),
     ] {
-        let bytes = output(&[&fixture.0], &args);
+        let mut bytes = Vec::new();
+        let mut diagnostics = Vec::new();
+        let input = std::iter::once(fixture.0.as_os_str().to_owned());
+        run_legacy(
+            input.chain(args.iter().map(OsString::from)),
+            &mut bytes,
+            &mut diagnostics,
+        )
+        .unwrap();
+        assert!(diagnostics.is_empty());
         // LE-16 adds only the explicitly verified zero-valued counter block
         // for this unchanged, detection-free historical recording.
         let actual = without_zero_learning_guard_counters(&bytes, args.contains(&"--json"));
